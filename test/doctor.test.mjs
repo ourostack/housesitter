@@ -193,6 +193,7 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
     const peer = name => ({ DNSName: name + '.example.ts.net.', Tags: ['tag:kvm'], Online: true });
     child.spawnSync = (file, args) => {
       if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
+      if (file === '/usr/bin/profiles') return { status: 0, stdout: 'MDM enrollment: No' };
       if (file === '/bin/launchctl') {
         if (args[0] === 'print-disabled') return { status: 0, stdout: 'disabled services = {}' };
         if (args[1]?.endsWith('/bot.ouro.housesitter.check-in')) return { status: 0, stdout:

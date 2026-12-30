@@ -20,10 +20,10 @@ done
 case $2 in *'<key>KeepAlive</key>'*) launchctl bootout "system/$3" 2>/dev/null; rm -f "$1"; echo "it did not keep running (exit \${code:-not seen}), so it was removed: see $4" >&2; exit 1;; esac
 echo "the job is installed, but its first run did not end well (exit \${code:-not seen in a minute}): see $4" >&2; exit 1`;
 
-/** Whether launchd has the job, whether it runs now, and how its last run ended (null: it has not ended yet). */
+/** Whether launchd has the job (unsaid: it didn't answer in time), whether it runs now, and how its last run ended (null: it has not ended yet). */
 export function rootJob(label, run = spawnSync) {
   const r = run('/bin/launchctl', ['print', `system/${label}`], { encoding: 'utf8', timeout: 5000 });
-  return { loaded: r.status === 0, running: r.status === 0 && /^\tstate = running$/m.test(r.stdout), exit: r.status === 0 ? /last exit code = (\d+)/.exec(r.stdout)?.[1] ?? null : null };
+  return { unsaid: r.status === null, loaded: r.status === 0, running: r.status === 0 && /^\tstate = running$/m.test(r.stdout), exit: r.status === 0 ? /last exit code = (\d+)/.exec(r.stdout)?.[1] ?? null : null };
 }
 
 /** Installs or removes the job, only where that changes something. Returns { ok, changed, why }. `fine()`: it works as it is.
