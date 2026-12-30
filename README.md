@@ -83,8 +83,9 @@ revoked sign-in, and sends no notice: only doctor shows a keychain that never an
 it began; a changed `securityd` process is reported only after two observations
 since the Mac last started. Lock state belongs to a login session, so over SSH doctor shows
 the last reading from the desktop login and records nothing.
-Housesitter does not unlock, restart or change authentication. Native no-prompt
-acceptance remains unverified; synthetic checks do not establish it.
+Housesitter does not unlock, restart or change authentication. On a GitHub-hosted
+macOS 15 Mac with a made-up keychain, the check was right before and after a `securityd`
+crash and opened no prompt. A notice reaching a real agent is still unverified.
 
 **The KVM agent's plugin:** `housesitter status <mac>` and `housesitter doctor <mac>` compare the installed Housesitter plugin with the one bundled with this CLI. If it's behind, run `housesitter update-kvm <mac>` from a controller with KVM admin access. It updates an existing plugin without creating an agent or restarting its tools. Tools already running keep the old code until the KVM's agent starts them again, and `status` says how many do. [How to keep the KVM's heartbeat settings](docs/agent-setup.md#3-plugin-bundle-repo-and-lanes).
 
