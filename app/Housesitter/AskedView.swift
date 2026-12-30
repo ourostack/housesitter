@@ -181,7 +181,7 @@ private struct ThingView: View {
         let summary = (old ? "Last reported: " : "") + wait.summary
         guard let since = wait.since else { return summary + ". Start time not recorded" }
         if since > Date() { return summary + ". Recorded time is ahead of this phone’s clock" }
-        return summary + ". Since \(since.said), \(since.ago)"
+        return summary + ". Since \(since.formatted(date: .abbreviated, time: .shortened)) (\(since.ago))"
     }
 
     /// Opens the chat with Housesitter, or nil when none can be reached.
