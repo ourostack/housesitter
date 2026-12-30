@@ -65,7 +65,12 @@ jobs:
       - run: npm install --omit=dev --no-audit --no-fund
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
-      - run: node --test test/*.test.mjs
+      - name: Test Node and retain the first failure
+        shell: bash
+        run: node --test test/*.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: node-tests, path: "${{ runner.temp }}/node-tests.tap" }
       - run: node bin/housesitter.mjs demo
   sitter:
     name: sitter on python ${{ matrix.python }}
