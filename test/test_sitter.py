@@ -2266,6 +2266,7 @@ class WedgedVideo(unittest.TestCase):
             with self.subTest(dumps=dumps), self.assertRaises(subprocess.TimeoutExpired):
                 self.look(list(dumps))
         self.assertEqual(self.revived, [])
+        self.assertTrue(W.load("state.json", {}).get("look_failed_at"), "the boot watch hears that a look failed")
 
     def test_a_timed_out_grab_ends_its_whole_pipeline_and_keeps_what_it_read(self):
         mark = "31.%d" % os.getpid()

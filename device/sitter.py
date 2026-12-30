@@ -2411,7 +2411,7 @@ FRAME_JPEG = H264_DUMP + " | ffmpeg -hide_banner -loglevel quiet -f h264 -i - -f
 SIZES = {w * h * 3 // 2: (w, h) for w, h in ((2560, 1440), (1920, 1080), (1920, 1200), (3840, 2160), (1280, 720), (1680, 1050), (1440, 900), (2560, 1600), (3008, 1692))}
 
 BOOT = {"tick_sec": 2, "frame_every_sec": 3, "armed_min": 15, "settle_sec": 20, "stable_frames": 2,
-        "retry_sec": 40, "restart_wait_sec": 60, "restart_look_sec": 12, "restart_blind_sec": 60, "restart_told_sec": 150, "restart_heard_sec": 300, "per_boot": 2, "desktop_edges": 40, "black_mean": 10, "video_black_mean": 20, "same_diff": 6}
+        "retry_sec": 40, "restart_wait_sec": 60, "restart_look_sec": 12, "restart_blind_sec": 60, "boot_dark_sec": 180, "restart_told_sec": 150, "restart_heard_sec": 300, "per_boot": 2, "desktop_edges": 40, "black_mean": 10, "video_black_mean": 20, "same_diff": 6}
 # Many Macs send HDMI in the video range, where black is luma 16 and not 0. A pixel this bright is something drawn.
 LIT_LUMA = 40
 UNLIT = bytes(range(LIT_LUMA))
@@ -2543,11 +2543,15 @@ def stream_wedged(kvmd, run=subprocess.run):
 
 def frame_or_revive(cfg, kvmd, st, now, log, run=subprocess.run):
     """frame_raw for the sitter's own looks, at a boot or any other time: if HDMI has a signal but the KVM's encoder has
-    wedged, it restarts the stream itself (revive, with its budget) and looks again."""
+    wedged, it restarts the stream itself (revive, with its budget) and looks again. It keeps when a look last failed,
+    for the boot watch: a restart then goes unseen."""
     try:
         raw, failed = frame_raw(kvmd, run=run), None
     except Exception as e:  # noqa: BLE001
         raw, failed = None, e
+    if not raw:
+        st["look_failed_at"] = now
+        save_state(st, ("look_failed_at",))
     if not raw and stream_wedged(kvmd, run):
         done = revive(cfg, kvmd, st, now, "sitter", run, log, why="video: HDMI has a signal, but the KVM's encoder repeats one old frame and no keyframe; restarting the stream")
         if not done["ok"]:
@@ -3136,16 +3140,24 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
         bw["usb_seen"] = 0.0 if (kvm_up_s is not None and kvm_up_s < 180) else obs.get("usb", 0.0)
     if obs.get("usb", 0.0) > bw["usb_seen"]:
         # A KVM that has just started proves nothing about the Mac by itself: pulling the KVM's power must never unlock
-        # a lock screen. Only a dark screen this KVM saw shortly before counts.
-        dark = bw.get("dark_at")
-        if dark is not None and 0 <= now - dark <= cfg.get("boot_dark_sec", 180) * 1000:  # "later" than now: from before the clock was lost
-            bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None, blind_noted=None, unknown_noted=None, login_noted=None)
+        # a lock screen. Only a dark screen this KVM saw shortly before counts, or a look that failed then (`unseen`): the
+        # screen may have gone dark behind stuck video. A cable may have been reseated too, so unseen, only FileVault
+        # proves a restart: macOS's start-up picture doesn't, because a virtual machine in use shows it.
+        window, dark, failed = cfg["boot_dark_sec"] * 1000, bw.get("dark_at"), obs.get("failed_at")
+        dark = dark is not None and 0 <= now - dark <= window  # "later" than now: from before the clock was lost
+        unseen = not dark and failed is not None and abs(now - failed) <= window and not (kvm_up_s is not None and kvm_up_s < 180)
+        if dark or unseen:
+            if dark or not (bw.get("pending") and boot_armed(bw, now, cfg)):  # stuck video can bring the keyboard back again and again: one message
+                bw.update(blind_noted=None, unknown_noted=None, login_noted=None)
+            bw.update(usb_seen=obs["usb"], boot_at=now, pending=now, stable=0, last_thumb=None, stuck=None)
             if (bw.get("restart") or {}).get("phase") in ("proved", "login"):  # a starting Mac can enumerate twice, or restart again
-                bw["restart"] = dict(bw["restart"], again=up)
+                if dark:
+                    bw["restart"] = dict(bw["restart"], again=up)
             else:
-                bw.update(stopped=reports_stopped(bw, obs.get("heard"), now, cfg), waited=bool(bw.get("waited") and not bw.get("reported")), began_at=now, reported=None)
+                bw.update(stopped=dark and reports_stopped(bw, obs.get("heard"), now, cfg), waited=bool(bw.get("waited") and not bw.get("reported")), began_at=now, reported=None)
                 bw.update(restart={"phase": "starting", "proof": up, "look": up}, proof_at=None, typed_at=None)
-            note = "boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again"
+            note = ("boot seen (a restart, or a wake): the screen went dark, then the Mac enumerated the KVM's keyboard again" if dark else
+                    "perhaps a boot (or a wake, or a cable): the Mac enumerated the KVM's keyboard again while the KVM couldn't see its screen")
         else:
             # A wake from sleep or a reseated cable re-enumerates too. A restart always darkens HDMI first.
             bw["usb_seen"] = obs["usb"]
@@ -3399,6 +3411,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
         obs["logo_alone"] = not obs["logo"] and startup_logo(obs["frame"], bar=False)
         obs["lock_ok"] = lock_allowed(cfg, now)
         obs["filevault_taught"] = lesson_counts()["boot"] > 0
+    obs["failed_at"] = st.get("look_failed_at")
     b2, act, note = boot_tick(bw, now, obs, bcfg, kvm_up)
     b2["tick_at"] = now
     if note and note != bw.get("last_note"):
