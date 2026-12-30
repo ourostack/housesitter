@@ -15,12 +15,36 @@ const loader = `
   import fs from 'node:fs';
   import path from 'node:path';
   import { syncBuiltinESMExports } from 'node:module';
+  import { Worker, isMainThread } from 'node:worker_threads';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
   const sent = () => fs.readFileSync(process.env.SEEN, 'utf8').split('"listAt"').length - 1;
   const waitFor = async (event) => {
     const limit = Date.now() + 5000;
     while (!fs.readFileSync(process.env.SEEN, 'utf8').includes(event) && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
   };
+  let block;
+  if (made.refuseFull) {
+    const post = Worker.prototype.postMessage, read = fs.readFileSync, stringify = JSON.stringify;
+    Worker.prototype.postMessage = function (value, ...rest) {
+      post.call(this, value, ...rest);
+      if (value?.asked === false && value.kvm.startsWith('desk.')) note({ refusalPosted: true });
+    };
+    block = (stage) => {
+      if (isMainThread || made.refuseFull !== stage) return;
+      note({ blockedAt: stage });
+      const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
+      while (!read(process.env.SEEN, 'utf8').includes('refusalPosted') && Date.now() < limit) Atomics.wait(wait, 0, 0, 10);
+      note({ delayed: true });
+    };
+    fs.readFileSync = (p, ...rest) => {
+      if (String(p).endsWith('/ferry.ouro/agent.json')) block('settings');
+      return read(p, ...rest);
+    };
+    JSON.stringify = (value, ...rest) => {
+      if (value?.agent === 'Ferry' && Array.isArray(value.asks)) block('serialization');
+      return stringify(value, ...rest);
+    };
+  }
   if (made.slowWindows || made.nextTick) {
     for (const timer of ['setInterval', 'setTimeout']) {
       const start = globalThis[timer];
@@ -138,10 +162,7 @@ const loader = `
             return Response.json({ ok: true, asked: false });
           }
           if (made.refuseFull && host === 'desk') {
-            const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
-            while (!fs.readFileSync(process.env.SEEN, 'utf8').includes('refused') && Date.now() < limit) Atomics.wait(wait, 0, 0, 10);
-            Atomics.wait(wait, 0, 0, 100); // the refusal is queued while this thread cannot process events
-            note({ delayed: true });
+            block('probe');
             return Response.json({ ok: true, asked: true });
           }
           if (made.revoke && host === 'desk') {
@@ -156,7 +177,7 @@ const loader = `
           note({ granted: true });
         } else if (made.refuseFull) {
           if (host === 'desk') {
-            await waitFor('probe');
+            await waitFor('blockedAt');
             note({ refused: true });
           } else await waitFor('delayed');
           return Response.json({ ok: true, asked: false });
@@ -238,9 +259,13 @@ test('a delayed grant cannot override a refusal on either check-in, even across 
   const r = reportingMac(t).job({ peers: ['desk', 'slow'], revoke: true });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.all.filter((x) => x.granted || x.refused || x.readList || x.listAt), [{ granted: true }, { refused: true }]);
-  const later = reportingMac(t).job({ peers: ['desk', 'slow'], refuseFull: true });
-  assert.equal(later.status, 0, later.stderr);
-  assert.deepEqual(later.all.filter((x) => x.refused || x.delayed || x.readList || x.listAt), [{ refused: true }, { delayed: true }]);
+  for (const stage of ['probe', 'settings', 'serialization']) {
+    const later = reportingMac(t).job({ peers: ['desk', 'slow'], refuseFull: stage });
+    assert.equal(later.status, 0, later.stderr);
+    assert.deepEqual(later.all.filter((x) => x.blockedAt || x.refusalPosted || x.delayed || x.listAt),
+      [{ blockedAt: stage }, { refusalPosted: true }, { delayed: true }]);
+    assert.equal(later.all.some((x) => x.readList), stage === 'serialization');
+  }
   const next = reportingMac(t).job({ nextTick: true });
   assert.equal(next.status, 0, next.stderr);
   assert.deepEqual(next.all.filter((x) => x.fullStarted || x.refused || x.timedOut || x.granted || x.readList || x.listAt).slice(0, 4),
