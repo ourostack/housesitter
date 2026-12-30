@@ -430,6 +430,129 @@ for (const first of [0, 1]) test(`hygiene: with two repositories, a list keeps i
   assert.deepEqual(log.deleted, ['x']);
 });
 
+test('hygiene: the next pass goes on in the repository where the time ran out, and the others follow once it is through', async () => {
+  const wt = (repo, n) => [{ dir: repo, main: true, branch: 'main', head: A }, ...Array.from({ length: n }, (_, i) => ({ dir: `/wt${repo}${i}`, branch: `${repo}${i}`, head: A }))];
+  const lists = { '/a': wt('/a', 1), '/b': wt('/b', 9), '/c': wt('/c', 1), '/d': wt('/d', 1) };
+  const { d, log } = fakeDeps({ sessions: [], merged: [], branches: [] });
+  let saved = {}, used = 0;
+  Object.assign(d, {
+    places: () => saved, savePlaces: (p) => { saved = p; }, repos: () => Object.keys(lists), fetch: () => { used++; },
+    worktrees: (repo) => lists[repo].filter((w) => !log.removed.includes(w.dir)), quiet: () => { used++; return true; },
+  });
+  // Room for a fetch and four worktrees a pass, or for a fetch and one worktree in two repositories.
+  for (let i = 0; i < 5; i++) { used = 0; await hygiene(HYGIENE, d, { now: NOW + i * 600000, dry: false, late: () => used >= 5 }); }
+  const seen = log.removed.filter((x) => x.startsWith('/wt/b'));
+  assert.equal(seen.length, 9, `every worktree of the long repository was reached: ${log.removed}`);
+  assert.equal(log.removed.length, 12, 'and so were the others');
+  const at = seen.map((x) => log.removed.indexOf(x));
+  assert.equal(at.at(-1) - at[0], 8, 'in one turn');
+});
+
+test('hygiene: a repository that takes a whole pass before anything is judged does not hold up the others', async () => {
+  const { d, log } = fakeDeps({ sessions: [], merged: [], branches: [] });
+  let saved = { repositories: '/slow' }, used = 0;
+  Object.assign(d, {
+    places: () => saved, savePlaces: (p) => { saved = p; }, repos: () => ['/r', '/slow'], fetch: (repo) => { used += repo === '/slow' ? 9 : 1; },
+    worktrees: (repo) => [{ dir: repo, main: true, branch: 'main', head: A }, { dir: `/wt${repo}`, branch: repo, head: A }],
+  });
+  for (let i = 0; i < 2; i++) { used = 0; await hygiene(HYGIENE, d, { now: NOW, dry: false, late: () => used >= 5 }); }
+  assert.deepEqual(log.removed, ['/wt/r']);
+});
+
+test('pass: a pass that does nothing else gives the hygiene stage more time', async () => {
+  for (const resting of [false, true]) {
+    const { d: h, log } = fakeDeps({ sessions: [] });
+    await pass({ t: { hygiene: { ...HYGIENE, budgetMs: -1, restingBudgetMs: 60000 } } }, {
+      now: () => NOW, usage: () => ({ pct: 80, free: 100 * GIB, size: 1000 * GIB }), hygiene: h, tell: async () => {}, writeState: () => {}, passLog: () => {},
+      readState: () => ({ retentionAt: NOW, ...(resting ? { restUntil: NOW + H, restFree: 100 * GIB } : {}) }), load: async () => { throw new Error('the rest of a full pass'); },
+    }).catch((e) => { if (resting || e.message !== 'the rest of a full pass') throw e; });
+    assert.equal(log.removed.length > 0, resting);
+  }
+});
+
+test('realHygieneDeps: with a full PR list, branches are looked up many at a time, and one by one when GitHub does not answer for all', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-many-')));
+  try {
+    const repo = path.join(root, 'r'), calls = path.join(root, 'calls'), gh = path.join(root, 'gh'), names = Array.from({ length: 45 }, (_, i) => `b"${i}`);
+    fs.mkdirSync(repo);
+    // Answers for what it is asked: b"1 has an open PR, the rest a merged one. `mode` is how it fails.
+    fs.writeFileSync(gh, `#!${process.execPath}
+const fs = require('fs'), a = process.argv.slice(2), mode = fs.readFileSync(${JSON.stringify(path.join(root, 'mode'))}, 'utf8');
+const pr = (n) => ({ number: 7, state: n === 'b"1' ? 'OPEN' : 'MERGED', headRefName: n, headRefOid: '${B}' });
+if (a[0] === 'pr') { fs.appendFileSync(${JSON.stringify(calls)}, 'one\\n'); console.log(JSON.stringify([pr(a[a.indexOf('--head') + 1])])); process.exit(); }
+const asked = [...a.find((x) => x.startsWith('query=')).matchAll(/(b\\d+): pullRequests\\(headRefName: ("(?:[^"\\\\]|\\\\.)*"), first: 100, orderBy: { field: CREATED_AT, direction: DESC }/g)].map((m) => [m[1], JSON.parse(m[2])]);
+fs.appendFileSync(${JSON.stringify(calls)}, asked.length + '\\n');
+const repository = Object.fromEntries(asked.map(([k, n]) => [k, { nodes: [pr(n)] }]));
+if (mode === 'missing') repository.b3 = null;
+if (mode === 'other') repository.b3.nodes[0].headRefName = 'x';
+console.log(JSON.stringify({ data: { repository }, ...(mode === 'errors' ? { errors: [{}] } : {}) }));
+process.exit(mode === 'down' ? 1 : 0);
+`, { mode: 0o755 });
+    const look = (mode, ...more) => {
+      fs.writeFileSync(path.join(root, 'mode'), mode); fs.rmSync(calls, { force: true });
+      const x = realHygieneDeps({ home: root, copilotHome: root, state: fs.mkdtempSync(path.join(root, 'state-')), git: () => ({ status: 0, stdout: ['https://github.com/o/r.git', ...more].map((u, i) => `r${i}\t${u} (fetch)\n`).join('') }), hung: new Set(), ghBin: gh });
+      x.lookAhead(repo, names);
+      return { x, states: names.slice(0, 41).map((n) => x.branchPrs(repo, n)?.[0].state), calls: fs.readFileSync(calls, 'utf8').trim().split('\n') };
+    };
+    const right = names.slice(0, 41).map((n) => (n === 'b"1' ? 'OPEN' : 'MERGED'));
+    const good = look('fine');
+    assert.deepEqual([good.states, good.calls], [right, ['40', '5']], 'every answer belongs to its own branch, in two requests');
+    assert.equal(good.x.branchLookupsLeft(), HYGIENE.branchGhLookups - 2, 'a request counts as one lookup');
+    for (const mode of ['down', 'missing', 'other', 'errors']) {
+      const bad = look(mode);
+      assert.deepEqual(bad.calls, ['40', ...Array(HYGIENE.branchGhLookups).fill('one')], `${mode}: asked together once, then one by one`);
+      assert.deepEqual(bad.states, right.map((s, i) => (i < HYGIENE.branchGhLookups ? s : undefined)), `${mode}: a branch nobody answered for has no answer`);
+    }
+    assert.ok(!look('fine', 'https://git.example.com/o/r.git').calls.includes('40'), 'with a remote on another host, gh is asked the usual way');
+    assert.ok(look('fine', 'git@github.com:o/fork.git').calls.includes('40'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hygiene: an entry left unsure when the lookups ran out gets its turn, also when the time then ran out', async () => {
+  const dirs = Array.from({ length: 30 }, (_, i) => `/wt/w${String(i).padStart(2, '0')}`);
+  const { d, log } = fakeDeps({ sessions: [], branches: [], merged: [], wts: [{ dir: '/r', main: true, branch: 'main', head: A }, ...dirs.map((dir) => ({ dir, detached: true, branch: null, head: A }))] });
+  let saved = {}, used = 0, lookups = 0;
+  // Each needs a lookup. A pass has time for 20 and lookups for 6. The first 15 have an open PR, so they stay.
+  Object.assign(d, {
+    places: () => saved, savePlaces: (p) => { saved = p; }, quiet: () => { used++; return true; }, branchLookupsLeft: () => lookups,
+    tip: (_, w) => ({ hung: false, dirty: false, unpushed: false, detached: true, landedBy: null, pr: lookups > 0 ? (lookups--, { known: true, open: dirs.indexOf(w.dir) < 15 ? '#1' : null }) : { known: false, unsure: true } }),
+  });
+  for (let i = 0; i < 14; i++) { used = 0; lookups = 6; await hygiene(HYGIENE, d, { now: NOW, dry: false, late: () => used >= 20 }); }
+  assert.deepEqual(log.removed.sort(), dirs.slice(15));
+});
+
+test('hygiene: a list of PRs is read only for a repository with a branch or worktree to judge', async () => {
+  const { d, log } = fakeDeps({ sessions: [], merged: ['main'] });
+  const asked = [];
+  Object.assign(d, { repos: () => ['/a', '/b'], lookAhead: () => {}, prs: (repo) => { asked.push(repo); return []; },
+    worktrees: (repo) => [{ dir: repo, main: true, branch: 'main', head: A }], branches: (repo) => [{ name: 'main', sha: A, movedAt: 0 }, ...(repo === '/b' ? [{ name: 'x', sha: B, movedAt: 0 }] : [])] });
+  await hygiene(HYGIENE, d, { now: NOW, dry: false });
+  assert.deepEqual([[...new Set(asked)], log.deleted], [['/b'], []]);
+});
+
+test('hygiene: what the app uses is read again within a long pass', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { d, log } = fakeDeps({ sessions: [], merged: [], branches: [], wts: [{ dir: '/r', main: true, branch: 'main', head: A }, ...['/wt/a', '/wt/b', '/wt/c'].map((dir) => ({ dir, branch: dir, head: A }))] });
+  let users = [];
+  // A session starts to use the last worktree while the first is judged.
+  Object.assign(d, { appUsers: () => users, readUses: async () => { users = [{ p: '/wt/c', sid: 's' }]; }, quiet: () => { t.mock.timers.tick(3 * 60000); return true; } });
+  await hygiene(HYGIENE, d, { now: NOW, dry: false, resting: true });
+  assert.deepEqual(log.removed, ['/wt/a', '/wt/b']);
+});
+
+test('hygiene: a session reopened, or a branch checked out, during a pass keeps what it uses', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const { d, log } = fakeDeps({ users: [], merged: ['taken', 'free'], branches: ['free', 'taken'].map((name) => ({ name, sha: B, movedAt: 0 })), wts: [{ dir: '/r', main: true, branch: 'main', head: A }, { dir: '/wt/a', branch: 'a', head: A }, { dir: '/wt/s1', branch: 's1', head: A }] });
+  let users = [];
+  const listed = d.worktrees, deleteBranch = d.deleteBranch;
+  Object.assign(d, {
+    appUsers: () => users, readUses: async () => { users = [{ p: '/wt/s1', sid: 's1-session' }]; }, quiet: () => { t.mock.timers.tick(6 * 60000); return true; },
+    worktrees: (repo) => [...listed(repo), ...(log.deleted.length ? [{ dir: '/wt/new', branch: 'taken', head: B }] : [])], deleteBranch,
+  });
+  await hygiene(HYGIENE, d, { now: NOW, dry: false, resting: true });
+  assert.deepEqual([log.archived, log.removed, log.deleted], [['s1-session'], ['/wt/a'], ['free']]);
+});
+
 test('realHygieneDeps: the place is kept between passes, and an unreadable one starts at the top', () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hygiene-places-'));
   const deps = () => realHygieneDeps({ home: state, copilotHome: state, state });
