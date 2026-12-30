@@ -11,17 +11,23 @@ const BACKGROUND = new Set([
   'subagent.started', 'subagent.completed', 'subagent.failed',
 ]);
 
-// Elide long JSON strings, validating their escapes; JSON.parse still validates
-// the surrounding record. Never guess at a shell's state from a partial result.
+// Keep the ends of long strings (a shell reports its status last). Validate all
+// escapes and the surrounding JSON, even when collapsing an array of output lines.
 function largeRecord(background) {
   const bytes = [];
   let string = false, escape = 0, keptEscape = false, count = 0, elided = false;
+  let previous = [], suffix = [], arrayEnd = -1, arrayItem = false, repeated = false;
   const put = (byte) => { bytes.push(byte); if (bytes.length > TAIL) throw new Error('history structure exceeds its read budget'); };
   return {
     write(buf) {
       for (const byte of buf) {
         if (!string) {
-          if (byte === 34) { string = true; count = 0; }
+          if (byte === 34) {
+            string = true;
+            count = 0;
+            repeated = bytes.at(-1) === 44 && bytes.length === arrayEnd + 1;
+            arrayItem = bytes.at(-1) === 91 || repeated;
+          }
           put(byte);
         } else if (escape) {
           if (escape === -1) {
@@ -31,14 +37,27 @@ function largeRecord(background) {
             if (!((byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 70) || (byte >= 97 && byte <= 102))) throw new Error('invalid history unicode escape');
             escape--;
           }
-          if (keptEscape) put(byte);
+          if (keptEscape) put(byte); else suffix.push(byte);
         } else if (byte === 34) {
           string = false;
+          if (suffix.length) {
+            put(32);
+            for (const b of previous) put(b);
+            for (const b of suffix) put(b);
+            previous = []; suffix = [];
+          }
           put(byte);
+          if (repeated) { bytes.length = arrayEnd; elided = true; }
+          arrayEnd = arrayItem ? bytes.length : -1;
         } else {
           if (byte < 32) throw new Error('invalid history string');
           const keep = count++ < 256;
-          if (keep) put(byte); else elided = true;
+          if (keep) put(byte);
+          else {
+            elided = true;
+            if (suffix.length >= 256) { previous = suffix; suffix = []; }
+            suffix.push(byte);
+          }
           if (byte === 92) { escape = -1; keptEscape = keep; }
         }
       }
@@ -50,13 +69,15 @@ function largeRecord(background) {
       if (event.type === 'tool.execution_complete') {
         const id = event.data?.toolCallId;
         if (typeof id !== 'string' || Buffer.byteLength(id) >= 256) throw new Error('incomplete history tool identity');
-        background.oversizedResult(id);
+        background.observe(event, null);
         return;
       }
       if (!elided || BACKGROUND.has(event.type)) throw new Error('background history record exceeds its read budget');
     },
   };
 }
+
+const resultText = (result) => typeof result === 'string' ? result : result?.content != null ? String(result.content) : JSON.stringify(result ?? '');
 
 function backgroundEvidence(deadline) {
   const starts = new Map();
@@ -71,7 +92,7 @@ function backgroundEvidence(deadline) {
   const add = (record, start, result) => {
     const open = owed(record);
     if (open && start) {
-      const text = typeof result === 'string' ? result : result?.content != null ? String(result.content) : JSON.stringify(result ?? '');
+      const text = resultText(result);
       const ids = [start.data.arguments.shellId, text.match(/shellId:\s*([^\s>"\\]+)/)?.[1]];
       const id = ids.find((id) => id != null && !owed(record, [JSON.stringify({ type: 'system.notification', data: { kind: { shellId: id } } })]));
       if (id == null) throw new Error('open shell identity could not be established');
@@ -83,15 +104,6 @@ function backgroundEvidence(deadline) {
     if (open) records.push(record);
   };
   return {
-    oversizedResult(id) {
-      const line = starts.get(id);
-      if (!line) return;
-      const { toolName } = JSON.parse(line).data;
-      if (toolName === 'bash') throw new Error('incomplete shell launch result');
-      // An elided read cannot prove completion. A later notification or shutdown still can.
-      if (toolName === 'stop_bash') settle([line, JSON.stringify({ type: 'tool.execution_complete', data: { toolCallId: id } })]);
-      starts.delete(id);
-    },
     observe(event, text) {
       const d = event.data || {};
       if (event.type === 'session.shutdown' || event.type === 'session.start' || event.type === 'session.resume') {
@@ -108,7 +120,14 @@ function backgroundEvidence(deadline) {
         starts.delete(d.toolCallId);
         if (line) {
           const start = JSON.parse(line);
-          add({ name: `shell "${start.data.arguments.description}"`, lines: [line, text] }, start, d.result);
+          if (!text && start.data.toolName === 'bash') throw new Error('incomplete shell launch result');
+          if (start.data.toolName === 'read_bash') {
+            // A diagnostic in stdout such as "file not found" says nothing about the shell.
+            const out = resultText(d.result).trimEnd();
+            const status = out.slice(out.lastIndexOf('\n') + 1);
+            text = JSON.stringify({ type: event.type, data: { toolCallId: d.toolCallId, result: /still running/i.test(status) ? '' : status } });
+          }
+          add({ name: `shell "${start.data.arguments.description}"`, lines: [line, text ?? JSON.stringify(event)] }, start, d.result);
         }
       } else if (event.type === 'subagent.started') {
         const token = `history-${++serial}`;

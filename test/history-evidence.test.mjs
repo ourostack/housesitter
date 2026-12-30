@@ -76,20 +76,31 @@ for (const compressed of [false, true]) {
   test(`${format}: long read results still allow a later end, and structured output can finish`, async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'history-read-'));
     const finish = event('session.task_complete');
-    const lines = [
+    const start = [
       event('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'build' } }),
       event('tool.execution_complete', { toolCallId: 'b', result: 'Started' }),
+    ];
+    const read = (content) => [
+      ...start,
       event('tool.execution_start', { toolCallId: 'r', toolName: 'read_bash', arguments: { shellId: 'build' } }),
-      event('tool.execution_complete', { toolCallId: 'r', result: 'x'.repeat(9 * 1024 * 1024) }),
+      event('tool.execution_complete', { toolCallId: 'r', result: { content } }),
     ];
     const check = (events) => decisions(home, 'fixture', [...events, finish].join('\n'), compressed);
-    assert.deepEqual(await check(lines), ['it waits on background work', 'it waits on background work']);
+    const running = ['it waits on background work', 'it waits on background work'];
+    const lines = read('x'.repeat(9 * 1024 * 1024));
+    assert.deepEqual(await check(lines), running);
     assert.deepEqual(await check([...lines, event('system.notification', { kind: { shellId: 'build' } })]), [null, null]);
     assert.deepEqual(await check([...lines, event('session.shutdown')]), [null, null]);
-    assert.deepEqual(await check([
+    assert.deepEqual(await check(read(`${'x'.repeat(5 * 1024 * 1024)} file not found\n<shellId: build still running>`)), running);
+    assert.deepEqual(await check(read(`${'x'.repeat(9 * 1024 * 1024)}\n<shellId: build completed with exit code 0>`)), [null, null]);
+    const structured = [
       event('tool.execution_start', { toolCallId: 'v', toolName: 'view' }),
-      event('tool.execution_complete', { toolCallId: 'v', result: Array(5120).fill('x'.repeat(1024)) }),
-    ]), [null, null]);
+      event('tool.execution_complete', { toolCallId: 'v', result: Array(36864).fill('x'.repeat(253)) }),
+    ];
+    assert.deepEqual(await check([structured[0], event('tool.execution_complete', { toolCallId: 'v', result: Array(5120).fill('x'.repeat(1024)) })]), [null, null]);
+    assert.deepEqual(await check(structured), [null, null]);
+    assert.deepEqual(await check([...start, ...structured]), running);
+    assert.deepEqual(await check([...start, ...structured, event('session.shutdown')]), [null, null]);
   });
 }
 
