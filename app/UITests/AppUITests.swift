@@ -47,6 +47,7 @@ private extension XCUIElementQuery {
 
     /// Read the real sample agent's record, not just an older answer with the same words on screen.
     private func delivered(_ text: String, about: String, after before: [Message], answer: String) async throws {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines) // Talk.send trims only surrounding whitespace.
         let said = try await conversation(), earlier = Set(before.compactMap(\.id))
         let sent = said.filter { $0.from == "me" && $0.text == text && $0.id.map { !earlier.contains($0) } == true }
         XCTAssertEqual(sent.count, 1, "your new message reaches Housesitter exactly once")
