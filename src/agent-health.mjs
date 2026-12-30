@@ -77,6 +77,20 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   return out;
 }
 
+const MAC_BIRTH = `
+import ctypes, struct, sys
+pid = int(sys.argv[1])
+lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+lib.proc_pidinfo.restype = ctypes.c_int
+record = ctypes.create_string_buffer(136)
+if lib.proc_pidinfo(pid, 3, 0, record, 136) != 136:
+    raise OSError(ctypes.get_errno(), 'cannot read process birth')
+owner = struct.unpack_from('=I', record, 12)[0]
+seconds, micros = struct.unpack_from('=QQ', record, 120)
+print(owner, seconds, micros)
+`;
+
 function processIdentity(pid) {
   if (process.platform === 'linux') {
     try {
@@ -90,12 +104,11 @@ function processIdentity(pid) {
     }
   }
   if (!['arm64', 'x64'].includes(process.arch)) return null;
-  const record = childProcess.spawnSync('/usr/sbin/sysctl', ['-b', `kern.proc.pid.${pid}`], { timeout: 5000 });
-  const data = record.stdout;
-  // Darwin's LP64 kinfo_proc starts with extern_proc: timeval at 0, PID at 40 (bsd/sys/proc.h).
-  if (record.error || record.status !== 0 || !Buffer.isBuffer(data) || data.length < 44 || data.readInt32LE(40) !== Number(pid)) return null;
-  const seconds = data.readBigInt64LE(0), micros = data.readInt32LE(8);
-  return seconds > 0n && micros >= 0 && micros < 1000000 ? `darwin:${seconds}:${micros}` : null;
+  // PROC_PIDTBSDINFO supplies the kernel's microsecond birth, not ps's rounded wall-clock rendering.
+  const record = childProcess.spawnSync('/usr/bin/python3', ['-I', '-c', MAC_BIRTH, String(pid)], { encoding: 'utf8', timeout: 5000 });
+  const birth = record.stdout?.trim().match(/^([1-9]\d*) ([1-9]\d*) (\d+)$/);
+  return !record.error && record.status === 0 && birth?.[1] === String(pid) && Number(birth[3]) < 1000000
+    ? `darwin:${birth[2]}:${birth[3]}` : null;
 }
 
 function lockPass(state) {

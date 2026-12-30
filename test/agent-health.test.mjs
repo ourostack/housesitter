@@ -98,13 +98,9 @@ function staleFixture(t) {
     return read(file, ...args);
   });
   t.mock.method(childProcess, 'spawnSync', (_cmd, args) => {
-    if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: Buffer.alloc(0) };
-    const pid = Number(args[1].split('.').at(-1));
-    const data = Buffer.alloc(44);
-    data.writeBigInt64LE(born, 0);
-    data.writeInt32LE(100 + (pid === 123 ? observed : 0), 8);
-    data.writeInt32LE(pid, 40);
-    return { status: 0, stdout: data };
+    if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: '' };
+    const pid = Number(args.at(-1));
+    return { status: 0, stdout: `${pid} ${born} ${100 + (pid === 123 ? observed : 0)}\n` };
   });
   // Windows cannot replace an occupied directory; these deterministic cases model POSIX admission.
   if (process.platform === 'win32') {
@@ -137,15 +133,15 @@ test('a reused live process number cannot silence the next due failure notice', 
 });
 
 test('a genuine live owner or uncertain liveness keeps admission, regardless of lock age', async (t) => {
-  for (const observation of ['same birth', 'unavailable', 'empty output', 'failed sysctl', 'permission', 'legacy marker']) {
+  for (const observation of ['same birth', 'unavailable', 'empty output', 'failed probe', 'permission', 'legacy marker']) {
     await t.test(observation, async (t) => {
       const f = staleFixture(t); f.put(observation === 'legacy marker' ? '' : undefined);
       if (observation === 'same birth') f.observe(0);
-      if (['unavailable', 'empty output', 'failed sysctl'].includes(observation)) f.unknown();
+      if (['unavailable', 'empty output', 'failed probe'].includes(observation)) f.unknown();
       t.mock.method(process, 'kill', () => {
         if (observation === 'permission') throw Object.assign(new Error('permission'), { code: 'EPERM' });
       });
-      if (observation === 'empty output' || observation === 'failed sysctl') t.mock.method(childProcess, 'spawnSync', () => ({ status: observation === 'failed sysctl' ? 1 : 0, stdout: Buffer.alloc(0) }));
+      if (observation === 'empty output' || observation === 'failed probe') t.mock.method(childProcess, 'spawnSync', () => ({ status: observation === 'failed probe' ? 1 : 0, stdout: '' }));
       assert.equal(await pass({ state: f.state, check: async () => { assert.fail('another owner must exclude the check'); } }), null);
       assert.equal(fs.existsSync(f.marker), true);
     });
