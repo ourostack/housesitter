@@ -37,7 +37,9 @@ export const currentLink = (name, home = os.homedir()) => path.join(releasesRoot
 export const defaultClone = (name, home = os.homedir()) => path.join(home, 'code', name);
 // Written last into a release that passed its checks.
 const MARK = '.housesitter-release.json';
-const STALE_BUILD_MS = 60 * 60000;
+// A Mac with a load in the hundreds needed over 10 minutes for git archive and over 20 for npm install, and lost the update each time. A hung one still ends.
+const BUILD_STEP_MS = 4 * 60 * 60_000;
+const STALE_BUILD_MS = 24 * 60 * 60_000; // longer than the build steps can take together, so no deploy removes a build still under way
 const deployLog = (home) => path.join(home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
 
 function deploySettings(home) {
@@ -111,9 +113,11 @@ const versionOf = (dir) => readJson(path.join(dir, 'package.json'))?.version || 
 // Tags are v-prefixed versions; the newest by its numbers.
 export const newestTag = (tags) => tags.filter((t) => /^v\d/.test(t)).sort((a, b) => (versionLess(a, b) ? -1 : versionLess(b, a) ? 1 : 0)).at(-1) ?? null;
 
-const git = (cwd, args) => {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 10 * 60_000 }); // a hung one would stop the hourly job for good
-  return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: String(r.stderr || r.error?.message || '').trim() };
+const outOfTime = (r, what, ms) => r.error?.code === 'ETIMEDOUT' && `${what} ran out of time: not finished after ${ms / 60_000} minutes. The Mac may be too busy`;
+
+const git = (cwd, args, { timeout = 10 * 60_000, killSignal } = {}) => { // a hung one would stop the hourly job for good
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, killSignal });
+  return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: outOfTime(r, `git ${args[0]}`, timeout) || String(r.stderr || r.error?.message || '').trim() };
 };
 
 export const defaultLaunchctl = (a) => {
@@ -156,16 +160,17 @@ const isWhole = (dir, bin, files) => files.every((f) => fs.lstatSync(path.join(d
 
 // The files of `full`, their dependencies and the checks, in a folder of its own. npm's cache is deploy's own: ~/.npm can
 // hold files only root may write.
-function build({ dir, full, files, cloneDir, home, bin }) {
+function build({ dir, full, files, cloneDir, home, bin, stepMs }) {
+  const limit = { timeout: stepMs, killSignal: 'SIGKILL' }; // the wait has no end if a hung one ignores SIGTERM
   const tar = path.join(dir, '.files.tar');
-  const a = git(cloneDir, ['archive', '--format=tar', `--output=${tar}`, full]);
+  const a = git(cloneDir, ['archive', '--format=tar', `--output=${tar}`, full], limit);
   if (!a.ok) return { failed: 'build', detail: a.err || 'git archive failed' };
   const x = spawnSync('tar', ['-xf', tar, '-C', dir], { encoding: 'utf8' });
   if (x.status !== 0) return { failed: 'build', detail: String(x.error?.message || x.stderr).trim().slice(0, 300) };
   fs.rmSync(tar);
   // Over SSH, npm may only be on PATH beside the running node.
-  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', timeout: 20 * 60_000, env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
-  if (n.status !== 0) return { failed: 'npm install', detail: String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300) };
+  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', ...limit, env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
+  if (n.status !== 0) return { failed: 'npm install', detail: outOfTime(n, 'npm install', stepMs) || String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300) };
   const c = checkRelease(dir, bin, files.filter((f) => f.endsWith('.mjs')));
   if (!c.ok) return { failed: 'check', detail: c.detail };
   fs.writeFileSync(path.join(dir, MARK), `${full}\n`);
@@ -201,7 +206,7 @@ const forget = (dir) => { if (fs.existsSync(path.join(dir, '.git'))) git(dir, ['
 const releasesIn = (root) => (fs.existsSync(root) ? fs.readdirSync(root) : []).filter((n) => n.length === SHA_LEN && /^[a-f0-9]+$/.test(n))
   .map((sha) => ({ sha, at: fs.statSync(path.join(root, sha), { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.at - a.at).map((x) => x.sha);
 
-// Builds and links a deploy left when it was stopped part way. An hour is longer than any build takes.
+// Builds and links a deploy left when it was stopped part way.
 function sweep(root) {
   for (const n of fs.readdirSync(root).filter((x) => /^(\.build-|\.repair-|current\..*\.tmp$)/.test(x))) {
     const f = path.join(root, n);
@@ -263,7 +268,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -365,7 +370,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     sweep(root);
     const tmp = fs.mkdtempSync(path.join(root, '.build-'));
     try {
-      const b = build({ dir: tmp, full, files, cloneDir, home, bin: t.bin });
+      const b = build({ dir: tmp, full, files, cloneDir, home, bin: t.bin, stepMs });
       if (b.failed) return fail(b.failed, b.detail, true);
       if (linkState(cur).target === dir) noteJobs();
       placed = place(tmp, dir, good, keepAll, step);
