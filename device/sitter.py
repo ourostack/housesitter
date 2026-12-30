@@ -2247,6 +2247,7 @@ def grab_frame(kvmd):
 
 
 OPENED = "something other than a login screen is up"
+GLIMPSED = "something other than a login screen showed for a moment"
 
 
 def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, grab=None, click=None, confirm_sec=20, tries=8, expired=None, unseen_sec=None, last_seen=None):
@@ -2323,7 +2324,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
             if not res.startswith("typed"):
                 return "%s (%s)" % (res, done())
             steps.append("typed")
-            waited = other = 0
+            waited, other, glimpsed = 0, 0, False
             while waited < confirm_sec:
                 pause(2)
                 waited += 2
@@ -2334,9 +2335,10 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
                     settle_trial(t, True, log)
                     return "%s; the desktop is back (%s)" % (res, done())
                 other = other + 1 if unseen_sec is not None and k not in ("none", "black") and not login_seen(f) else 0
+                glimpsed = glimpsed or other > 0
                 if other == 2:
                     return "%s; %s (%s)" % (res, OPENED, done())
-            return "%s, but no desktop within %d s (%s)" % (res, confirm_sec, done())
+            return "%s, but no desktop within %d s%s (%s)" % (res, confirm_sec, "; " + GLIMPSED if glimpsed else "", done())
         g = grid_seen(f)
         if g is not None:
             known = began
@@ -2994,10 +2996,16 @@ def learn_prompt(frames, why, now=None, kind="lock", click=None):
     return len(refs)
 
 
+ENTER_FAILED = "the password went in, but Enter may not have: "
+
+
 def type_password(kvmd, pw):
     kvmd.post("/hid/print?limit=0&slow=1", body=pw.encode("utf-8"), timeout=90)
     SLEEP(0.6)
-    kvmd.post("/hid/events/send_key?key=Enter", timeout=10)
+    try:
+        kvmd.post("/hid/events/send_key?key=Enter", timeout=10)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(ENTER_FAILED + str(e)) from e
 
 
 def boot_recent(boot, now=None, cfg=BOOT):
@@ -3091,7 +3099,7 @@ def reports_stopped(bw, heard, until, cfg=BOOT):
     """Did the Mac's own watch, which reports every minute while somebody is logged in, report until just before `until`?
     Only then does its silence mean that nobody is. An update restarts a Mac more than once: what was true at the
     first restart holds at the next, while the start-up picture was there and nothing has reported. Once the login screen
-    has been there (`waited`), somebody may have used the Mac, so it takes a report from after that."""
+    or a desktop has been there (`waited`), somebody may have used the Mac, so it takes a report from after that."""
     if bw.get("waited") and not bw.get("reported"):
         return False
     recent = lambda at: bool(at) and 0 <= until - at <= cfg["restart_heard_sec"] * 1000  # noqa: E731
@@ -3146,7 +3154,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     look = restart_look(dict(obs, stopped=bw.get("stopped")), cfg)
     bw["restart"] = restart_step(bw.get("restart"), look, up, obs.get("ended"), cfg)
     phase = (bw["restart"] or {}).get("phase")
-    if phase == "login":
+    if phase == "login" or look == "desktop":
         bw.update(stopped=False, waited=True)
     if phase == "typed" and look == "other":
         bw["flashed"] = True
@@ -3337,7 +3345,8 @@ def restart_login(cfg, kvmd, st, now, note, log, secret=None):
         b["restart"] = held
     elif "the desktop is back" not in res and not res.startswith(("already", "refused: the login screen")):  # those say themselves that somebody may be there
         # A login can take a while, and somebody may have logged in just then, so boot_tick looks again before it says why.
-        b["opened"], b["flashed"] = OPENED in res, False
+        b["opened"], b["flashed"] = OPENED in res, GLIMPSED in res
+        b["entered"] = res.startswith("typed") or ENTER_FAILED in res
         b["tried_why"] = None if res.startswith("typed") else NOT_TYPED + res[len("refused: "):] if res.startswith("refused: ") else res
         if b["opened"]:
             b.update(typed_at=None, boot_at=None, pending=None)
@@ -3363,7 +3372,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     same_kvm = bw.get("kvm_boot") == obs["kvm_boot"]
     desktop, since = st.get("desktop_at") or 0, lambda u, t: same_kvm and t and u > t and (u < CLOCK_SET) == (t < CLOCK_SET)
     if since(desktop, bw.get("proof_at")):
-        bw["restart"] = {"phase": "over"}  # the rules saw a desktop
+        bw.update(restart={"phase": "over"}, stopped=False, waited=True)  # the rules saw a desktop
     if since(obs["heard"], bw.get("began_at")):
         bw["reported"] = True  # kept, because setting the KVM's clock moves both times
     if since(desktop, bw.get("proof_at")) or (same_kvm and bw.get("reported")):
@@ -3400,7 +3409,7 @@ def boot_watch(cfg, kvmd, log, now=None, run=subprocess.run, secret=None):
     watcher_at = (st.get("watcher") or {}).get("at")
     told = bool(b2.get("told_at")) and b2["told_at"] >= (b2.get("restart_at") or now)
     if quiet_restart(b2, now, watcher_at, act == "desktop" or (st.get("desktop_at") or 0) > (b2.get("restart_at") or now)):
-        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at")), tried=bool(b2.get("tried_at")) and not (b2.get("tried_why") or "").startswith(NOT_TYPED) and not watcher_at, opened=bool(b2.get("opened"))):
+        if tell_quiet(cfg, kvmd, log, now, run, already_told=told or watch_told(st, watcher_at, b2.get("tried_at")), tried=bool(b2.get("tried_at") and b2.get("entered")) and not watcher_at, opened=bool(b2.get("opened"))):
             b2["told_at"] = now
     st["boot"] = b2
     if act == "desktop":

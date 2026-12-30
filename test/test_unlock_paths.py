@@ -917,7 +917,17 @@ class RestartOrLock(Base):
                 return {"desktop": LUM["desktop"], "app": self.APP}[opens]
             return G["field-a"] if any("mouse_button" in p for p, _ in k.posts) else shown
 
-        waits = [slow] if slow else []
+        waits, matched = [slow] if slow else [], {}
+
+        def once(match):  # the lessons don't change during a run, and matching the same picture again is most of its time
+            def of(f, *a, **kw):
+                key = (match, id(f))
+                if a or f is None:
+                    return match(f, *a, **kw)
+                if key not in matched:
+                    matched[key] = match(f, **kw)
+                return matched[key]
+            return of
 
         def frame_raw(*a, **kw):
             if waits and sec() >= waits[0][0]:
@@ -927,7 +937,8 @@ class RestartOrLock(Base):
         def sleep(s):
             now[0] += int(s * 1000)
             mac_reports()
-        with patch.multiple(W, usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start) + sum(sec() >= t for t in again), hdmi_mode=lambda **kw: None if now[0] < start or within(unplugged) else (2560, 1440),
+        with patch.multiple(W, prompt_seen=once(W.prompt_seen), grid_seen=once(W.grid_seen), field_hidden=once(W.field_hidden),
+                            usb_last_enum=lambda **kw: 900.0 + (enumerates and now[0] >= start) + sum(sec() >= t for t in again), hdmi_mode=lambda **kw: None if now[0] < start or within(unplugged) else (2560, 1440),
                             frame_raw=frame_raw, frame_features=frame, SLEEP=sleep,
                             startup_logo=lambda f, bar=True: any(f is v for v in self.LOGO.values()) if bar else f is self.ALONE,
                             kvm_uptime_s=lambda: kvm_up + sec(), kvm_boot_id=lambda: "b1",
@@ -1174,6 +1185,32 @@ class RestartOrLock(Base):
         self.run_mac((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK), (84, self.LOCKED), (3, self.APP), (300, self.LOCKED), watch=False, opens=None)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("something else showed for a moment", self.sent[0][1])
+
+    def test_without_a_watch_only_a_password_that_may_have_gone_in_is_silence(self):
+        def click(*_):
+            raise OSError("timed out")
+        start = ((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK))
+        for screen, odd, how, broken in ((self.LOCKED, 100, {"break_print": True}, W.click_at), (self.LOGIN, 82, {}, click)):
+            self.fresh()
+            old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+            with patch.object(W, "click_at", broken):
+                k = self.run_mac(*start, (760, screen), watch=False, odd=[(odd, 9999)], **how)
+            self.assertEqual((self.typed_at, len([at for at, _ in self.sent if at > odd])), ([], 1), (how, self.sent))
+
+    def test_a_moment_of_something_else_just_after_typing_is_not_a_wrong_password(self):
+        start = ((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK))
+        for then, how, said in ((((63, self.LOCKED), (300, self.LOCKED)), {"opens": "app"}, "something else showed for a moment"),
+                                (((400, self.LOCKED),), {"opens": None, "odd": [(94, 96)]}, "something else showed for a moment"),
+                                (((400, self.LOCKED),), {"opens": None}, "the password it typed didn't open it")):
+            self.fresh()
+            old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
+            self.run_mac(*start, *then, watch=False, **how)
+            self.assertEqual(len(self.sent), 1, self.sent)
+            self.assertIn(said, self.sent[0][1])
+
+    def test_a_desktop_seen_after_the_restart_means_the_logo_proves_nothing(self):
+        k = self.run_mac(*self.restart((30, LUM["desktop"]), (60, self.TERMINAL), (12, self.LOGO["logo-large"]), (3, self.APP), (120, self.LOCKED)), user_in=21, watch="silent", again=(75,))
+        self.assertEqual(k.posts, [])
 
     def test_a_virtual_machine_starting_in_a_session_after_the_restart(self):
         """The Mac's own watch died with the restart, so only the pictures tell."""
