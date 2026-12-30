@@ -101,10 +101,13 @@ export const HYGIENE = {
   archivesPerPass: 20,
   flagOnly: false, // list the sessions it would archive, archive none
   budgetMs: 5 * 60000, // the stage ends after this; the rest waits for the next pass
+  usesMaxAge: 5 * 60000, // how old the lists of open files, app sessions and the app's worktree pool may get within a pass
+  restingBudgetMs: 15 * 60000, // ... or after this in a pass that does nothing else; sessions still get half of `budgetMs`
 };
+const LOOKUPS_AT_ONCE = 40; // branches one request asks about: 40 take about as long as one
 
 // `disk_prune.hygiene` in the host config: { enabled, quiet_hours, session_idle_hours, gh_lookups, branch_gh_lookups,
-// worktrees_per_pass, branches_per_pass, archives_per_pass, flag_only, budget_minutes }. Anything missing or not a positive number keeps its default.
+// worktrees_per_pass, branches_per_pass, archives_per_pass, flag_only, budget_minutes, resting_budget_minutes }. Anything missing or not a positive number keeps its default.
 export function hygieneSettings(cfg = {}) {
   const c = cfg && typeof cfg === 'object' ? cfg : {};
   const num = (v, d) => (Number(v) > 0 ? Number(v) : d);
@@ -120,6 +123,7 @@ export function hygieneSettings(cfg = {}) {
     archivesPerPass: num(c.archives_per_pass, HYGIENE.archivesPerPass),
     flagOnly: c.flag_only === true,
     budgetMs: num(c.budget_minutes, HYGIENE.budgetMs / 60000) * 60000,
+    restingBudgetMs: num(c.resting_budget_minutes, HYGIENE.restingBudgetMs / 60000) * 60000,
   };
 }
 
@@ -233,19 +237,25 @@ export function whyKeepSession(s, now, t = HYGIENE) {
   return null;
 }
 
-// The stage. `deps`: realHygieneDeps or fakes. `ctx`: { now, dry, keep(cat, why), out(line), late(), deadline }.
+// The stage. `deps`: realHygieneDeps or fakes. `ctx`: { now, dry, keep(cat, why), out(line), late(), deadline, resting }.
 export async function hygiene(t, deps, ctx) {
   const { now, dry } = ctx;
   const started = Date.now();
-  const over = () => Date.now() - started > t.budgetMs || Boolean(ctx.late?.());
+  const budget = ctx.resting ? Math.max(t.budgetMs, t.restingBudgetMs) : t.budgetMs;
+  const over = () => Date.now() - started > budget || Boolean(ctx.late?.());
   const res = { sessions: [], flagged: [], promised: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
   const keep = (cat, why) => { const c = (res.keeps[cat] ||= {}); c[why] = (c[why] || 0) + 1; ctx.keep?.(cat, why); };
   const verb = (did, would) => (dry ? would : did);
   const archived = new Set();
   // Where each list starts: at the first entry the last pass had no time for. A list this pass doesn't open keeps its place.
   const places = { ...(deps.places?.() || {}) };
-  const goThrough = (list, name, key) => { const from = places[name]; delete places[name]; return inTurn(list, from, key); };
+  // `toEnd` leaves out the entries before that one: the turn that goes on here has been through them.
+  const goThrough = (list, name, key, toEnd = false) => { const from = places[name]; delete places[name]; const all = inTurn(list, from, key); return toEnd && from ? all.filter((x) => key(x) >= from) : all; };
   const cut = (name, key) => { places[name] ??= key; };
+  // Where the time ran out, a turn goes on next time. An entry it left unsure waits for the turn after, which starts there.
+  const timeOut = (name, key) => { if (places[name]) places[`unsure ${name}`] ??= places[name]; places[name] = key; timedOut.add(name); return false; };
+  const through = (name) => { const key = places[`unsure ${name}`]; delete places[`unsure ${name}`]; if (key) places[name] = key; return true; };
+  const timedOut = new Set();
   // Each list may use half of the lookups left, so an early one can't use up those of the next. When a list's share runs out, the
   // first entry left unsure goes first in the next pass. A list that had none goes on from there only if nothing else stopped it.
   const lookups = () => deps.branchLookupsLeft?.(t) ?? 0;
@@ -288,31 +298,44 @@ export async function hygiene(t, deps, ctx) {
   if (res.flagged.length) ctx.out?.(`hygiene: ${res.flagged.length} finished session(s) would be archived (flag_only): ${res.flagged.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
   if (res.sessions.length) ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} finished session(s): ${res.sessions.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
 
-  // 2. Worktrees, then 3. branches, one repository at a time. Where the time ran out, the other list goes first in the next pass,
-  // once the first has had an entry judged.
-  const pool = deps.pool();
-  const users = deps.appUsers(); // Map dir -> [session ids] of unarchived workspaces, or null
+  // 2. Worktrees, then 3. branches, one repository at a time. The next pass goes on in the repository and the list where the time
+  // ran out, so a turn goes through both lists once, however many passes that takes, and then the next repository has its turn.
+  let pool = deps.pool();
+  let users = deps.appUsers(); // Map dir -> [session ids] of unarchived workspaces, or null
   const usedBy = (dir) => {
     if (!users) return null;
     const ids = deps.usersOf(users, dir);
     return ids.some((id) => !archived.has(id));
   };
-  const named = deps.appBranches(); // Set of branch names unarchived workspaces name, or null
-  // Each pass starts at a different repository, so a budget that runs out still reaches every one within a few passes.
-  const all = deps.repos(), from = all.length ? Math.floor(now / 600000) % all.length : 0;
-  for (const repo of [...all.slice(from), ...all.slice(0, from)]) {
-    if (over()) { res.waiting++; continue; }
+  let named = deps.appBranches(); // Set of branch names unarchived workspaces name, or null
+  // What the app and the processes use is read again once it is `usesMaxAge` old, so a longer pass doesn't trust an older answer.
+  let readAt = started;
+  const fresh = async () => {
+    if (!deps.readUses || Date.now() - readAt < t.usesMaxAge) return;
+    await deps.readUses(); readAt = Date.now();
+    if (!dry) archived.clear(); // the app no longer lists those, unless somebody has reopened one since
+    pool = deps.pool(); users = deps.appUsers(); named = deps.appBranches();
+  };
+  const all = deps.repos();
+  const cutIn = places.repositories;
+  places.repositories ??= all[Math.floor(now / 600000) % all.length];
+  let first = true;
+  for (const repo of goThrough(all, 'repositories', (x) => x)) {
+    if (over()) { res.waiting++; cut('repositories', repo); continue; }
     deps.fetch(repo);
     const prs = () => deps.prs(repo, t);
     const list = deps.worktrees(repo);
     if (!list) { keep('hygiene worktrees', 'git did not list its worktrees'); continue; }
-    // Both say whether they had their turn: an entry was judged, or there was none to judge.
-    const doWorktrees = () => {
-      const unsure = unsureCut(), mine = list.filter((x) => !x.main);
-      let had = !mine.length;
-      for (const w of goThrough(mine, `worktrees ${repo}`, (x) => x.dir)) {
-        if (over()) { res.waiting++; cut(`worktrees ${repo}`, w.dir); continue; }
-        had = true;
+    const key = `worktrees done ${repo}`, goesOn = first && repo === cutIn, half = goesOn && Boolean(places[key]);
+    let judged = false; // whether this pass got anywhere in this repository
+    // Both say whether they went through their whole list. Where the time ran out counts for more than an entry left unsure before it.
+    const doWorktrees = async () => {
+      const unsure = unsureCut(), mine = goThrough(list.filter((x) => !x.main), `worktrees ${repo}`, (x) => x.dir, goesOn);
+      deps.lookAhead?.(repo, mine.filter((w) => w.branch && !w.locked && usedBy(w.dir) === false).map((w) => w.branch));
+      for (const [i, w] of mine.entries()) {
+        if (over()) { res.waiting += mine.length - i; return timeOut(`worktrees ${repo}`, w.dir); }
+        judged = true;
+        await fresh();
         if (res.worktrees.length >= t.worktreesPerPass) { keep('hygiene worktrees', 'the per-pass removal cap was reached'); cut(`worktrees ${repo}`, w.dir); continue; }
         let tip = null;
         const why = whyKeepWorktree({
@@ -332,9 +355,9 @@ export async function hygiene(t, deps, ctx) {
         res.worktrees.push(entry); res.bytes += bytes;
         ctx.out?.(`hygiene: ${verb('removed', 'would remove')} finished worktree ${w.dir} (${w.branch || 'detached'} at ${String(w.head).slice(0, 12)}; ${how})`);
       }
-      return had;
+      return through(`worktrees ${repo}`);
     };
-    const doBranches = () => {
+    const doBranches = async () => {
       if (over()) { res.waiting++; return false; }
       const after = dry ? list.filter((w) => !res.worktrees.some((x) => x.dir === w.dir)) : deps.worktrees(repo);
       if (!after) return true;
@@ -342,13 +365,18 @@ export async function hygiene(t, deps, ctx) {
       const def = deps.defaultBranch(repo);
       if (!def) { keep('hygiene branches', "origin's default branch is unknown"); return true; }
       const merged = deps.merged(repo, def.ref);
-      const branches = deps.branches(repo);
-      if (!branches) { keep('hygiene branches', 'git did not list its branches'); return true; }
-      const unsure = unsureCut();
-      let had = !branches.length;
-      for (const b of goThrough(branches, `branches ${repo}`, (x) => x.name)) {
-        if (over()) { res.waiting++; cut(`branches ${repo}`, b.name); break; }
-        had = true;
+      const listed = deps.branches(repo);
+      if (!listed) { keep('hygiene branches', 'git did not list its branches'); return true; }
+      const unsure = unsureCut(), branches = goThrough(listed, `branches ${repo}`, (x) => x.name, half);
+      const left = deps.lookAhead ? branches.filter((b) => b.name !== def.name && !out.has(b.name) && named && !named.has(b.name) && now - b.movedAt >= t.quietMs) : [];
+      if (left.length && res.branches.length < t.branchesPerPass && !over()) { // with none left, no list of PRs is needed, and a pass may read only a few
+        const ended = new Set((prs() || []).filter((p) => p.state !== 'OPEN').map((p) => p.headRefOid));
+        deps.lookAhead(repo, left.filter((b) => merged?.has(b.name) || ended.has(b.sha)).map((b) => b.name));
+      }
+      for (const b of branches) {
+        if (over()) { res.waiting++; return timeOut(`branches ${repo}`, b.name); }
+        judged = true;
+        await fresh();
         if (res.branches.length >= t.branchesPerPass) { keep('hygiene branches', 'the per-pass deletion cap was reached'); cut(`branches ${repo}`, b.name); break; }
         let pr = null;
         const why = whyKeepBranch({
@@ -360,19 +388,25 @@ export async function hygiene(t, deps, ctx) {
         if (why) { keep('hygiene branches', why); unsure(why, `branches ${repo}`, b.name); continue; }
         const how = merged?.has(b.name) ? `on ${def.short}` : pr?.done;
         if (!dry) {
+          const using = deps.worktrees(repo); // Git deletes a branch that was checked out in the meantime without a word
+          if (!using || using.some((w) => w.branch === b.name)) { keep('hygiene branches', 'a worktree has it checked out'); continue; }
           if (!deps.deleteBranch(repo, b.name, b.sha)) { keep('hygiene branches', 'git did not delete it'); continue; }
           deps.log?.({ dir: repo, kind: 'merged branch', branch: b.name, sha: b.sha, why: how, at: new Date(now).toISOString(), restore: `git branch ${b.name} ${b.sha}` });
         }
         res.branches.push({ repo, branch: b.name, sha: b.sha, why: how });
       }
-      return had;
+      return through(`branches ${repo}`);
     };
-    const flip = `branches first ${repo}`, flipped = Boolean(places[flip]);
-    delete places[flip];
-    const [had] = (flipped ? [doBranches, doWorktrees] : [doWorktrees, doBranches]).map((go) => go());
-    if (over() && had !== flipped) places[flip] = true;
+    const wentThrough = half || await doWorktrees();
+    delete places[key];
+    if (!wentThrough || !await doBranches()) {
+      if (wentThrough) places[key] = true;
+      // Going first and still judging nothing, as when a fetch takes all the time, must not hold up the others.
+      if (judged || !first) cut('repositories', repo);
+    }
+    first = false;
   }
-  for (const [name, key] of Object.entries(later)) cut(name, key);
+  for (const [name, key] of Object.entries(later)) { if (timedOut.has(name)) places[`unsure ${name}`] ??= key; else cut(name, key); }
   if (!dry) deps.savePlaces?.(places);
   const n = (cat) => Object.values(res.keeps[cat] || {}).reduce((a, b) => a + b, 0);
   ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} session(s)${res.flagged.length ? ` (${res.flagged.length} flagged)` : ''}, ${verb('removed', 'would remove')} ${res.worktrees.length} worktree(s) (${(res.bytes / 1073741824).toFixed(1)} GiB) and ${verb('deleted', 'would delete')} ${res.branches.length} merged branch(es); kept ${n('hygiene sessions')} session(s), ${n('hygiene worktrees')} worktree(s), ${n('hygiene branches')} branch(es)${res.waiting ? `; ${res.waiting} wait for the next pass` : ''}`);
@@ -383,12 +417,13 @@ const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBu
 
 // Real deps, built inside realDiskDeps from its helpers: `git(d, args, o)`, `remove(repo, dir, listed)` and `hung` (a git that
 // timed out), `gitCommon(d)`, `fetch(repo)` (once per repository per pass), `ghBin`, `canon`, `q(sql)`, `open(p)` (the pass's
-// lsof snapshot), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
+// lsof snapshot, taken again after `reopen()`), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
 export function realHygieneDeps(x) {
-  const { home, copilotHome, state, git, remove, hung, gitCommon, fetch, ghBin, canon, q, open, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, prListLimit = PR_LIST_LIMIT } = x;
+  const { home, copilotHome, state, git, remove, hung, gitCommon, fetch, ghBin, canon, q, open, reopen, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, prListLimit = PR_LIST_LIMIT } = x;
   const ok = (r) => r.status === 0;
   let ghCalls = 0, branchGhCalls = 0, share = Infinity;
-  const prCache = new Map(), branchPrCache = new Map();
+  const prCache = new Map(), branchPrCache = new Map(), ahead = new Map();
+  let oneByOne = false;
   const cacheFile = path.join(state, 'hygiene-prs.json'), placesFile = path.join(state, 'hygiene-places.json');
   let disk = null;
   const readCache = () => { if (disk) return disk; try { disk = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch { disk = {}; } return disk; };
@@ -425,6 +460,42 @@ export function realHygieneDeps(x) {
   const sqlSet = async (sql, col) => { const r = await q(sql); return r ? new Set(r.map((x) => x[col]).filter(Boolean)) : null; };
   let usersRows = null, branchNames = null, poolSet, settings = HYGIENE;
 
+  const readApp = async () => {
+    const users = await q('SELECT w.path AS p, k.session_id AS sid FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
+    usersRows = users ? users.filter((r) => r.p) : null;
+    const names = await q('SELECT branch FROM workspaces WHERE archived_at IS NULL');
+    branchNames = names ? new Set(names.map((r) => r.branch).filter(Boolean)) : null;
+    const pool = await q('SELECT path FROM reusable_worktree_pool');
+    poolSet = pool ? new Set(pool.flatMap((r) => [r.path, canon(r.path)])) : null;
+  };
+  const remember = (repo, kind, found) => {
+    for (const [name, prs] of found) branchPrCache.set(kind === 'branches' ? `${repo}\0${name}` : `${repo}\0${kind}\0${name}`, prs);
+    try {
+      const all = readCache(), at = Date.now();
+      all[repo] = { ...(all[repo] || {}), [kind]: { ...(all[repo]?.[kind] || {}), ...Object.fromEntries([...found].map(([name, prs]) => [name, { at, prs }])) } };
+      fs.mkdirSync(state, { recursive: true });
+      fs.writeFileSync(cacheFile, JSON.stringify(all));
+    } catch { /* a courtesy */ }
+  };
+  // What `gh pr list --head <branch> --state all` says, for many branches in one request: Map name -> prs. Null unless GitHub gave a
+  // whole answer for every one. Undefined unless every remote is on github.com: `gh api` asks that host, about the remote gh prefers.
+  const lookUpAll = (repo, names) => {
+    const remotes = git(repo, ['remote', '-v']), urls = ok(remotes) ? remotes.stdout.split('\n').filter(Boolean).map((l) => l.split('\t')[1] || '') : [];
+    if (!urls.length || !urls.every((u) => /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[:/]/i.test(u))) return undefined;
+    const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${names.map((n, i) => `b${i}: pullRequests(headRefName: ${JSON.stringify(n)}, first: 100, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number state headRefName headRefOid } }`).join(' ')} } }`;
+    const r = sh(ghBin, ['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', `query=${query}`], { cwd: repo, timeout: 60000 });
+    try {
+      const j = r.status === 0 ? JSON.parse(r.stdout) : null, found = new Map();
+      if (!j?.data?.repository || j.errors) return null;
+      for (const [i, n] of names.entries()) {
+        const nodes = j.data.repository[`b${i}`]?.nodes;
+        if (!Array.isArray(nodes) || nodes.some((p) => !p || p.headRefName !== n || !p.state || !p.headRefOid)) return null;
+        found.set(n, nodes.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })));
+      }
+      return found;
+    } catch { return null; }
+  };
+
   const lookUp = (repo, kind, name, by, t) => {
     const key = kind === 'branches' ? `${repo}\0${name}` : `${repo}\0${kind}\0${name}`;
     if (branchPrCache.has(key)) return branchPrCache.get(key);
@@ -432,16 +503,23 @@ export function realHygieneDeps(x) {
     if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
     if (branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
     branchGhCalls++;
+    if (kind === 'branches' && !oneByOne) {
+      const list = ahead.get(repo) || [], at = list.indexOf(name);
+      const fresh = (n) => { const x = readCache()[repo]?.branches?.[n]; return branchPrCache.has(`${repo}\0${n}`) || (x && Date.now() - x.at < t.prCacheMs); };
+      const names = at < 0 ? [name] : [name, ...new Set(list.slice(at + 1).filter((n) => n !== name && !fresh(n)))].slice(0, LOOKUPS_AT_ONCE);
+      if (names.length > 1) {
+        const found = lookUpAll(repo, names);
+        if (found) {
+          remember(repo, 'branches', found);
+          return found.get(name);
+        }
+        if (found === null) oneByOne = true; // GitHub didn't answer for them together, so each is asked about by itself for the rest of the pass
+      }
+    }
     const r = sh(ghBin, ['pr', 'list', by, name, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
     let prs = null;
     try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
-    branchPrCache.set(key, prs);
-    try {
-      const all = readCache();
-      all[repo] = { ...(all[repo] || {}), [kind]: { ...(all[repo]?.[kind] || {}), [name]: { at: Date.now(), prs } } };
-      fs.mkdirSync(state, { recursive: true });
-      fs.writeFileSync(cacheFile, JSON.stringify(all));
-    } catch { /* a courtesy */ }
+    remember(repo, kind, new Map([[name, prs]]));
     return prs;
   };
   const branchPrs = (repo, branch, t = HYGIENE) => lookUp(repo, 'branches', branch, '--head', t);
@@ -500,6 +578,7 @@ export function realHygieneDeps(x) {
     },
     branchPrs,
     ownPr,
+    lookAhead: (repo, names) => { ahead.set(repo, names); }, // the branches that may be looked up next, in that order
     branchLookupsLeft: (t = HYGIENE) => Math.max(0, Math.min(share, t.branchGhLookups) - branchGhCalls),
     shareLookups: (t = HYGIENE) => { share = branchGhCalls + Math.ceil(Math.max(0, t.branchGhLookups - branchGhCalls) / 2); },
     worktrees: (repo) => { const r = git(repo, ['worktree', 'list', '--porcelain']); return ok(r) && !hung.has(repo) ? parseWorktrees(r.stdout).filter((w) => w.main || fs.existsSync(w.dir)) : null; },
@@ -556,16 +635,12 @@ export function realHygieneDeps(x) {
     archive: archiveSession,
     log: (r) => removalLog(r),
     // The app's sessions with a checkout, unarchived, with what each rule needs. null when the database cannot be read.
+    readUses: async () => { reopen?.(); await readApp(); },
     sessions: async (t = HYGIENE, now = Date.now(), { deferHistory = false } = {}) => {
       settings = t;
       const rows = await q(`SELECT s.id AS id, s.is_running AS running, s.execution_location AS loc, s.updated_at AS updated, k.workspace_type AS wtype, k.branch AS branch, k.created_pr_state AS pr, w.path AS dir
         FROM workspaces k JOIN sessions s ON s.id = k.session_id LEFT JOIN worktrees w ON w.id = k.worktree_id WHERE k.archived_at IS NULL AND s.archived_at IS NULL`);
-      const users = await q('SELECT w.path AS p, k.session_id AS sid FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
-      usersRows = users ? users.filter((r) => r.p) : null;
-      const names = await q('SELECT branch FROM workspaces WHERE archived_at IS NULL');
-      branchNames = names ? new Set(names.map((r) => r.branch).filter(Boolean)) : null;
-      const pool = await q('SELECT path FROM reusable_worktree_pool');
-      poolSet = pool ? new Set(pool.flatMap((r) => [r.path, canon(r.path)])) : null;
+      await readApp();
       if (!rows) return null;
       const autos = await sqlSet('SELECT session_id AS id FROM session_automations UNION SELECT owner_session_id FROM session_automations', 'id');
       // A session coordinates others while a session it created or parents is unarchived.

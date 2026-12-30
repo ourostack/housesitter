@@ -781,9 +781,10 @@ export async function pass(opts, deps, say = () => {}) {
   reclaimed.retention = retained;
   // Worktree hygiene, every pass whatever the free space and in safe mode too: each step is proven recoverable first.
   const hs = t.hygiene || hygieneSettings();
+  const resting = !opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes);
   if (hs.enabled && deps.hygiene) {
     await timed('hygiene', async () => {
-      try { hyg = await hygiene(hs, deps.hygiene, { now, dry: Boolean(opts.dry_run), out, late, deadline: started + t.passDeadline }); }
+      try { hyg = await hygiene(hs, deps.hygiene, { now, dry: Boolean(opts.dry_run), out, late, deadline: started + t.passDeadline, resting: resting && before.free < floor && !retentionDue }); }
       catch (e) { out(`hygiene stage failed: ${e.message}`); }
     });
   }
@@ -798,7 +799,7 @@ export async function pass(opts, deps, say = () => {}) {
     await finishRetention();
     return await record({ action: 'ok', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.browserClones, keeps });
   }
-  if (!opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes)) {
+  if (resting) {
     if (retentionDue) { await retain(); await browserCopies(); }
     await finishRetention();
     return await record({ action: 'resting', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, keeps, ...(retained.gitPacks || reclaimed.browserClones ? { reclaimed, reclaimedBytes: retainedTotal + reclaimed.browserClones } : {}) });
@@ -2944,7 +2945,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       };
       return (hygieneDeps = realHygieneDeps({
         home, copilotHome, state, git, hung, gitCommon, fetch: fetchOnce, ghBin, canon, q, remove: removeClean, archiveSession, drains: () => drainTargets(home), size: sizeOf,
-        open: (p) => this.open(p), quietSince: (d, ms) => this.quietSince(d, ms), dirty: (d) => this.dirty(d), protectedDirect: (d) => this.protectedDirect(d), removalLog: (r) => this.removalLog(r),
+        open: (p) => this.open(p), reopen: () => { openNow = null; }, quietSince: (d, ms) => this.quietSince(d, ms), dirty: (d) => this.dirty(d), protectedDirect: (d) => this.protectedDirect(d), removalLog: (r) => this.removalLog(r),
       }));
     },
   };
