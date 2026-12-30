@@ -77,27 +77,31 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   return out;
 }
 
-const MAC_BIRTH = `
+const MAC_PROCESS = `
 import ctypes, struct, sys
 pid = int(sys.argv[1])
 lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
 lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
 lib.proc_pidinfo.restype = ctypes.c_int
-record = ctypes.create_string_buffer(136)
-if lib.proc_pidinfo(pid, 3, 0, record, 136) != 136:
-    raise OSError(ctypes.get_errno(), 'cannot read process birth')
+record = ctypes.create_string_buffer(232)
+if lib.proc_pidinfo(pid, 2, 0, record, 232) != 232:
+    raise OSError(ctypes.get_errno(), 'cannot read process info')
 owner = struct.unpack_from('=I', record, 12)[0]
 seconds, micros = struct.unpack_from('=QQ', record, 120)
-print(owner, seconds, micros)
+threads = struct.unpack_from('=i', record, 220)[0]
+print(owner, seconds, micros, threads)
 `;
 
-function processIdentity(pid) {
+function processInfo(pid) {
   if (process.platform === 'linux') {
     try {
+      if (fs.readlinkSync('/proc/self') !== String(process.pid)) return null;
       const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const start = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
-      return /^[0-9a-f-]{36}$/.test(boot) && /^\d+$/.test(start) ? `linux:${boot}:${start}` : null;
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+      const threads = fields[17], start = fields[19];
+      return stat.startsWith(`${pid} (`) && /^[0-9a-f-]{36}$/.test(boot) && /^\d+$/.test(start) && /^[1-9]\d*$/.test(threads)
+        ? { identity: `linux:${boot}:${start}`, threads: Number(threads) } : null;
     } catch (e) {
       if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(e.code)) return null;
       throw e;
@@ -110,11 +114,38 @@ function processIdentity(pid) {
   const python = path.join(directory, 'usr', 'bin', 'python3');
   // Never invoke /usr/bin/python3's installer stub on a Mac without developer tools.
   if (!fs.existsSync(python)) return null;
-  // PROC_PIDTBSDINFO supplies the kernel's microsecond birth, not ps's rounded wall-clock rendering.
-  const record = childProcess.spawnSync(python, ['-I', '-c', MAC_BIRTH, String(pid)], { encoding: 'utf8', timeout: 5000 });
-  const birth = record.stdout?.trim().match(/^([1-9]\d*) ([1-9]\d*) (\d+)$/);
+  // PROC_PIDTASKALLINFO includes both the microsecond birth and the total (not running) thread count.
+  const record = childProcess.spawnSync(python, ['-I', '-c', MAC_PROCESS, String(pid)], { encoding: 'utf8', timeout: 5000 });
+  const birth = record.stdout?.trim().match(/^([1-9]\d*) ([1-9]\d*) (\d+) ([1-9]\d*)$/);
   return !record.error && record.status === 0 && birth?.[1] === String(pid) && Number(birth[3]) < 1000000
-    ? `darwin:${birth[2]}:${birth[3]}` : null;
+    ? { identity: `darwin:${birth[2]}:${birth[3]}`, threads: Number(birth[4]) } : null;
+}
+
+// When the birth probe is unavailable, keep a kernel lock on the marker until the pass ends.
+// Darwin locks at open; Linux flock inherits our open file description as descriptor 3.
+function lockMarker(file, create) {
+  const darwin = process.platform === 'darwin';
+  const { O_RDWR, O_CREAT, O_EXCL, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+  const O_EXLOCK = 0x20; // Darwin's <sys/fcntl.h>; not exported by Node.
+  let fd;
+  try {
+    fd = fs.openSync(file, O_RDWR | O_NOFOLLOW | O_NONBLOCK | (create ? O_CREAT | O_EXCL : 0) | (darwin ? O_EXLOCK : 0), 0o600);
+  } catch (e) {
+    if (!create && ['EAGAIN', 'EWOULDBLOCK', 'ENOENT'].includes(e.code)) return null;
+    throw e;
+  }
+  if (darwin) return fd;
+  let locked = false;
+  try {
+    const result = childProcess.spawnSync('/usr/bin/flock', ['-n', '3'], { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: 5000 });
+    if (result.error) throw result.error;
+    if (!create && result.status === 1) return null;
+    if (result.status !== 0) throw new Error(`Cannot lock agent-health marker: ${result.stderr || result.signal || result.status}`);
+    locked = true;
+    return fd;
+  } finally {
+    if (!locked) fs.closeSync(fd);
+  }
 }
 
 function lockPass(state) {
@@ -129,9 +160,14 @@ function lockPass(state) {
     catch (e) { if (e.code === 'EEXIST' || e.code === 'ENOTEMPTY') return false; throw e; }
   };
   fs.mkdirSync(staging);
-  let held = false;
+  const marker = path.join(staging, owner);
+  const fileLock = `flock:${process.platform}`;
+  let held = false, fd = null;
   try {
-    fs.writeFileSync(path.join(staging, owner), processIdentity(process.pid) || '');
+    const self = processInfo(process.pid);
+    if (!self && ['darwin', 'linux'].includes(process.platform)) fd = lockMarker(marker, true);
+    const record = fd === null ? self?.identity ?? '' : fileLock;
+    fs.writeFileSync(fd ?? marker, Buffer.from(record), { flush: true });
     // Publish the owner and directory together: there is never an ownerless live lock.
     held = publish();
     if (!held) {
@@ -143,14 +179,20 @@ function lockPass(state) {
         let identity;
         try { identity = fs.readFileSync(path.join(lock, name), 'utf8'); }
         catch (e) { if (e.code === 'ENOENT') continue; throw e; }
-        if (identity && !/^(linux:[0-9a-f-]{36}:\d+|darwin:\d+:\d+)$/.test(identity)) throw new Error(`Unrecognized agent-health lock identity: ${name}`);
+        if (identity && identity !== fileLock && !/^(linux:[0-9a-f-]{36}:\d+|darwin:\d+:\d+)$/.test(identity)) throw new Error(`Unrecognized agent-health lock identity: ${name}`);
         let dead = false;
         try { process.kill(Number(pid), 0); }
         catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; dead = true; }
-        if (!dead) {
-          const current = processIdentity(pid);
-          // Legacy markers and unreadable or equal birth identities cannot prove that the owner is gone.
-          if (!identity || !current || identity === current) return null;
+        if (identity === fileLock) {
+          const stale = lockMarker(path.join(lock, name), false);
+          if (stale === null) return null;
+          fs.closeSync(stale);
+        } else if (!dead) {
+          const current = processInfo(pid);
+          if (!current || identity === current.identity) return null;
+          // The Node CLI starts a separate delayed-task scheduler before running JS and joins it
+          // at shutdown. Only a one-thread process rules out a live checker for an empty record.
+          if (!identity && (!self || self.threads < 2 || current.threads !== 1)) return null;
         }
         // Retire only this stale owner's unique marker. A delayed or crashed observer
         // cannot unlink a successor's marker, and rmdir cannot remove its nonempty lock.
@@ -159,9 +201,15 @@ function lockPass(state) {
       rmdir(lock);
       held = publish();
     }
-    return held ? () => { unlink(path.join(lock, owner)); rmdir(lock); } : null;
+    return held ? () => {
+      try { unlink(path.join(lock, owner)); rmdir(lock); }
+      finally { if (fd !== null) fs.closeSync(fd); }
+    } : null;
   } finally {
-    if (!held) { unlink(path.join(staging, owner)); rmdir(staging); }
+    if (!held) {
+      if (fd !== null) fs.closeSync(fd);
+      unlink(marker); rmdir(staging);
+    }
   }
 }
 

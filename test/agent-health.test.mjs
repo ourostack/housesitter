@@ -109,13 +109,13 @@ function staleFixture(t) {
   t.mock.method(fs, 'existsSync', (file) => file === python || exists(file));
   const boot = '00000000-0000-0000-0000-000000000003';
   const born = BigInt(Date.parse('2026-01-01T00:00:00Z') / 1000);
-  let observed = 1, uncertain = false;
+  let observed = 1, uncertain = false, threads = 4;
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
     if (file === '/proc/sys/kernel/random/boot_id') return boot;
     if (file === '/proc/123/stat') {
       if (uncertain) throw Object.assign(new Error('unavailable'), { code: 'EACCES' });
-      return `123 (test program with spaces) S ${Array(18).fill('0').join(' ')} ${100 + observed}`;
+      return `123 (test program with spaces) S ${Array(16).fill('0').join(' ')} ${threads} 0 ${100 + observed}`;
     }
     return read(file, ...args);
   });
@@ -123,7 +123,7 @@ function staleFixture(t) {
     if (_cmd === '/usr/bin/xcode-select') return { status: 0, stdout: `${tools}\n` };
     if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: '' };
     const pid = Number(args.at(-1));
-    return { status: 0, stdout: `${pid} ${born} ${100 + (pid === 123 ? observed : 0)}\n` };
+    return { status: 0, stdout: `${pid} ${born} ${100 + (pid === 123 ? observed : 0)} ${pid === 123 ? threads : 4}\n` };
   });
   // Windows cannot replace an occupied directory; these deterministic cases model POSIX admission.
   if (process.platform === 'win32') {
@@ -138,7 +138,7 @@ function staleFixture(t) {
     fs.writeFileSync(marker, identity);
     fs.utimesSync(marker, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'));
   };
-  return { state, lock, marker, put, observe: (value) => { observed = value; }, unknown: () => { uncertain = true; } };
+  return { state, lock, marker, put, observe: (value) => { observed = value; }, unknown: () => { uncertain = true; }, threads: (value) => { threads = value; } };
 }
 
 test('a reused live process number cannot silence the next due failure notice', async (t) => {
@@ -166,6 +166,23 @@ test('a genuine live owner or uncertain liveness keeps admission, regardless of 
       });
       if (observation === 'empty output' || observation === 'failed probe') t.mock.method(childProcess, 'spawnSync', () => ({ status: observation === 'failed probe' ? 1 : 0, stdout: '' }));
       assert.equal(await pass({ state: f.state, check: async () => { assert.fail('another owner must exclude the check'); } }), null);
+      assert.equal(fs.existsSync(f.marker), true);
+    });
+  }
+});
+
+test('incomplete evidence never displaces an empty marker, and matching births always win', async (t) => {
+  for (const observation of ['unavailable', 'zero threads', 'permission', 'same birth']) {
+    await t.test(observation, async (t) => {
+      const f = staleFixture(t);
+      f.put(observation === 'same birth' ? undefined : '');
+      f.threads(observation === 'zero threads' ? 0 : 1);
+      if (observation === 'same birth') f.observe(0);
+      if (observation === 'unavailable') f.unknown();
+      t.mock.method(process, 'kill', () => {
+        if (observation === 'permission') throw Object.assign(new Error('permission'), { code: 'EPERM' });
+      });
+      assert.equal(await pass({ state: f.state, check: async () => assert.fail('owner must keep the lock') }), null);
       assert.equal(fs.existsSync(f.marker), true);
     });
   }
