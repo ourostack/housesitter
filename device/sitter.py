@@ -2353,8 +2353,8 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
         if expired and expired():
             return "refused: request expired before waking the screen"
         if hidden:
-            known = spent()
             show_field(kvmd)
+            known = spent()
             shown += 1
             steps.append("the lock screen hid its password field: Backspace")
             pause(1.5)

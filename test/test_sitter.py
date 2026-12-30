@@ -3133,7 +3133,7 @@ class NeverEscape(unittest.TestCase):
         self.assertEqual(sorted(set(re.findall(r"send_key\?key=(\w+)", src))), ["Backspace", "Enter", "ShiftLeft"])
         # On a desktop Backspace deletes something, so it has one caller, which first looks for the hidden field.
         self.assertEqual((src.count("key=Backspace"), src.count("show_field(")), (1, 2))
-        self.assertRegex(src, r"hidden = hidden and field_hidden\(grab\(\)\)\n(.*\n){2}        if hidden:\n\s+show_field\(")
+        self.assertRegex(src, r"again = grab\(\) if hidden else None\n(.*\n){3}        hidden = hidden and field_hidden\(again\)\n(.*\n){2}        if hidden:\n\s+show_field\(")
         # An agent's Escape at a login window is refused (LiveFindings).
 
 
