@@ -180,6 +180,51 @@ test('hygiene: an open PR keeps the branch; a closed PR at its tip deletes it; c
   assert.equal(r.keeps['hygiene branches']['the per-pass deletion cap was reached'], 1);
 });
 
+test('hygiene: a list too long for one pass goes on where the last one stopped, so its last entries are reached', async () => {
+  const names = Array.from({ length: 9 }, (_, i) => `n${i}`);
+  const wts = [{ dir: '/r', main: true, branch: 'main', head: A }, ...names.map((n) => ({ dir: `/wt/${n}`, branch: n, head: A }))];
+  // The first six stay for good, as unsaved work does. There is time for four worktrees a pass, and none for a branch.
+  const tips = Object.fromEntries(names.slice(0, 6).map((n) => [`/wt/${n}`, { dirty: true }]));
+  const { d, log } = fakeDeps({ wts, tips, sessions: [] });
+  let saved = {}, looked = 0;
+  Object.assign(d, { places: () => saved, savePlaces: (p) => { saved = p; } });
+  const quiet = d.quiet; d.quiet = (...x) => { looked++; return quiet(...x); };
+  const run = async (dry = false) => { looked = 0; return await hygiene(HYGIENE, d, { now: NOW, dry, late: () => looked >= 4 }); };
+  await run();
+  assert.deepEqual(log.removed, []);
+  await run(true);
+  assert.equal(saved['worktrees /r'], '/wt/n4', 'a dry run leaves the place alone');
+  await run();
+  assert.deepEqual(log.removed, ['/wt/n6', '/wt/n7']);
+  await run();
+  assert.deepEqual(log.removed, ['/wt/n6', '/wt/n7', '/wt/n8']);
+});
+
+test('hygiene: sessions and branches that had no turn come first in the next pass', async () => {
+  const done = { hung: false, dirty: false, unpushed: false, landedBy: 'in origin/main' };
+  const sessions = ['s1', 's2', 's3'].map((id) => ({ id, remote: false, running: false, automation: false, coordinates: false, idleAt: NOW - 9 * H, dir: `/wt/${id}`, exists: true, tips: [done] }));
+  const branches = ['b1', 'b2', 'b3'].map((name) => ({ name, sha: A, movedAt: 0 }));
+  const { d } = fakeDeps({ wts: [{ dir: '/r', main: true, branch: 'main', head: A }], sessions, branches, merged: ['b1', 'b2', 'b3'] });
+  let saved = {};
+  Object.assign(d, { places: () => saved, savePlaces: (p) => { saved = p; } });
+  const t = { ...HYGIENE, archivesPerPass: 1, branchesPerPass: 1 };
+  const r = [];
+  for (let i = 0; i < 3; i++) r.push(await hygiene(t, d, { now: NOW, dry: false }));
+  assert.deepEqual(r.map((x) => x.sessions[0].id), ['s1', 's2', 's3']);
+  assert.deepEqual(r.map((x) => x.branches[0].branch), ['b1', 'b2', 'b3']);
+});
+
+test('realHygieneDeps: the place is kept between passes, and an unreadable one starts at the top', () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hygiene-places-'));
+  const deps = () => realHygieneDeps({ home: state, copilotHome: state, state });
+  assert.deepEqual(deps().places(), {});
+  deps().savePlaces({ 'worktrees /r': '/wt/n4' });
+  assert.deepEqual(deps().places(), { 'worktrees /r': '/wt/n4' });
+  fs.writeFileSync(path.join(state, 'hygiene-places.json'), '{');
+  assert.deepEqual(deps().places(), {});
+  fs.rmSync(state, { recursive: true });
+});
+
 test('pass: the hygiene stage runs in safe mode and with plenty of free space, and is in the pass row', async () => {
   const { d: h, log } = fakeDeps();
   const d = {
