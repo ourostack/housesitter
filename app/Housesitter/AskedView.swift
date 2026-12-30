@@ -30,7 +30,10 @@ struct AskedView: View {
     }
 
     @ViewBuilder private var list: some View {
-        if fleet.reachedAny == false {
+        if let trouble = fleet.wantedTrouble {
+            Entry(text: "Can’t read off-network reports", why: trouble, alarm: true)
+        }
+        if fleet.reachedAny == false, !fleet.hasOffNetworkReports {
             Unreachable()
         } else if let wanted = fleet.wanted, !wanted.told {
             Text("None of your Macs say what they were asked yet. They do once Housesitter on them is up to date.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
@@ -51,7 +54,7 @@ struct AskedView: View {
             if silent.count < wanted.quiet.count {
                 heading("Not heard from lately")
                 ForEach(wanted.quiet, id: \.self) { agent in
-                    if let heard = agent.heard { Entry(text: fleet.macs.title(of: agent.mac), why: "Last heard from \(heard.ago). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.") }
+                    if let report = agent.report(in: wanted.quiet, macs: fleet.macs) { Entry(text: fleet.macs.title(of: agent.mac), why: "Last heard from: \(report.time). What \(agent.name.typeset) has there may have changed, and something may be waiting for you.") }
                 }
                 things(wanted, .old)
             }
@@ -79,7 +82,7 @@ struct AskedView: View {
 
     private func things(_ wanted: Wanted, _ group: Wanted.Group) -> some View {
         ForEach(wanted.things(group)) { thing in
-            NavigationLink(value: thing.id) { Row(thing: thing) }.buttonStyle(.ouroPress)
+            NavigationLink(value: thing.id) { Row(thing: thing, quiet: wanted.quiet) }.buttonStyle(.ouroPress)
         }
     }
 
@@ -89,6 +92,7 @@ struct AskedView: View {
 
     private struct Row: View {
         let thing: Wanted.Thing
+        let quiet: [Wanted.Agent]
         @Environment(Fleet.self) private var fleet
         @Environment(\.colorScheme) private var scheme
         @Environment(\.dynamicTypeSize) private var type
@@ -98,7 +102,7 @@ struct AskedView: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(thing.words).font(.headline).foregroundStyle(house.ink).lineLimit(3)
-                    if let who = thing.whoHasIt(fleet.macs) { Text(who) }
+                    if let who = thing.whoHasIt(fleet.macs, quiet: quiet) { Text(who) }
                     Text(thing.progress)
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
@@ -123,7 +127,10 @@ private struct ThingView: View {
         let house = Paint(scheme)
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if fleet.reachedAny == false {
+                if let trouble = fleet.wantedTrouble {
+                    Entry(text: "Can’t read off-network reports", why: trouble, alarm: true)
+                }
+                if fleet.reachedAny == false, !fleet.hasOffNetworkReports {
                     AskedView.Unreachable()
                 } else if fleet.wanted == nil {
                     Text("Asking your Macs…")
@@ -202,12 +209,21 @@ extension Wanted {
 
 private extension Wanted.Agent {
     var since: String { heard.map { "last heard from \($0.ago)" } ?? "not heard from yet" }
+
+    /// A lazy row can keep an earlier minute. Only repeat a fixed time when two reports would read the same.
+    func report(in agents: [Self], macs: [Mac]) -> (time: String, repeatTime: Bool)? {
+        guard quiet, let heard else { return nil }
+        let sameName = agents.contains {
+            $0.heard != nil && $0 != self && $0.name.typeset == name.typeset && macs.title(of: $0.mac) == macs.title(of: mac)
+        }
+        return (heard.formatted(date: .abbreviated, time: sameName ? .complete : .shortened), sameName)
+    }
 }
 
 private extension Wanted.Holder {
-    func said(_ macs: [Mac]) -> String {
+    func said(_ macs: [Mac], includeAge: Bool = true) -> String {
         let who = agent.name.typeset, place = "on \(macs.title(of: agent.mac))"
-        if agent.quiet { return "\(who) had it \(place), \(agent.since)" }
+        if agent.quiet { return "\(who) had it \(place)" + (includeAge ? ", \(agent.since)" : "") }
         if now { return "\(who) is on it, \(place)" }
         return next.map { "\(who) continues \($0.said), \(place)" } ?? "\(who) continues when what it waits for is ready, \(place)"
     }
@@ -231,11 +247,14 @@ private extension Wanted.Thing {
     }
 
     /// Who has it, for its row: one name, and how many more.
-    func whoHasIt(_ macs: [Mac]) -> String? {
+    func whoHasIt(_ macs: [Mac], quiet: [Wanted.Agent]) -> String? {
         if group == .needsYou { return "\(waiting.first?.name.typeset ?? "Its agent") is waiting for you" }
         guard let first else { return nil }
+        let agent = first.agent
+        var line = first.said(macs, includeAge: agent.heard == nil)
+        if let report = agent.report(in: quiet, macs: macs), report.repeatTime { line += " (last report: \(report.time))" }
         let others = Set(holders.map(\.agent.name)).count - 1
-        return first.said(macs) + (others < 1 ? "" : others == 1 ? ", and one more agent has a part" : ", and \(others) more agents have parts")
+        return line + (others < 1 ? "" : others == 1 ? ", and one more agent listed" : ", and \(others) more agents listed")
     }
 
     var progress: String {

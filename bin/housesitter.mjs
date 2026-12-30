@@ -46,12 +46,12 @@ import * as Fleet from '../src/fleet.mjs';
 import * as FleetRun from '../src/fleet-run.mjs';
 import * as CheckIn from '../src/check-in.mjs';
 import * as MacJobs from '../src/mac-jobs.mjs';
-import { askedOf, tellAsked } from '../src/asked.mjs';
+import { keepAsked, shareAsked } from '../src/asked.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
 import { setMarksJob } from '../src/memory-marks.mjs';
 import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
-import { pushLineProblem, setPushLineJob } from '../src/push-line.mjs';
+import { keptByHand, pushLineCommand, pushLineFinding, setPushLineJob, workMac, workMacKept } from '../src/push-line.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
@@ -333,7 +333,7 @@ async function updateKvms() {
   if (opt['dry-run']) return 0;
   if (process.env.HOUSESITTER_JOB === 'deploy') {
     const f = path.join(Copilot.stateDir(), 'kvm-updates.json'), before = Rec.readJson(f) ?? {};
-    const after = await KvmUpdate.tellOfUpdates(results, before, Rec.realTell({ state: Copilot.stateDir(), ...(loadConfig().fleet?.tell ? { agent: loadConfig().fleet.tell } : {}), notice: null }));
+    const after = await KvmUpdate.tellOfUpdates(results, before, Rec.realTell({ state: Copilot.stateDir(), ...(loadConfig().fleet?.tell ? { agent: loadConfig().fleet.tell } : {}), notice: null }), undefined, json ? undefined : (text) => say(`✓ ${text}`));
     if (JSON.stringify(after) !== JSON.stringify(before)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(after)); }
     return 0;
   }
@@ -373,6 +373,14 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.install && cfg._generated && JSON.stringify(fleet) !== JSON.stringify(cfg.fleet ?? {})) {
     throw new Refusal('action-failed', `nothing was sent or installed: settings saved in ${configPath()} would be lost, because it is ${cfg._generated}. Add "fleet": ${JSON.stringify(fleet)} at the source, then run fleet check-in --install without them`);
   }
+  const job = launchdJob === label;
+  const sending = job && !opt.uninstall && CheckIn.takes(fleet.tell) ? keepAsked(fleet, path.dirname(configPath())) : null;
+  try { return await checkInThisMac({ opt, json, password, cfg, fleet, said, job, sending }); }
+  finally { await sending?.stop(); }
+}
+
+async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, sending }) {
+  const label = CHECK_IN;
   const notHouse = fleet.house === 'on' && !opt.uninstall ? CheckIn.notForHouse(fleet) : null;
   if (notHouse && opt.house) throw new Refusal('input-invalid', `--house on: ${notHouse}. Nothing was sent or installed`);
   if (notHouse && !opt.quiet && !json) say(`○ not checking in for the house: ${notHouse}`);
@@ -381,7 +389,6 @@ async function fleetCheckIn(opt, json, password = null) {
   const kept = Rec.readJson(phones) ?? [], saved = house ? kept : [];
   // Only the job that runs each minute says whether the agent can answer. After one word from a run by hand, nobody
   // would go on saying it, and 15 minutes later the phone would hear that the agent can't answer.
-  const job = launchdJob === label;
   const retired = opt.uninstall || (job && notHouse !== CheckIn.UNSAID) ? await CheckIn.watching(path.join(path.dirname(phones), 'house-agent.json'), house ? fleet.agent : null, kept) : true;
   const heldFile = path.join(path.dirname(phones), 'agent-notices-not-sent.json');
   const { known, held } = await CheckIn.stillHere(saved, { report: job && house ? CheckIn.agentReport(fleet.agent) : null });
@@ -394,11 +401,12 @@ async function fleetCheckIn(opt, json, password = null) {
   const marks = opt.install || opt.uninstall ? setMarksJob({ remove: !!opt.uninstall, password }) : null;
   if (marks?.changed) say(opt.uninstall ? "✓ removed the job that clears macOS's paused marks" : "✓ macOS's memory box can be closed: a job clears the paused mark that keeps it up");
   if (marks && !marks.ok) say(`✗ the job that clears macOS's paused marks was not ${opt.uninstall ? 'removed' : "installed, so macOS's memory box can stay on the screen"}: ${marks.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
-  // Not on a work Mac: its owner's security software may not like a program that sends packets of its own.
-  const noLine = !!opt.uninstall || fleet.kind === 'work';
-  const line = opt.install || opt.uninstall ? setPushLineJob({ remove: noLine, password }) : null;
+  const mac = opt.install || opt.uninstall ? workMac(fleet.kind) : workMacKept(fleet.kind), noLine = !!opt.uninstall || !!mac.why;
+  const line = (opt.install && !mac.unsaid) || (opt.uninstall && !keptByHand(mac)) ? setPushLineJob({ remove: noLine, password }) : null;
+  if (opt.install && mac.unsaid) say(`○ macOS did not say whether an organisation manages this Mac, so nothing was changed about its line to Apple: run housesitter push-line --install if it gets texts`);
+  if (opt.uninstall && !line) say("○ the job that keeps this Mac's line to Apple open stays, because it was installed by itself: housesitter push-line --uninstall takes it off");
   if (line?.changed) say(noLine ? "✓ removed the job that keeps this Mac's line to Apple open" : "✓ a job keeps this Mac's line to Apple open, so texts don't wait when it has been quiet");
-  if (line && !line.ok) say(`✗ the job that keeps this Mac's line to Apple open was not ${noLine ? 'removed' : 'installed, so texts can wait up to 10 minutes'}: ${line.why}. It needs an administrator's password: run housesitter fleet check-in --${opt.uninstall ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
+  if (line && !line.ok) say(`✗ the job that keeps this Mac's line to Apple open was not ${noLine ? 'removed' : 'installed, so texts can wait up to 10 minutes'}: ${line.why}. It needs an administrator's password: run housesitter push-line --${noLine ? 'uninstall' : 'install'} in Terminal, or with SUDO_ASKPASS set`);
   // A fleet display name alone is not a destination for private folder names.
   const diskAgent = fleet.tell || process.env.HOUSESITTER_AGENT || cfg.agent;
   const checkDisk = async () => {
@@ -440,8 +448,10 @@ async function fleetCheckIn(opt, json, password = null) {
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[fleet.kind === 'work' ? null : pushLineProblem()].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
-  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms, net);
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[opt.uninstall ? null : pushLineFinding(mac)].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms,
+    { fetchFn: net.fetchFn, onAsked: (kvm, asked, started) => sending?.answer(kvm, asked, started, net) });
+  if (!sending && fleet.tell && !opt.uninstall) await shareAsked(fleet.tell, rec.agent, path.dirname(phones))(answers, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
@@ -455,12 +465,6 @@ async function fleetCheckIn(opt, json, password = null) {
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
     if (JSON.stringify(after) !== JSON.stringify(before)) fs.writeFileSync(f, JSON.stringify(after));
-  }
-  if (fleet.tell && !opt.uninstall && answers.some((a) => a.asked)) { // its own trouble never keeps the rest from going on
-    try {
-      const report = askedOf(fleet.tell, path.join(path.dirname(silentKvmsPath()), 'check-in-asked.json'));
-      for (const t of report ? await tellAsked(answers, { ...report, agent: fleet.agent ?? fleet.tell }, net) : []) if (!t.ok) console.error(`${t.kvm} did not take what the owner asked for: ${t.why}`);
-    } catch (e) { console.error(`what the owner asked for was not sent, so the app says since when: ${e.message}`); }
   }
   await checkDisk();
   if (opt.install) {
@@ -507,6 +511,19 @@ async function buildSweepCmd() {
   if (json) emit(r);
   else if (!opt.quiet || r.removed?.length) say(Disk.buildSweepSummary(r));
   return 0;
+}
+
+// `push-line`: the root job that keeps this Mac's line to Apple open (src/push-line.mjs), on any Mac that gets texts. It needs no KVM and no Tailscale.
+function pushLineCmd() {
+  const r = pushLineCommand({ install: !!opt.install, uninstall: !!opt.uninstall, kind: loadConfig().fleet?.kind });
+  if (r.refused) throw new Refusal(r.refused, r.why);
+  const { changed, problem, work_mac: work } = r;
+  if (json) emit(r);
+  else if (opt.uninstall) say(changed ? "removed the job that keeps this Mac's line to Apple open; texts can wait up to 10 minutes" : 'there was no job to remove');
+  else if (problem) say(problem);
+  else if (work) say(`this is a work Mac (${work}), so it doesn't get the job that keeps its line to Apple open`);
+  else say(changed ? "installed: texts to this Mac don't wait when its line to Apple has died, and the job starts by itself after a restart" : "working: this Mac's line to Apple is kept open");
+  return problem ? 3 : 0;
 }
 
 async function steerCmd() {
@@ -1008,6 +1025,7 @@ async function main() {
   if (cmd === 'restart-copilot') return restartCopilot();
   if (cmd === 'steer') return steerCmd();
   if (cmd === 'hold') return holdCmd();
+  if (cmd === 'push-line') return pushLineCmd();
   if (cmd === 'build-sweep') return buildSweepCmd();
   // The returning Mac is the `peer` in laptop-arrival.json; it has no KVM, so config.json need not list it.
   if (cmd === 'laptop-arrival') return laptopArrival();

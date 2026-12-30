@@ -325,6 +325,34 @@ function talk(m) {
   let asking = false; // the message is on its way to the KVM
   let trouble = '';
   let had = { said: [], working: false, asks: [] };
+  let available = false;
+  let elsewhere = null;
+  const mayLeave = () => !sending && !asking && !had.working && !had.asks.length && !had.said.some((s) => s.state === 'waiting');
+
+  const alternative = async () => {
+    const tailnet = location.hostname.slice(location.hostname.indexOf('.') + 1);
+    let unconfirmed = null;
+    for (const kvm of new Set(known.map(kvmOf).filter((k) => k != null && k !== m.kvm))) {
+      const url = new URL(kvm || '/', location.href);
+      if (url.protocol !== 'https:' || url.port !== '8443' || !url.hostname.endsWith(`.${tailnet}`) || url.username || url.password) continue;
+      try {
+        const { macs } = await ask(kvm, '/api/macs', null, 3000);
+        const own = macs.find((s) => s.here);
+        if (!own?.housesitter || own.housesitter !== m.housesitter) continue;
+        const next = { page: new URL('/#talk', url).href, answering: false };
+        try {
+          await ask(kvm, '/api/talk?notice', null, 3000);
+          return { ...next, answering: true };
+        } catch (e) {
+          // A peer may refuse cross-origin chat even though its own page works. Never mark its conversation read.
+          if (!e.status || e.status === 403) unconfirmed ??= next;
+        }
+      } catch {
+        // A remembered address alone is not enough: this owner must still have the same Housesitter there.
+      }
+    }
+    return unconfirmed;
+  };
 
   const paint = () => {
     const rows = [];
@@ -345,7 +373,11 @@ function talk(m) {
     for (const a of had.asks) {
       const row = el('p', `${a.text}?`, 'ouro-message-note');
       const reply = el('p', '', 'ouro-button-row');
-      for (const [word, allow] of [['Allow once', true], ["Don't", false]]) reply.append(button(word, allow ? '' : 'ouro-button-secondary', () => send({ ask: a.id, allow })));
+      for (const [word, allow] of [['Allow once', true], ["Don't", false]]) {
+        const b = button(word, allow ? '' : 'ouro-button-secondary', () => send({ ask: a.id, allow }));
+        b.disabled = !available;
+        reply.append(b);
+      }
       rows.push(row, reply);
     }
     if (had.working && !had.asks.length) rows.push(el('p', 'Housesitter is working on it…', 'ouro-message-note'));
@@ -355,7 +387,14 @@ function talk(m) {
       rows.push(offer);
     }
     if (trouble || unsure) rows.push(el('p', unsure ? 'Checking whether this was sent. If this stays, check that Tailscale is on.' : trouble, 'ouro-message-note'));
-    $('write').querySelector('button').disabled = !!sending || !!had.asks.length;
+    if (!available && elsewhere && mayLeave()) {
+      const row = el('p', `${elsewhere.answering ? "Housesitter answers on another KVM's page." : "Housesitter has another KVM page you can try."} Messages and drafts stay on this page. `, 'ouro-message-note');
+      const link = el('a', 'Open the other page');
+      link.href = elsewhere.page;
+      row.append(link);
+      rows.push(row);
+    }
+    $('write').querySelector('button').disabled = !available || !!sending || !!had.asks.length;
     const next = el('div', '');
     next.append(...rows);
     if (next.innerHTML === $('said').innerHTML) return;
@@ -368,6 +407,8 @@ function talk(m) {
       const got = await ask(m.kvm, '/api/talk');
       if (over) return;
       had = got;
+      available = true;
+      elsewhere = null;
       trouble = '';
       if (sending && got.said.some((s) => s.id === sending.id)) settled();
       else if (sending && !asking) {
@@ -379,7 +420,16 @@ function talk(m) {
       }
     } catch (e) {
       if (over) return;
+      available = false;
       trouble = e.said || "Can't reach Housesitter. Check that Tailscale is on.";
+      const canCheck = mayLeave() && !(e.status && e.status < 500) && e.said !== "Can't check your identity with Tailscale. Try again in a moment.";
+      if (!canCheck) elsewhere = null;
+      paint();
+      if (canCheck) {
+        const next = await alternative();
+        if (over) return;
+        elsewhere = next;
+      }
     }
     paint();
     clearTimeout(timer);
@@ -394,6 +444,7 @@ function talk(m) {
     trouble = `Not sent. ${why}`;
   };
   async function send(body) {
+    if (!available) return;
     if (body.text) asking = true;
     try {
       await ask(m.kvm, '/api/talk', body);
@@ -412,7 +463,7 @@ function talk(m) {
   $('write').onsubmit = (e) => {
     e.preventDefault();
     const text = $('words').value.trim();
-    if (sending || had.asks.length || !text) return;
+    if (!available || sending || had.asks.length || !text) return;
     const next = { text, id: crypto.randomUUID() };
     keep(m.kvm, { draft: '', sending: next }); // saved before the first try
     sending = next;
@@ -421,6 +472,7 @@ function talk(m) {
     paint();
     send(sending);
   };
+  paint();
   read();
   return () => { over = true; clearTimeout(timer); grows.disconnect(); $('words').value = ''; };
 }

@@ -44,6 +44,7 @@ jobs:
         working-directory: app
         run: |
           python3 ../scripts/page-sample.py 4173 &
+          node ../scripts/off-network-sample.mjs &
           xcodegen -q
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           mkdir -p "$RUNNER_TEMP/app"

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
 import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
@@ -31,6 +32,7 @@ function fake(over = {}) {
     linked: (x) => over.wts[x].linked !== false,
     branchDone: (x) => (over.done || []).includes(x),
     sessionPin: (x) => (over.pins || {})[x] || null,
+    sessionWaits: async (x) => (over.waits || {})[x] || null,
     archiveSessions: async (x) => { log.archived = [...(log.archived || []), x]; return over.archiveFail ? { ok: false, error: 'refused' } : { ok: true }; },
     open: (x) => (over.wts?.[x]?.open) || (over.landed?.[x]?.open) || (over.openFiles || []).includes(x),
     changedAt: (x) => NOW - (over.wts?.[x]?.ageMs ?? over.cloneAge?.[x] ?? 9 * DAY),
@@ -762,6 +764,173 @@ test('drainTargets reads every session id the drain configs name', async () => {
   fs.writeFileSync(path.join(dir, 'config.json'), '{"drains":[{"repo":"a/b","session":"3abdecbe-465a-4d40-870d-58c36ec65013"}]}');
   assert.deepEqual([...drainTargets(home)], ['3abdecbe-465a-4d40-870d-58c36ec65013']);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('a low-disk pass keeps a merged session that still waits, says why, and takes the finished one', async () => {
+  const wts = { '/w/waits': {}, '/w/done': {} };
+  const said = 'its agent said something is still to come: "I\'ll look at 9am"';
+  const f = fake({ wts, used: Object.keys(wts), done: Object.keys(wts), waits: { '/w/waits': said } });
+  const lines = [];
+  const r = await pass({}, f.d, (l) => lines.push(l));
+  assert.deepEqual(f.log.archived, ['/w/done']);
+  assert.deepEqual(f.log.removed, ['/w/done']);
+  assert.ok(lines.some((l) => l.includes('/w/waits') && l.includes("I'll look at 9am")));
+  assert.equal(r.keeps.worktrees['its agent said something is still to come'], 1);
+});
+
+test('the real low-disk check reads every session that uses the worktree, by any spelling of its path', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-waits-')));
+  try {
+    const home = path.join(root, '.copilot');
+    const e = (type, data = {}) => JSON.stringify({ type, data });
+    const history = (id, words) => { const d = path.join(home, 'session-state', id); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'events.jsonl'), `${[e('assistant.message', { content: words }), e('session.task_complete', { summary: words })].join('\n')}\n`); };
+    const [waits, done] = ['waits', 'done'].map((n) => { const d = path.join(root, 'wt', n); fs.mkdirSync(d, { recursive: true }); return d; });
+    fs.symlinkSync(path.join(root, 'wt'), path.join(root, 'link'));
+    history('a', 'Released.'); history('b', "Merged. I'll look at 9am."); history('c', 'Released.'); history('d', 'All done.');
+    const db = new DatabaseSync(path.join(home, 'data.db'));
+    db.exec(`CREATE TABLE worktrees (id TEXT, path TEXT); CREATE TABLE workspaces (worktree_id TEXT, session_id TEXT, archived_at TEXT);
+      CREATE TABLE sessions (id TEXT, archived_at TEXT, is_running INT); CREATE TABLE session_automations (session_id TEXT, owner_session_id TEXT); CREATE TABLE reusable_worktree_pool (path TEXT);`);
+    for (const [id, p] of [['a', waits], ['b', path.join(root, 'link', 'waits')], ['c', done], ['d', done]]) {
+      db.prepare('INSERT INTO worktrees VALUES (?, ?)').run(id, p); db.prepare('INSERT INTO workspaces VALUES (?, ?, NULL)').run(id, id); db.prepare('INSERT INTO sessions VALUES (?, NULL, 0)').run(id);
+    }
+    db.close();
+    const real = realDiskDeps({ home: root, state: path.join(root, 'st') });
+    await real.load();
+    const f = fake({ wts: { [waits]: {}, [done]: {} }, used: [waits, done], done: [waits, done] });
+    f.d.sessionWaits = real.sessionWaits;
+    await pass({}, f.d);
+    assert.deepEqual(f.log.archived, [done]);
+    assert.deepEqual(f.log.removed, [done]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('low-disk decisions keep an older-than-tail shell but allow ended and known-finished long histories', async () => {
+  const { sessionWaits } = await import('../src/worktree-hygiene.mjs');
+  const zlib = await import('node:zlib');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-tail-1975-attempt-1-low-disk-'));
+  const e = (type, data = {}) => JSON.stringify({ type, data });
+  const shell = [e('session.start'), e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }), e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' })];
+  const output = Array.from({ length: 4300 }, () => e('tool.output', { text: 'x'.repeat(1024) }));
+  const end = e('system.notification', { kind: { shellId: 'rel' } });
+  const finish = e('session.task_complete', { summary: 'Finished and released.' });
+  for (const gz of [false, true]) {
+    const dirs = {};
+    for (const state of ['open', 'ended', 'finished']) {
+      const sdir = path.join(root, `${state}-${gz}`);
+      fs.mkdirSync(sdir);
+      const ls = [...(state === 'finished' ? [e('session.start')] : shell), ...output, ...(state === 'ended' ? [end] : []), finish];
+      const text = `${ls.join('\n')}\n`;
+      assert.ok(Buffer.byteLength(text) > 4 * 1024 * 1024);
+      fs.writeFileSync(path.join(sdir, gz ? 'events.jsonl.gz' : 'events.jsonl'), gz ? zlib.gzipSync(text) : text);
+      dirs[state] = sdir;
+    }
+    const used = Object.values(dirs);
+    assert.match(await sessionWaits(dirs.open), /background work/);
+    const f = fake({ wts: Object.fromEntries(used.map((d) => [d, {}])), used, done: used });
+    f.d.sessionWaits = sessionWaits;
+    const result = await pass({}, f.d);
+    assert.deepEqual(f.log.archived, [dirs.ended, dirs.finished]);
+    assert.deepEqual(f.log.removed, [dirs.ended, dirs.finished]);
+    assert.equal(result.keeps.worktrees['it waits on background work'], 1, JSON.stringify(result.keeps.worktrees));
+  }
+});
+
+test('low-space history gathering shares the pass deadline across sessions and preserves earlier actions', async (t) => {
+  const zlib = await import('node:zlib');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-tail-1975-attempt-1-low-budget-'));
+  const e = (type, data = {}) => JSON.stringify({ type, data });
+  t.mock.method(childProcess, 'spawn', (command, args) => {
+    assert.equal(command, '/usr/bin/sqlite3');
+    assert.equal(args[0], '-readonly');
+    const file = args.at(-2);
+    assert.ok(file.startsWith(root + path.sep));
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try { child.stdout.end(JSON.stringify(db.prepare(args.at(-1)).all())); child.emit('close', 0, null); }
+      catch (error) { child.stderr.end(error.message); child.emit('close', 1, null); }
+      finally { db.close(); }
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  let clock = 1000, reads = 0, changeEarlier;
+  const create = fs.createReadStream;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(fs, 'createReadStream', (...args) => {
+    reads++; clock += 6000;
+    if (reads === 3) changeEarlier?.();
+    return create(...args);
+  });
+  for (const gz of [false, true]) {
+    const home = path.join(root, String(gz)), copilotHome = path.join(home, '.copilot');
+    const earlier = path.join(home, 'earlier'), shared = path.join(home, 'shared');
+    fs.mkdirSync(earlier, { recursive: true }); fs.mkdirSync(shared);
+    fs.mkdirSync(copilotHome, { recursive: true });
+    const history = (id, ls) => {
+      const dir = path.join(copilotHome, 'session-state', id);
+      fs.mkdirSync(dir, { recursive: true });
+      const text = `${ls.join('\n')}\n`;
+      fs.writeFileSync(path.join(dir, gz ? 'events.jsonl.gz' : 'events.jsonl'), gz ? zlib.gzipSync(text) : text);
+    };
+    const db = new DatabaseSync(path.join(copilotHome, 'data.db'));
+    db.exec(`CREATE TABLE worktrees (id TEXT, path TEXT); CREATE TABLE workspaces (worktree_id TEXT, session_id TEXT, archived_at TEXT);
+      CREATE TABLE sessions (id TEXT, archived_at TEXT, is_running INT); CREATE TABLE session_automations (session_id TEXT, owner_session_id TEXT); CREATE TABLE reusable_worktree_pool (path TEXT);`);
+    for (let i = 0; i < 13; i++) {
+      const id = String(i), dir = i ? shared : earlier;
+      history(id, [e('session.task_complete')]);
+      db.prepare('INSERT INTO worktrees VALUES (?, ?)').run(id, dir);
+      db.prepare('INSERT INTO workspaces VALUES (?, ?, NULL)').run(id, id);
+      db.prepare('INSERT INTO sessions VALUES (?, NULL, 0)').run(id);
+    }
+    db.close();
+    const real = realDiskDeps({ home, state: path.join(home, 'state') });
+    await real.load();
+    const run = async (deadline) => {
+      clock = 1000; reads = 0;
+      const f = fake({ wts: { [earlier]: {}, [shared]: {} }, used: [earlier, shared], done: [earlier, shared] });
+      f.d.sessionWaits = real.sessionWaits;
+      f.d.passLog = (row) => { f.log.pass = row; };
+      return { f, result: await pass({ t: { passDeadline: deadline } }, f.d) };
+    };
+    const limited = await run(20000);
+    assert.equal(reads, 4);
+    assert.deepEqual(limited.f.log.archived, [earlier]);
+    assert.deepEqual(limited.f.log.removed, [earlier]);
+    assert.ok(limited.f.log.pass.deadline);
+    const complete = await run(200000);
+    assert.equal(reads, 13);
+    assert.deepEqual(complete.f.log.archived, [earlier, shared]);
+    const waiting = [
+      e('tool.execution_start', { toolCallId: 'b', toolName: 'bash', arguments: { mode: 'async', shellId: 'rel' } }),
+      e('tool.execution_complete', { toolCallId: 'b', result: 'shellId: rel' }), e('session.task_complete'),
+    ];
+    const f = fake({ wts: { [shared]: {} }, used: [shared], done: [shared] });
+    f.d.sessionWaits = real.sessionWaits;
+    f.d.archiveSessions = async (d, beforeSend) => {
+      assert.ok(beforeSend('1'));
+      history('2', waiting);
+      return { ok: beforeSend('2') };
+    };
+    await pass({ t: { passDeadline: 200000 } }, f.d);
+    assert.deepEqual(f.log.removed, []);
+    history('2', [e('session.task_complete')]);
+    changeEarlier = () => history('1', waiting);
+    const changing = await run(200000);
+    assert.deepEqual(changing.f.log.archived, [earlier]);
+    assert.deepEqual(changing.f.log.removed, [earlier]);
+    changeEarlier = null;
+    const open = await run(200000);
+    assert.deepEqual(open.f.log.removed, [earlier]);
+    assert.equal(open.result.keeps.worktrees['it waits on background work'], 1);
+    reads = 0;
+    assert.match(await real.sessionWaits(shared, { late: () => true }), /could not be read/);
+    assert.equal(reads, 0);
+  }
 });
 
 test('real branchDone: merged or remote-deleted branches are done; a branch with its own commits, or still at the tip, is not', async () => {

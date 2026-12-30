@@ -2,27 +2,48 @@ import './setup.mjs';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { failureRecipients } from '../device/kvm-reports.mjs';
 
 const runtime = process.env.OURO_REPORTS_PACKAGE;
 
-test('supported setup grant records only the chosen recipient; real report reaches only its synthetic outbox', {
-  skip: !runtime || process.platform === 'win32',
+// The guide's own lines with only its <placeholders> filled in, run by a shell and the installed `ouro` command.
+// Ouro's command line refuses things that its library, called directly, accepts.
+function runGuideGrant(values, env) {
+  const guide = fs.readFileSync(new URL('../docs/agent-setup.md', import.meta.url), 'utf8');
+  const blocks = [...guide.matchAll(/^```sh\n([\s\S]*?)^```/gm)].map((match) => match[1])
+    .filter((block) => block.includes('ouro a2a escalation grant'));
+  assert.equal(blocks.length, 1);
+  const script = blocks[0].replace(/<[^<>\n]+>/g, (placeholder) => {
+    assert.ok(Object.hasOwn(values, placeholder), `the guide has a new placeholder: ${placeholder}`);
+    return values[placeholder];
+  });
+  const bin = path.resolve(runtime, '..', '..', '.bin');
+  const run = spawnSync('bash', ['-e', '-c', script], {
+    encoding: 'utf8', timeout: 60_000, env: { ...env, PATH: [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter) },
+  });
+  assert.equal(run.status, 0, `the guide's command failed:\n${run.stderr}${run.stdout}`);
+  return run.stdout;
+}
+
+test('setup guide grant command records only the chosen recipient; real report reaches only its synthetic outbox', {
+  skip: !runtime || process.platform !== 'linux',
 }, async () => {
+  // As the guide says, and so that Ouro's own trust check passes: no stand-in owner for the grant files.
+  assert.equal(process.getuid(), 0, 'run as root on a disposable machine');
   const require = createRequire(path.join(path.resolve(runtime), 'package.json'));
   const { runOuroCli } = require('./dist/heart/daemon/daemon-cli.js');
   const api = require('./dist/a2a/escalation-grants.js');
   const trust = require('./dist/a2a/operator-trust.js');
-  const files = require('./dist/a2a/trusted-files.js');
   const { FileFriendStore, upsertAgentPeer } = require('@ouro.bot/friends');
   const { ready } = require('@ouro.bot/friends/a2a-client');
   const { loadOrMintA2AIdentityFile } = require('./dist/a2a/identity.js');
   const { startA2AServer } = require('./dist/a2a/server.js');
   const { reportFailureToolDefinition } = require('./dist/repertoire/tools-escalation.js');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'recipient-ouro-'));
+  // Not under /tmp: Ouro trusts a grant only where every directory above it is closed to other users' writes.
+  const directory = fs.mkdtempSync('/var/lib/recipient-ouro-');
   const home = path.join(directory, 'home');
   const root = path.join(home, 'AgentBundles', 'Clover.ouro');
   fs.mkdirSync(root, { recursive: true });
@@ -36,9 +57,6 @@ test('supported setup grant records only the chosen recipient; real report reach
   fs.symlinkSync(path.resolve(runtime), path.join(modules, 'cli'), 'dir');
   process.env.VITEST = '1';
   process.env.OURO_OPERATOR_TRUST_DIR = path.join(home, 'trust');
-  files.overrideTrustedUidForTests(process.getuid());
-  files.overrideTrustChainRootForTests(home);
-  trust.overrideFchownForTests(() => {});
   const deny = () => { throw new Error('unexpected network or daemon operation'); };
   const fetch = globalThis.fetch;
   const network = mock.method(globalThis, 'fetch', (input, ...args) => {
@@ -79,12 +97,16 @@ test('supported setup grant records only the chosen recipient; real report reach
       assert.equal(fs.existsSync(grantFile), false);
     }
     const chosen = peers[1];
-    const command = ['a2a', 'escalation', 'grant', '--agent', 'Clover', '--friend', chosen.id, '--did', chosen.identity.did, '--source', 'owner chose failure-report recipient'];
-    assert.match(await runOuroCli(command, deps), /granted escalation: Maple/);
+    const values = {
+      '<chosen-friend-id>': chosen.id, '<verified-recipient-did>': chosen.identity.did, '<kvm-agent>': 'Clover',
+      '<who asked you, and what they said>': 'The fictional owner said: send the failure reports to Maple.',
+    };
+    const env = { HOME: home, OURO_OPERATOR_TRUST_DIR: path.join(home, 'trust') };
+    assert.match(runGuideGrant(values, env), /granted escalation: Maple/);
     assert.deepEqual(Object.keys(api.readEscalationGrants(root)), [chosen.id]);
     const saved = fs.readFileSync(grantFile, 'utf8');
     assert.match(await runOuroCli(list, deps), /owner chose failure-report recipient/);
-    assert.match(await runOuroCli(command, deps), /no change/);
+    assert.match(runGuideGrant(values, env), /no change/);
     assert.equal(fs.readFileSync(grantFile, 'utf8'), saved);
     delete process.env.OURO_OPERATOR_TRUST_DIR;
     const writes = ['writeFileSync', 'appendFileSync', 'mkdirSync', 'renameSync', 'chmodSync', 'chownSync'];
@@ -125,25 +147,24 @@ test('supported setup grant records only the chosen recipient; real report reach
       assert.equal(fs.readFileSync(grantFile, 'utf8'), malformed);
     }
     fs.writeFileSync(grantFile, saved);
-    fs.chmodSync(grantFile, 0o000);
+    fs.chmodSync(grantFile, 0o666);
     assert.deepEqual(await failureRecipients({ home }), { state: 'untrusted' });
     fs.chmodSync(grantFile, 0o600);
     assert.equal(fs.readFileSync(grantFile, 'utf8'), saved);
     fs.writeFileSync(path.join(directory, 'env.sh'), '');
     trust.overrideTrustRootForTests(path.join(home, 'default-trust'));
     assert.deepEqual(await failureRecipients({ home }), { state: 'missing' });
-    await runOuroCli(command, deps);
+    // In process, so that a grant at this default location never lands in the machine's own /etc/ouro/trust.
+    await runOuroCli(['a2a', 'escalation', 'grant', '--agent', 'Clover', '--friend', chosen.id, '--did', chosen.identity.did], deps);
     assert.deepEqual(await failureRecipients({ home }), { state: 'configured', count: 1 });
     assert.ok(written.length > 0);
     console.log('Synthetic acceptance: owner chose Maple; Maple authenticated and read the TEST report via supported A2A outbox CLI; Cedar and Willow read zero; Doctor wrote nothing.');
   } finally {
     if (server) await server.close();
     network.mock.restore();
-    files.overrideTrustedUidForTests(undefined);
-    files.overrideTrustChainRootForTests(undefined);
-    trust.overrideFchownForTests(undefined);
     trust.overrideTrustRootForTests(undefined);
     delete process.env.VITEST;
     delete process.env.OURO_OPERATOR_TRUST_DIR;
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
