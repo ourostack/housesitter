@@ -105,7 +105,7 @@ async function simultaneous(t, args) {
   return { started, checked, finished };
 }
 
-function staleFixture(t) {
+function staleFixture(t, { noTools = false } = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-reused-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   const lock = path.join(state, 'agents.lock');
@@ -126,12 +126,14 @@ function staleFixture(t) {
     return read(file, ...args);
   });
   t.mock.method(childProcess, 'spawnSync', (_cmd, args) => {
-    if (_cmd === '/usr/bin/xcode-select') return { status: 0, stdout: `${tools}\n` };
+    if (_cmd === '/usr/bin/xcode-select') return noTools ? { status: 1 } : { status: 0, stdout: `${tools}\n` };
     if (uncertain) return { error: Object.assign(new Error('unavailable'), { code: 'EACCES' }), status: null, stdout: '' };
     const pid = Number(args.at(-1));
     if (_cmd === '/usr/bin/osascript') {
       const record = Buffer.alloc(232);
       record.writeUInt32LE(pid, 12);
+      record.writeBigUInt64LE(born, 120);
+      record.writeBigUInt64LE(BigInt(100 + (pid === 123 ? observed : 0)), 128);
       record.writeInt32LE(pid === 123 ? threads : 4, 220);
       return { status: 0, stdout: record.toString('base64') };
     }
@@ -244,6 +246,30 @@ test('missing developer tools cannot start the system Python installer or evict 
   assert.equal(fs.existsSync(f.marker), true);
 });
 
+test('a Mac without developer tools can still compare a recorded birth for a multi-threaded process', async (t) => {
+  const f = staleFixture(t, { noTools: true });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  t.mock.method(process, 'kill', () => { throw Object.assign(new Error('permission'), { code: 'EPERM' }); });
+  const told = [];
+  const args = { state: f.state, now: Date.parse('2026-12-21T12:00:00Z'),
+    check: async () => [{ label: 'test-job', state: 'failing', why: 'not loaded' }],
+    tell: async (text) => { told.push(text); return { ok: true }; } };
+  await pass(args);
+  args.now += EVERY_MS;
+  f.put(); f.observe(0);
+  assert.equal(await pass(args), null);
+  f.observe(1);
+  // Only a native Mac can exercise concurrent O_EXLOCK opens.
+  const due = () => platform.value === 'darwin' ? Promise.all([pass(args), pass(args), pass(args)]) : pass(args);
+  await due();
+  args.now += EVERY_MS;
+  args.check = async () => [];
+  await due();
+  assert.deepEqual(told.map((s) => /healthy again/.test(s)), [false, true]);
+});
+
 test('invalid owner records and unexpected liveness errors stay explicit without removing the owner', async (t) => {
   for (const kind of ['name', 'identity', 'liveness']) await t.test(kind, async (t) => {
     const f = staleFixture(t); f.put(kind === 'identity' ? 'invalid identity' : undefined);
@@ -326,7 +352,7 @@ for (const [empty, noBirth, noSignal] of [[true, false, false], [true, true, tru
   assert.deepEqual(notices.map((s) => /healthy again/.test(s)), [false, true]);
 });
 
-if (process.platform === 'linux') test('without flock or a boot ID, checks still exclude a live peer and recover after exit', { timeout: 15000 }, async (t) => {
+if (process.platform === 'linux') test('without flock or a boot ID, checks still exclude a possible owner and recover after exit', { timeout: 15000 }, async (t) => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'agents-no-flock-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   const args = { state, now: Date.parse('2026-12-21T12:00:00Z'), bad: true, noBirth: true, noFlock: true };
@@ -337,6 +363,11 @@ if (process.platform === 'linux') test('without flock or a boot ID, checks still
   assert.deepEqual((await simultaneous(t, args)).started, ['skipped', 'skipped', 'skipped']);
   owner.child.send('exit');
   await owner.finished();
+  const lock = path.join(state, 'agents.lock'), [name] = fs.readdirSync(lock);
+  const uncertain = path.join(lock, name.replace(/^owner-\d+-/, `owner-${process.pid}-`));
+  fs.renameSync(path.join(lock, name), uncertain);
+  assert.deepEqual((await simultaneous(t, { ...args, noSignal: true })).started, ['skipped', 'skipped', 'skipped']);
+  fs.renameSync(uncertain, path.join(lock, name));
   assert.equal((await simultaneous(t, args)).checked.filter((s) => s === 'telling').length, 1);
 });
 
@@ -362,6 +393,10 @@ for (const noBirth of [false, true]) test(`a live checker excludes peers and aft
   // The unrelated process has the old number but cannot be signalled.
   fs.renameSync(path.join(lock, name), path.join(lock, name.replace(/^owner-\d+-/, `owner-${process.pid}-`)));
   const next = await simultaneous(t, args);
+  if (process.platform === 'linux' && !record && !fs.existsSync('/usr/bin/flock')) {
+    assert.deepEqual(next.started, ['skipped', 'skipped', 'skipped']);
+    return;
+  }
   assert.equal(next.started.filter((s) => s === 'checking').length, 1);
   assert.equal(next.checked.filter((s) => s === 'telling').length, 1);
   const notices = fs.readFileSync(path.join(state, 'notices.jsonl'), 'utf8').trim().split('\n');
