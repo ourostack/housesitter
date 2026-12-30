@@ -3196,7 +3196,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
                              "the Mac booted to the lock screen it was taught, with its password field hidden; it shows the field and types there")
     if not obs.get("prompt_visible"):
         bw["stuck"] = "no password prompt it was taught is on the KVM's own picture after the boot (it reads as %s); blind unlock is unsupported, so it never types" % kind
-        if bw.get("blind_noted") or bw.get("unknown_noted"):
+        if bw.get("blind_noted") or bw.get("unknown_noted") or bw.get("login_noted"):
             return bw, None, note
         # Taught this Mac's FileVault screen, it knows this isn't it: an update's logo or progress bar, most likely. Then
         # quiet_restart tells, if the Mac isn't back QUIET_MIN after its last restart. Untaught, this may be FileVault.
