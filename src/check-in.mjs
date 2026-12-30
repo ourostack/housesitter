@@ -148,11 +148,18 @@ export async function watchingKvms(target, { network = tailnet, now } = {}) {
 /** Whose tailnet sign-in this Mac has, or null on a tagged one: the person who may control a KVM from their phone. */
 export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID]; return status.Self?.Tags?.length ? null : u?.LoginName || null; };
 
+// A KVM refuses a whole check-in over one character it can't print or a line that is too long, and a program, a window or a
+// Mac can have any name. Python's isprintable(), which the KVM asks, takes no invisible character and no space but the plain one.
+const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
+
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, cleaner = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
   const names = !fleet.name && fleet.agent && !gone ? goodNames(fleet.agent, run) : [];
-  return { name: fleet.name || hostname.replace(/\.local$/, ''), ...(names.length ? { display_names: names } : {}), kind: fleet.kind || null, agent: fleet.agent || fleet.tell || null, sleeps, gone, problems: [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])] };
+  const agent = fleet.agent || fleet.tell;
+  const said = [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])];
+  return { name: printable(fleet.name || hostname.replace(/\.local$/, ''), 64), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
+    agent: agent ? printable(agent, 64) || null : null, sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
