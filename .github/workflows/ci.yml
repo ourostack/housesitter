@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}${{ inputs.peer-proof && format('-peer-proof-{0}', inputs.peer-proof) || '' }}
+  group: ${{ inputs.peer-proof && format('isolated-peer-proof-{0}-{1}', github.ref, inputs.peer-proof) || format('ci-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   app-changes:
