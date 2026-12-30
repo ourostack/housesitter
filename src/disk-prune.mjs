@@ -56,7 +56,7 @@ import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
-import { inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
+import { checkoutWork, inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
 import { colimaDiskIdentity, colimaJobProtection, colimaProbeError, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
 export const DP = {
@@ -1452,12 +1452,12 @@ const whyHeld = (deps, dir) => (HELD.test(dir) ? 'it is under AgentBundles or a 
 
 // `sweepIdleScratch`, unless another run is at it.
 function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held, keep, out, ahead, temp = false }) {
-  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch'), nextHollow: turn.from('hollow') });
+  const work = () => sweepIdleScratch({ deps: { ...deps, idle: { ...idle, folders } }, now, quiet: t.idleAgentQuiet, dry, held, keep, out, until, late, temp, ahead, next: turn.from('scratch'), nextHollow: turn.from('hollow'), nextSize: turn.from('size') });
   const s = dry ? work() : oneAtATime(idle.lock, pidNumAlive, work);
   if (!s) { keep('another run is at it, or its lock could not be written'); out(`kept all scratch: another run is at it, or ${idle.lock} could not be written`); return { removed: [], bytes: 0, hollow: 0 }; }
   if (s.next) turn.cut('scratch', s.next);
   turn.done('scratch');
-  if (temp) turn.cut('hollow', s.nextHollow);
+  if (temp) { turn.cut('hollow', s.nextHollow); turn.cut('size', s.nextSize); }
   return s;
 }
 
@@ -2674,13 +2674,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const { dir: c, own } of gits) {
         const bad = 'a git checkout in it could not be read', ask = (...a) => { const r = git(c, ['--no-optional-locks', ...a]); return r.status !== 0 || hung.has(c) ? null : r.stdout.trim(); };
         if (own == null) return bad;
-        const st = ask('status', '--porcelain', '--untracked-files=normal'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
-        if (st) return 'a git checkout in it has uncommitted or untracked changes';
-        if (lg) return 'a git checkout in it has commits that are not on a remote';
-        const sl = own ? ask('stash', 'list') : '', wl = own ? ask('worktree', 'list', '--porcelain') : '';
-        if (sl) return 'a git checkout in it has a stash';
-        if ([st, lg, sl, wl].includes(null)) return bad;
-        if ([...wl.matchAll(/^worktree (.+)$/gm)].some((m) => fs.existsSync(m[1]) && !`${canon(m[1])}/`.startsWith(`${canon(d)}/`))) return 'a git repository in it has a worktree elsewhere';
+        const work = checkoutWork(ask, own, d);
+        if (work.why) return work.why;
+        if (work.unknown) return bad;
       }
       return true;
     },

@@ -94,6 +94,9 @@ export async function heardFrom(kvms, { fetchFn = fetch } = {}) {
 export async function tellOfSilence(kvms, told, tell, now = Date.now()) {
   const out = { ...told };
   const answers = new Set(kvms.filter((k) => k.mac).map((k) => k.kvm));
+  for (const { kvm, mac } of kvms) {
+    if (mac && !out[kvm] && await tell.receivedFor?.(['kvm-silence', kvm]) === true) out[kvm] = mac.name || kvm;
+  }
   const ago = (at) => `${Math.round((now - at) / 60000)} minutes ago`;
   for (const { kvm: by, silent = [] } of kvms) {
     for (const { name, silent: { kvm, since, checked_in: seen } } of silent) {
@@ -101,10 +104,10 @@ export async function tellOfSilence(kvms, told, tell, now = Date.now()) {
       const mac = !seen ? `${name} doesn't check in with it, so nothing here says whether the Mac is up.`
         : now - seen <= 5 * 60000 ? `${name} itself still checks in, so only its KVM is out of reach.` : `${name} last checked in ${ago(seen)}, so both may be down.`;
       const text = `The KVM on ${name} (${kvm}) has gone silent: it last answered ${ago(since)}, and the KVM at ${by} still answers. ${mac} Until it is back, Housesitter can't see, unlock or restart ${name}. Check the KVM's power and network. You get one more message when it answers.`;
-      if ((await tell(text)).ok) out[kvm] = name;
+      if ((await tell(text, { noticeId: ['kvm-silence', kvm, since], noticeScope: ['kvm-silence', kvm] })).ok) out[kvm] = name;
     }
   }
-  for (const [kvm, name] of Object.entries(told)) {
+  for (const [kvm, name] of Object.entries(out)) {
     if (answers.has(kvm) && (await tell(`The KVM on ${name} (${kvm}) answers again. Nothing to do.`)).ok) delete out[kvm];
   }
   return out;
@@ -301,5 +304,13 @@ export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(pa
 /** Has ouro-v2 this message? Asked of its own journal, which it writes before the turn: a list kept here could miss one if this Mac went down in between. */
 export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
   const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
-  return String(r.stdout || '').trim() === '1';
+  return r.status === 0 && String(r.stdout || '').trim() === '1';
+}
+
+/** Acceptance order, not turn completion order. An incomplete or unreadable journal gives no ordering. */
+export function receiptOrder(agent, ids, { home = os.homedir(), run = spawnSync } = {}) {
+  const keys = ids.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select idempotency_key from inbound_journal where idempotency_key in (${keys}) order by seq`], { encoding: 'utf8', timeout: 5000 });
+  const rows = String(r.stdout || '').trim().split('\n');
+  return r.status === 0 && rows.length === ids.length && new Set(rows).size === ids.length && rows.every((id) => ids.includes(id)) ? rows : null;
 }
