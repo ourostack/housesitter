@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.peer-proof && format('-peer-proof-{0}', inputs.peer-proof) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   app-changes:
@@ -218,7 +218,7 @@ jobs:
             ${{ runner.temp }}/peer-proof/versions.txt
             ${{ runner.temp }}/peer-proof/result.tap
   ci:
-    name: ci
+    name: ${{ inputs.peer-proof && 'PR gate not requested' || 'ci' }}
     if: always() && inputs.peer-proof == ''
     needs: [node, sitter, first-check-in, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
