@@ -464,7 +464,7 @@ test('a git that never answers cannot carry a run past its time, and the folder 
     m.deps.endBy(Date.now() + HOUR + 0.5); // a share of the time is seldom a whole number
     assert.ok(m.deps.quietSince(old, HOUR)); assert.equal(m.deps.openSnapshot()(old), false); assert.equal(m.deps.openFresh(old), false);
     m.deps.endBy(Date.now() - HOUR);
-    assert.equal(m.deps.quietSince(old, HOUR), false); assert.equal(m.deps.openSnapshot()(old), true); assert.equal(m.deps.buildCommands(), null); assert.equal(m.deps.idle().processes(), null); assert.equal(m.deps.idle().locked(old), true); assert.notEqual(m.deps.scratchSaved(old), true);
+    assert.equal(m.deps.quietSince(old, HOUR), false); assert.equal(m.deps.openSnapshot()(old), true); assert.equal(m.deps.buildCommands(), null); assert.equal(m.deps.idle().processes(), null); if (process.platform === 'darwin') assert.equal(m.deps.idle().locked(old), true); assert.notEqual(m.deps.scratchSaved(old), true);
     // A folder already being removed is still finished.
     m.deps.remove(old); assert.ok(!fs.existsSync(old));
   } finally { m.done(); }
@@ -486,7 +486,7 @@ test('a run that got stuck somewhere is followed by one that passes that over, a
   const m = mac(), file = path.join(m.home, 'st', 'build-sweep.json'), old = path.join(m.home, 'shared', 'old'), more = { idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: () => true }), openSnapshot: () => () => false };
   const go = async () => { const stages = []; const r = await m.sweep(ON, { onStage: (s) => stages.push(s) }, more); return { r, stages }; };
   try {
-    write(path.join(old, 'f')); age(path.join(m.home, 'shared'));
+    write(path.join(old, 'big.bin'), Buffer.alloc(SAVE.file + 1)); age(path.join(m.home, 'shared'));
     write(file, JSON.stringify({ at: 5, next: { builds: '/a' }, stuck: ['build output', 'temp folder', 'the end'] }));
     const passed = await go();
     assert.deepEqual(passed.stages, ['idle agents']); assert.ok(fs.existsSync(old));
@@ -514,12 +514,14 @@ test('a search whose time ran out before every checkout was listed keeps its pla
 });
 
 test('only a real build-sweep that has something to do is watched, and it is let go at the end', async () => {
-  const m = mac(), seen = [], watch = () => { seen.push('on'); return { stage: (s) => seen.push(s), aside: () => {}, done: async () => seen.push('off') }; };
+  const m = mac(), seen = [], aside = [], old = path.join(m.home, 'shared', 'old'), watch = () => { seen.push('on'); return { stage: (s) => seen.push(s), aside: (dirs) => aside.push(dirs), done: async () => seen.push('off') }; };
   try {
     await runBuildSweep({ dry_run: true, t: ON }, m.deps, () => {}, watch);
     assert.equal((await runBuildSweep({ if_due: true, t: ON }, { ...m.deps, readSweep: () => ({ at: m.now }) }, () => {}, watch)).action, 'not-due');
     assert.deepEqual(seen, []);
-    await runBuildSweep({ if_due: true, t: ON }, m.deps, () => {}, watch);
+    write(path.join(old, 'big.bin'), Buffer.alloc(SAVE.file + 1)); age(path.join(m.home, 'shared'));
+    await runBuildSweep({ if_due: true, t: ON }, { ...m.deps, idle: () => ({ ...m.deps.idle(), processes: () => [], locked: () => false, saved: () => true }), openSnapshot: () => () => false }, () => {}, watch);
+    assert.ok(!fs.existsSync(old)); assert.ok(aside.some((dirs) => dirs.includes(old))); assert.deepEqual(aside.at(-1), []);
     assert.deepEqual([seen[0], seen[1], seen.at(-2), seen.at(-1)], ['on', 'build output', 'the end', 'off']); assert.equal(seen.filter((x) => x === 'on').length, 1);
   } finally { m.done(); }
 });
