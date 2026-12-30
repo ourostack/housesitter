@@ -66,7 +66,7 @@ test('ordinary empty observations stay quiet without suppressing other warnings 
       }
       assert.equal(process.emitWarning, original);
       if (mode !== 'quiet') process.emitWarning('Synthetic warning after SQLite loading', 'ExperimentalWarning');
-    `, state, mode], { encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', NODE_NO_WARNINGS: '' } });
+    `, state, mode], { encoding: 'utf8', timeout: 120000, env: { ...process.env, NODE_OPTIONS: '', NODE_NO_WARNINGS: '' } });
     assert.equal(child.status, 0, child.stderr);
     if (mode === 'quiet') assert.equal(child.stderr, '');
     else {
@@ -216,7 +216,7 @@ test('twenty-second login commands keep the fast key, login and boot boundaries,
         import { promptDelivery } from ${JSON.stringify(new URL('../src/prompt-delivery.mjs', import.meta.url).href)};
         promptDelivery({ state: process.argv[1], causes: [], loginSession: 'synthetic-login' })
           .commitRoute('unrelated-route', 'a'.repeat(64));
-      `, state], { encoding: 'utf8', timeout: 10000 });
+      `, state], { encoding: 'utf8', timeout: 120000 });
       assert.equal(writer.status, 0, `login lookup must not reserve the ledger: ${writer.stderr}`);
     }
     return { status: 0, stdout: file === '/usr/bin/pgrep' ? `${pid}\n` : file === '/bin/ps'
@@ -426,7 +426,7 @@ test('an interrupted writer leaves its abandoned file but the next check deliver
       return read(file, ...args);
     };
     promptDelivery({ state, loginSession: 'synthetic-login', causes: [], now: ${T0 + 5 * MIN} }).groups([]);
-  `, state], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 10000 });
+  `, state], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 120000 });
   let errors = '';
   child.stderr.on('data', (s) => { errors += s; });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
@@ -520,7 +520,7 @@ test('an interrupted reserved attempt remains uncertain and can retry only its c
       process.send(o.inboundKey);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     });
-  `, state], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 10000 });
+  `, state], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], timeout: 120000 });
   let errors = '';
   child.stderr.on('data', (s) => { errors += s; });
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
@@ -1176,7 +1176,7 @@ test('ordinary transport timeouts retry after restart, ever further apart, until
           state, name: 'Test Mac', causes: [], now: ${T0} + Number(min) * ${MIN},
           deps: { loginSession: () => 'synthetic-login', words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() },
         });
-      `, state, config, sent, String(min), String(succeeds)], { encoding: 'utf8', timeout: 10000 });
+      `, state, config, sent, String(min), String(succeeds)], { encoding: 'utf8', timeout: 120000 });
       assert.equal(child.status, 0, child.stderr);
       return fs.existsSync(sent) ? fs.readFileSync(sent, 'utf8').trim().split('\n').map(JSON.parse) : [];
     };

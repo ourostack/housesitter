@@ -16,6 +16,15 @@ const loader = `
   import path from 'node:path';
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
+  const mkdir = fs.mkdirSync, write = fs.writeFileSync;
+  fs.mkdirSync = (p, opts) => {
+    if (made.denySettings && p === path.join(process.env.HOME, '.config', 'housesitter')) throw Object.assign(new Error('settings directory refused'), { code: 'EACCES' });
+    return mkdir(p, opts);
+  };
+  fs.writeFileSync = (p, ...args) => {
+    if (made.failPrompts && String(p).endsWith('check-in-prompts.json')) throw Object.assign(new Error('prompt state write failed'), { code: 'EIO' });
+    return write(p, ...args);
+  };
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'getuid', { value: () => 501 });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
@@ -141,7 +150,7 @@ const loader = `
         }).then(() => { clock += 60000; done(null, captured, ''); }, (e) => done(e, '', ''));
       }
       if (made.loginChange === 'post-press' && shown.length === 1 && shown[0].id === 2) postCaptured = true;
-      return done(null, JSON.stringify(shown), '');
+      return done(null, JSON.stringify(made.windows ?? shown), '');
     }
     note({ launchctl: args[0], what: args.at(-1) });
     if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
@@ -286,6 +295,46 @@ test('a held prompt ledger does not suppress an unrelated disk notice', { skip: 
   const notices = r.all.filter((x) => x.agent);
   assert.equal(notices.length, 1);
   assert.match(notices[0].text, /nearly full/);
+});
+
+test('a first manual check-in creates private state without installing anything', (t) => {
+  for (const windows of [[], [{ owner: 'SecurityAgent', id: 7, width: 300 }]]) {
+    const m = mac(t), settings = path.dirname(m.config);
+    assert.ok(!fs.existsSync(settings));
+    const first = m.run([], { windows });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.match(first.stdout, /on the page at https:\/\/desk\.example\.ts\.net:8443/);
+    assert.equal(fs.statSync(settings).mode & 0o777, 0o700);
+    fs.chmodSync(settings, 0o750);
+    const again = m.run([], { windows });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(fs.statSync(settings).mode & 0o777, 0o750, 'existing permissions are not changed');
+    for (const r of [first, again]) {
+      assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
+      assert.deepEqual(r.all.filter((x) => (x.launchctl && !['print', 'print-disabled'].includes(x.launchctl)) || x.here || x.agent), []);
+      assert.doesNotMatch(r.stdout, /now checks in every minute|now cleans|your iPhone hears/);
+    }
+    assert.ok(!fs.existsSync(m.config));
+    assert.ok(!fs.existsSync(path.join(m.dir, 'Library', 'LaunchAgents')));
+  }
+});
+
+test('a manual check-in stops at a refused settings directory', (t) => {
+  const m = mac(t), r = m.run([], { denySettings: true });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, /settings directory refused/);
+  assert.deepEqual(r.all.filter((x) => x.page || x.launchctl || x.here || x.agent), []);
+  assert.ok(!fs.existsSync(m.config));
+  assert.ok(!fs.existsSync(m.plist));
+});
+
+test('a manual check-in still reaches the page when its worker cannot save the prompts, and the worker says so', (t) => {
+  const m = mac(t), r = m.run([], { failPrompts: true, windows: [{ owner: 'SecurityAgent', id: 7, width: 300 }] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
+  assert.match(r.stderr, /Could not observe prompts: prompt state write failed; the next check will try again/);
+  assert.ok(!fs.existsSync(m.config));
+  assert.ok(!fs.existsSync(m.plist));
 });
 
 test('on a new Mac the minute job is installed before the iPhone is promised an alert', (t) => {

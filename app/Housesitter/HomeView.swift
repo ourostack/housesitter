@@ -185,7 +185,7 @@ struct HomeView: View {
     @ViewBuilder private var asked: some View {
         if fleet.reachedAny != false, let wanted = fleet.wanted, wanted.told {
             if needs > 0 {
-                HouseNote(lead: "What you asked for", text: needs == 1 ? "One thing needs you" : "\(needs) things need you", more: wanted.things(.needsYou).first?.words, alarm: true) { atAsked = true }
+                HouseNote(lead: "What you asked for", text: needs == 1 ? "One thing needs you" : "\(needs) things need you", more: wanted.first, alarm: true) { atAsked = true }
             } else {
                 HouseNote(lead: "What you asked for", text: wanted.counts, more: wanted.nothingWaits(fleet.macs)) { atAsked = true }
             }

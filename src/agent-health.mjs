@@ -3,6 +3,7 @@
 // one of them wrote. The heartbeat, the OS-update job and the KVM watch each ask, so each is checked by the others. All of
 // them run from one release: if that cannot load at all, the deploy says so, and after a restart the KVM's sitter does.
 import fs from 'node:fs';
+import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,6 +77,46 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   return out;
 }
 
+const MAC_BIRTH = `
+import ctypes, struct, sys
+pid = int(sys.argv[1])
+lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+lib.proc_pidinfo.restype = ctypes.c_int
+record = ctypes.create_string_buffer(136)
+if lib.proc_pidinfo(pid, 3, 0, record, 136) != 136:
+    raise OSError(ctypes.get_errno(), 'cannot read process birth')
+owner = struct.unpack_from('=I', record, 12)[0]
+seconds, micros = struct.unpack_from('=QQ', record, 120)
+print(owner, seconds, micros)
+`;
+
+function processIdentity(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const start = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
+      return /^[0-9a-f-]{36}$/.test(boot) && /^\d+$/.test(start) ? `linux:${boot}:${start}` : null;
+    } catch (e) {
+      if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(e.code)) return null;
+      throw e;
+    }
+  }
+  if (!['arm64', 'x64'].includes(process.arch)) return null;
+  const tools = childProcess.spawnSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8', timeout: 5000 });
+  const directory = tools.stdout?.trim();
+  if (tools.error || tools.status !== 0 || !directory || !path.isAbsolute(directory)) return null;
+  const python = path.join(directory, 'usr', 'bin', 'python3');
+  // Never invoke /usr/bin/python3's installer stub on a Mac without developer tools.
+  if (!fs.existsSync(python)) return null;
+  // PROC_PIDTBSDINFO supplies the kernel's microsecond birth, not ps's rounded wall-clock rendering.
+  const record = childProcess.spawnSync(python, ['-I', '-c', MAC_BIRTH, String(pid)], { encoding: 'utf8', timeout: 5000 });
+  const birth = record.stdout?.trim().match(/^([1-9]\d*) ([1-9]\d*) (\d+)$/);
+  return !record.error && record.status === 0 && birth?.[1] === String(pid) && Number(birth[3]) < 1000000
+    ? `darwin:${birth[2]}:${birth[3]}` : null;
+}
+
 function lockPass(state) {
   fs.mkdirSync(state, { recursive: true });
   const lock = path.join(state, 'agents.lock');
@@ -90,7 +131,7 @@ function lockPass(state) {
   fs.mkdirSync(staging);
   let held = false;
   try {
-    fs.writeFileSync(path.join(staging, owner), '');
+    fs.writeFileSync(path.join(staging, owner), processIdentity(process.pid) || '');
     // Publish the owner and directory together: there is never an ownerless live lock.
     held = publish();
     if (!held) {
@@ -99,9 +140,19 @@ function lockPass(state) {
       for (const name of owners) {
         const pid = name.match(/^owner-([1-9]\d*)-[0-9a-f-]{36}$/)?.[1];
         if (!pid) throw new Error(`Unrecognized agent-health lock owner: ${name}`);
-        try { process.kill(Number(pid), 0); return null; }
-        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; }
-        // Retire only this dead owner's unique marker. A delayed or crashed observer
+        let identity;
+        try { identity = fs.readFileSync(path.join(lock, name), 'utf8'); }
+        catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+        if (identity && !/^(linux:[0-9a-f-]{36}:\d+|darwin:\d+:\d+)$/.test(identity)) throw new Error(`Unrecognized agent-health lock identity: ${name}`);
+        let dead = false;
+        try { process.kill(Number(pid), 0); }
+        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; dead = true; }
+        if (!dead) {
+          const current = processIdentity(pid);
+          // Legacy markers and unreadable or equal birth identities cannot prove that the owner is gone.
+          if (!identity || !current || identity === current) return null;
+        }
+        // Retire only this stale owner's unique marker. A delayed or crashed observer
         // cannot unlink a successor's marker, and rmdir cannot remove its nonempty lock.
         unlink(path.join(lock, name));
       }
