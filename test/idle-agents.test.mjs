@@ -256,19 +256,20 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
     for (const n of empties) fs.mkdirSync(path.join(at(n), 'one', 'two', 'three', 'four', 'five'), { recursive: true });
     for (const [i, n] of checkouts.entries()) {
       const checkout = i < 30 ? path.join(at(n), 'z-checkout') : at(n);
-      m.clone(checkout); write(path.join(checkout, 'work.txt'), 'only local'); write(path.join(at(n), 'output.bin'), Buffer.alloc((i < 30 ? 64 : 2) * 1048576));
+      m.clone(checkout); write(path.join(checkout, 'work.txt'), 'only local');
+      write(path.join(at(n), 'output.bin'), Buffer.alloc(i < 15 ? (64 + i) * 1048576 : i < 30 ? 48 * 1048576 + 1024 : 2 * 1048576));
       if (i < 30) for (let j = 0; j < 100; j++) fs.mkdirSync(path.join(at(n), `a-empty-${j}`));
       if (i % 2) { git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'only local'); }
     }
-    for (const n of [...large, ...protectedNames]) write(path.join(at(n), 'nested', 'payload.bin'), Buffer.alloc(Number(n.split('-').at(-1)) * 1048576 || SAVE.file + 1));
+    for (const n of [...large, ...protectedNames]) write(path.join(at(n), 'nested', 'inside', 'deeper', 'payload.bin'), Buffer.alloc(Number(n.split('-').at(-1)) * 1048576 || SAVE.file + 1));
     for (const n of large) {
-      m.clone(path.join(at(n), 'nested', 'checkout'));
+      m.clone(path.join(at(n), 'nested', 'inside', 'deeper', 'checkout'));
       for (let i = 0; i < 100; i++) fs.mkdirSync(path.join(at(n), `z-empty-${i}`));
     }
     write(path.join(at('y-vault'), 'vault', 'only-copy'), 'keep');
     write(path.join(at('c-small'), 'only-copy'), 'keep');
     age(root);
-    for (const p of [path.join(at('y-recent'), 'nested', 'payload.bin'), path.join(at('y-changed'), 'nested')]) fs.utimesSync(p, new Date(m.now - HOUR), new Date(m.now - HOUR));
+    for (const p of [path.join(at('y-recent'), 'nested', 'inside', 'deeper', 'payload.bin'), path.join(at('y-changed'), 'nested')]) fs.utimesSync(p, new Date(m.now - HOUR), new Date(m.now - HOUR));
     const fingerprint = (n) => files(at(n)).map((f) => [f, createHash('sha256').update(fs.readFileSync(path.join(at(n), f))).digest('hex')]);
     const protectedFiles = [...checkouts, ...protectedNames, 'c-small'].map((n) => [n, fingerprint(n)]);
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -278,6 +279,7 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
     }
     const idle = () => ({
       ...real, folders: () => [], processes: () => { tick(2000); return [{ command: `tool ${at('y-named')}` }]; },
+      git: (d, a) => { tick(10); return real.git(d, a); },
       locked: (d) => d === at('y-locked'),
       saved: (d, skip) => {
         if (checkouts.includes(path.basename(d))) tick(15000);
@@ -289,7 +291,7 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
     const emptyCount = () => fs.readdirSync(root).filter((n) => n.includes('-empty-')).length;
     let remaining = emptyCount();
     for (let pass = 1; pass <= 2; pass++) {
-      const began = Date.now(), r = await m.sweep({ ...ON, buildOutputBudget: budget, buildSweepStage: budget, keptMeasure: 0 }, {}, {
+      const began = Date.now(), r = await m.sweep({ ...ON, buildOutputBudget: budget, buildSweepStage: budget }, {}, {
         idle, buildOutputs: () => [], sessionScratch: () => [], leakedClones: () => [],
         protectedDirect: (d) => d === at('y-held'),
         openSnapshot: () => (d) => { if (path.dirname(d) === root) tick(500); return d === at('y-open') || d === at('y-open') + ASIDE; },

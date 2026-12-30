@@ -69,6 +69,41 @@ function look(top, { since, until, moved = false, sockets = true, bare = false }
   return { outputs, clones, files, bytes, hollow };
 }
 
+// Ordering only, never permission to remove. Walk the forest breadth first, so thousands of deep empty trees do not hide
+// another root's payload. Git metadata is not useful for this estimate; checkouts still get the same full safety checks later.
+function sizeHints(roots, until, previous) {
+  const known = new Set(roots), continuing = Array.isArray(previous?.queue) && previous.queue.length && Array.isArray(previous.roots) && Array.isArray(previous.found);
+  const all = continuing ? previous.roots.filter((d) => known.has(d)) : [], index = new Map(all.map((d, i) => [d, i]));
+  const retained = ([i]) => index.has(previous.roots[i]), remap = (i) => index.get(previous.roots[i]);
+  const found = new Map(continuing ? previous.found.filter(retained).map(([i, h]) => [remap(i), { ...h, checkouts: [...h.checkouts] }]) : []);
+  const queue = continuing ? previous.queue.filter(retained).map(([i, ...rest]) => [remap(i), ...rest]) : [];
+  for (const dir of roots) if (!index.has(dir)) { const i = all.push(dir) - 1; index.set(dir, i); queue.push([i, '']); }
+  let at = 0;
+  for (; at < queue.length && Date.now() <= until; at++) {
+    const [i, rel, from = 0] = queue[at], dir = path.join(all[i], rel), hint = found.get(i) || { bytes: 0, checkouts: [] };
+    found.set(i, hint);
+    let names; try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { hint.partial = true; continue; }
+    const bare = ['HEAD', 'objects', 'refs'].every((n) => names.some((e) => e.name === n));
+    if ((bare || names.some((e) => e.name === '.git')) && !hint.checkouts.includes(rel)) hint.checkouts.push(rel);
+    for (let n = from; n < names.length; n++) {
+      if (Date.now() > until) { queue.push([i, rel, n]); break; }
+      const e = names[n];
+      if (e.name === '.git' || (bare && ['HEAD', 'objects', 'refs'].includes(e.name))) continue;
+      const p = path.join(dir, e.name);
+      if (e.isFile()) { try { hint.bytes += fs.lstatSync(p).blocks * 512; } catch { hint.partial = true; } }
+      else if (e.isDirectory()) queue.push([i, path.join(rel, e.name)]);
+    }
+  }
+  const remaining = queue.slice(at), pending = new Set(remaining.map(([i]) => i));
+  const hints = [...found].map(([i, h]) => ({ ...h, dir: all[i], partial: h.partial || pending.has(i) }));
+  return { hints, next: { roots: all, queue: remaining, found: [...found] } };
+}
+
+export function checkoutWork(ask, own = false) {
+  const st = ask('status', '--porcelain', '--untracked-files=normal'), lg = ask('log', '--oneline', '-1', 'HEAD', ...(own ? ['--branches'] : []), '--not', '--remotes');
+  return { why: st ? 'a git checkout in it has uncommitted or untracked changes' : lg ? 'a git checkout in it has commits that are not on a remote' : null, unknown: st == null || lg == null };
+}
+
 // Files git ignores in the checkouts (`.env`, notes) exist nowhere else either; null when git did not say.
 function ignoredFiles(gits, outputs, git) {
   const found = [];
@@ -157,10 +192,11 @@ const GROUP = 20; // of those, how many are set aside, checked once more and rem
  * bytes, hollow, next }: `saved` is the folder with copies of its small files and a list, `left_out` names those too big to copy, `next` where
  * the next run starts when this one ran out of time. `temp`: the folders are in a temp folder, where a process working in the temp
  * folder itself says nothing, one that holds no files at all just goes (`hollow` counts those), and one that would free almost nothing beyond its copies stays. */
-export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null, nextHollow: fromHollow = null, ahead = [] }) {
+export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until, late = () => false, temp = false, next: from = null, nextHollow: fromHollow = null, nextSize: fromSize = null, ahead = [] }) {
   const { folders, saved, gitsIn, git, gitAt, processes, locked, rescueRoot } = deps.idle, removed = [], since = now - quiet;
   const OPEN = 'a process has it open', USED = temp ? 'a running process names it' : 'a running process names it, or works in the scratchpad itself', plural = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
-  let bytes = 0, hollow = 0, next = null, nextHollow = null, full = false, listing = 0; // `listing`: how long the last list of processes and open files took
+  let bytes = 0, hollow = 0, next = null, nextHollow = null, nextSize = null, full = false, listing = 0; // `listing`: how long the last list of processes and open files took
+  const checkouts = new Map();
   const stay = (dir, why) => { keep(why, dir); if (temp ? /could not be set aside|it is now at|could not be removed/.test(why) : !/changed within|no time left/.test(why)) out(`kept scratch ${dir}: ${why}`); };
   const place = new Map(), cut = (dir) => { if (place.has(dir) && !(place.get(next) <= place.get(dir))) next = dir; }, wait = (dir) => { cut(dir); stay(dir, NO_TIME); }; // `place`: where each folder comes in the turn
   // Asks once what runs and what is open; the answer says for each folder, now at `p`, why it is in use, or null.
@@ -180,6 +216,12 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     // A shell escapes a space, and ps writes other alphabets its own way, so a command that names it could go unseen.
     const why = never(dir);
     if (why) return { why };
+    // A known checkout can say no without another walk of its entire parent. A yes permits nothing: all the normal checks follow.
+    for (const rel of checkouts.get(dir) || []) {
+      if (Date.now() > stop) return { slow: true };
+      const work = checkoutWork((...a) => { const r = git(path.join(dir, rel), ['--no-optional-locks', ...a]); return r.status === 0 ? r.stdout.trim() : null; });
+      if (work.why || work.unknown) return { why: work.why || 'a git checkout in it could not be read' };
+    }
     const seen = look(dir, { since, until: stop, sockets: !temp });
     if (seen.why) return seen.why === NO_TIME ? { slow: true } : { why: seen.why };
     if (temp && seen.hollow) return { dir, hollow: true };
@@ -302,7 +344,15 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
     try { if (!dry) fs.renameSync(d, own); } catch { /* the next run tries again */ }
     stay(d, 'an earlier run stopped while checking it');
   }
-  // Then a quick look for temp folders with no files in them, for a third of the time and in a turn of their own. A few checkouts can
+  // Keep the unfinished breadth-first frontier, not just its root: a deeper payload must not restart behind every empty tree.
+  const sizes = [];
+  if (temp) {
+    const hints = sizeHints(others, Date.now() + 2 * (until - Date.now()) / 3, fromSize);
+    nextSize = hints.next;
+    for (const h of hints.hints) checkouts.set(h.dir, h.checkouts);
+    sizes.push(...hints.hints.filter((h) => h.bytes >= SAVE.worth || h.partial).sort((a, b) => b.bytes - a.bytes).map((h) => h.dir));
+  }
+  // Then a quick look for temp folders with no files in them, for a third of the time left and in a turn of their own. A few checkouts can
   // take all the time a run has, so behind thousands of those they would never be reached.
   const done = new Set();
   if (temp) {
@@ -321,15 +371,16 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   // The first of them that may go and the turn's own first are both tried however little time is left, so neither can hold up the other.
   let batch = begun.map((d) => judge(d));
   const sure = new Set();
-  const third = Date.now() + (until - Date.now()) / 3, known = new Set(others), early = new Set(), sooner = ahead.filter((d) => known.has(d) && !done.has(d));
-  for (const [n, d] of sooner.entries()) {
-    const c = judge(d, Date.now() + (third - Date.now()) / (sooner.length - n));
+  const third = Date.now() + (until - Date.now()) / 3, known = new Set(others), early = new Set(), sooner = [...new Set([...sizes, ...ahead])].filter((d) => known.has(d) && !done.has(d));
+  for (const d of sooner) {
+    if (Date.now() > third) break;
+    const c = judge(d, third);
     if (c.slow) continue;
     early.add(d);
     if (c.why) stay(d, c.why); else { batch.push(c); if (!sure.size) sure.add(d); }
   }
-  const turn = inTurn(others, from).filter((d) => !early.has(d) && !done.has(d));
-  sure.add(turn[0]);
+  const round = inTurn(others, from).filter((d) => !done.has(d)), turn = round.filter((d) => !early.has(d));
+  sure.add(round[0]);
   for (const [n, d] of turn.entries()) place.set(d, n);
   let i = 0, spent = false;
   while ((batch.length || i < turn.length) && !spent && Date.now() <= until && !(full ||= late())) {
@@ -349,7 +400,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   if (i < turn.length) cut(turn[i]);
   if (!full) for (const dir of [...batch.map((c) => c.dir), ...turn.slice(i)]) wait(dir);
   if (hollow) out(`${dry ? 'would remove' : 'removed'} ${plural(hollow, 'old temp folder')} with no files in ${hollow === 1 ? 'it' : 'them'}`);
-  return { removed, bytes, hollow, next, nextHollow };
+  return { removed, bytes, hollow, next, nextHollow, nextSize };
 }
 
 /** Deletes simulators somebody made and left: shut down, not used for `quiet`, and named by no running command. The ones
