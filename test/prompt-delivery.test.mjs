@@ -786,6 +786,53 @@ test('the newest unreadable look counts, whether the caller or the ledger holds 
   assert.deepEqual([stale.read_at, stale.tried_at], [iso(5), iso(5)], 'a caller that looked earlier does not put it back either');
 });
 
+test('an earlier failed read never takes readable words out of a later message, whichever job read them', async (t) => {
+  const timelines = [
+    { failed: [['check-in', 0], ['check-in', 1], ['check-in', 40]], read: [['heartbeat', 45], ['check-in', 50, 'tells'], ['heartbeat', 55]] },
+    { failed: [['check-in', 0], ['check-in', 1], ['heartbeat', 40]], read: [['check-in', 60, 'tells'], ['heartbeat', 65], ['check-in', 70, 'tells']] },
+  ];
+  for (const { failed, read } of timelines) {
+    const state = stateOf(t);
+    let readable = false, saved = [], texts = [];
+    const d = { ...deps, windows: async () => [{ id: 1, owner: 'UserNotificationCenter', width: 460 }], words: async () => (readable ? { 1: ['Synthetic question?'] } : null) };
+    const look = async ([job, min, tells = job === 'heartbeat']) => {
+      const now = T0 + min * MIN;
+      let up = [window(1, 'UserNotificationCenter')];
+      if (job === 'check-in') ({ up } = await openPrompts(saved, d, now));
+      if (tells) up = await tellOfPrompts(up, async (text) => { texts.push(text); return { ok: false }; }, { state, causes: [], deps: d, name: 'Test Mac', now });
+      if (job === 'check-in') saved = up;
+    };
+    for (const step of failed) await look(step);
+    readable = true; texts = [];
+    for (const step of read) await look(step);
+    assert.equal(texts.length, 3);
+    for (const text of texts) assert.match(text, /Synthetic question/, `${failed.at(-1)[0]} could not read it at first`);
+  }
+});
+
+test('a box that returns, or reuses a number after a login, keeps what the check-in reads of it', async (t) => {
+  for (const boundary of ['returned', 'login']) for (const readable of [true, false]) {
+    const state = stateOf(t), reads = [];
+    let session = 'login-one', now;
+    const box = [{ id: 1, owner: 'UserNotificationCenter', width: 460 }];
+    const d = { ...deps, loginSession: () => session, windows: async () => box, words: async () => { reads.push((now - T0) / MIN); return readable ? { 1: ['Demo quit unexpectedly.'] } : null; } };
+    const see = (min, windows) => promptDelivery({ state, causes: [], loginSession: session, now: T0 + min * MIN }).groups(windows);
+    see(-10, [window(1, 'UserNotificationCenter')]);
+    let up = [];
+    if (boundary === 'login') session = 'login-two';
+    const waiting = [];
+    for (let min = 0; min <= 4; min += 1) {
+      now = T0 + min * MIN;
+      const looked = await openPrompts(up, d, now);
+      waiting.push(looked.say.length);
+      up = await tellOfPrompts(looked.up, async () => assert.fail('nothing is due yet'), { state, causes: [], deps: d, name: 'Test Mac', now });
+      if (boundary === 'returned' && min === 0) { see(0.4, []); see(0.6, up); }
+    }
+    assert.deepEqual(reads, readable ? [1] : [1, 2, 3], boundary);
+    assert.deepEqual(waiting, readable ? [0, 0, 0, 0, 0] : [0, 1, 1, 1, 1], boundary);
+  }
+});
+
 test('cached check-in classification cannot cross a confirmed recurrence or login boundary', async (t) => {
   for (const boundary of ['absent', 'login']) for (const wasCrash of [false, true]) {
     const state = stateOf(t), sent = [];

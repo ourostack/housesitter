@@ -24,12 +24,23 @@ const sqlite = () => {
 };
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
-const learnedFields = ['notice', 'known', 'read_at', 'tried_at'];
+const learnedFields = ['notice', 'known', 'said_at', 'read_at', 'tried_at'];
 const learningOf = (w) => Object.fromEntries(learnedFields.filter((k) => w[k] !== undefined).map((k) => [k, w[k]]));
+const learnedTimes = ['said_at', 'read_at', 'tried_at'];
 // The caller or the ledger may have looked last. The later time wins, or each look would restart the wait before the next read.
+// A read that worked ends the wait that an earlier failed one began.
 const newestLearning = (current, saved) => {
-  const learning = { ...learningOf(current), ...learningOf(saved) };
-  for (const k of ['read_at', 'tried_at']) if (Date.parse(current[k]) > Date.parse(saved[k])) learning[k] = current[k];
+  const [older, newer] = Date.parse(current.said_at) > Date.parse(saved.said_at) ? [saved, current] : [current, saved];
+  const learning = { ...learningOf(older), ...learningOf(newer) };
+  for (const k of learnedTimes) if (Date.parse(current[k]) > Date.parse(saved[k])) learning[k] = current[k];
+  if (Date.parse(learning.read_at) <= Date.parse(learning.said_at)) delete learning.read_at;
+  return learning;
+};
+// What was learned of a window after `at`. An earlier one may have had the same number.
+const learnedSince = (w, at) => {
+  const learning = learningOf(w), later = (k) => Date.parse(w[k]) > at;
+  for (const k of learnedTimes) if (!later(k)) delete learning[k];
+  if (!later('said_at')) { delete learning.notice; delete learning.known; }
   return learning;
 };
 const validIdentity = (value) => {
@@ -124,7 +135,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         || (s.learning !== undefined && (!s.learning || !Number.isFinite(s.learning.updatedAt)
           || Object.keys(s.learning).some((k) => k !== 'updatedAt' && !learnedFields.includes(k))
           || ['notice', 'known'].some((k) => s.learning[k] !== undefined && typeof s.learning[k] !== 'boolean')
-          || ['read_at', 'tried_at'].some((k) => s.learning[k] !== undefined && !Number.isFinite(Date.parse(s.learning[k])))))
+          || learnedTimes.some((k) => s.learning[k] !== undefined && !Number.isFinite(Date.parse(s.learning[k])))))
         || (s.cause && (!identifier(s.cause.key) || !identifier(s.cause.episode)
           || (s.cause.inboundKey !== undefined && !identifier(s.cause.inboundKey)))))) {
         throw new Error('Invalid prompt sightings; prompt delivery is held');
@@ -248,10 +259,9 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         - (ledger.episodes.find((e) => e.identity === b)?.attemptedAt ?? 0)).map(([identity, windows]) => ({
         identity, windows: windows.map((w) => {
           const sighting = ledger.sightings.find((s) => s.key === w.key && s.up), current = { ...w };
-          if (sighting.downAt !== undefined && Date.parse(w.at) <= sighting.downAt) {
-            for (const k of learnedFields) delete current[k];
-          }
-          return { ...current, ...newestLearning(current, sighting.learning ?? {}) };
+          for (const k of learnedFields) delete current[k];
+          const learned = sighting.downAt !== undefined && Date.parse(w.at) <= sighting.downAt ? learnedSince(w, sighting.downAt) : w;
+          return { ...current, ...newestLearning(learned, sighting.learning ?? {}) };
         }),
         loginSession: session, sightings: windows.map((w) => {
           const s = ledger.sightings.find((s) => s.key === w.key && s.up);

@@ -107,13 +107,13 @@ const promptsIn = (windows) => windows.filter((w) => Object.hasOwn(PROMPTS, w.ow
 
 // macOS saying that a program ended by itself, from the same program that draws its questions. Nobody has to answer it.
 const crashed = (words = []) => words.some((t) => /\b(?:quit unexpectedly|unexpectedly quit)\b/i.test(t));
-// The prompts with what a read of their words told: whether each is a notice, or when it could not be read (`read_at`). No
-// words is not an answer: it may only just have been drawn. So it is read again, at once and then ever less often, up to an
+// The prompts with what a read of their words told: whether each is a notice and when it was read (`said_at`), or when it
+// could not be (`read_at`). No words is not an answer: it may only just have been drawn. So it is read again, at once and then ever less often, up to an
 // hour apart (`resting`), as each read may open a tab in Orca. Words that came along with another's are used too.
 const learn = (up, said, asked, now) => up.map((w) => {
   const words = said?.[idOf(w)], { read_at: _, ...rest } = w;
   if (!words?.length) return asked.has(w.key) ? { ...w, read_at: iso(now) } : w;
-  return w.owner === 'UserNotificationCenter' && w.notice === undefined ? { ...rest, notice: crashed(words), known: true } : rest;
+  return { ...rest, said_at: iso(now), ...(w.owner === 'UserNotificationCenter' && w.notice === undefined ? { notice: crashed(words), known: true } : {}) };
 });
 const resting = (w, now, last = w.read_at) => now - Date.parse(last) < Math.min(HOUR, (Date.parse(last) - Date.parse(w.at)) / 2);
 // An older release saved a prompt it could not read as no notice, without `known`.
