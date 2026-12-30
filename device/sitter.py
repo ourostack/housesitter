@@ -2335,7 +2335,7 @@ def unlock_steps(cfg, kvmd, st, now, why, by, log=lambda m: None, secret=None, g
                     settle_trial(t, True, log)
                     return "%s; the desktop is back (%s)" % (res, done())
                 other = other + 1 if unseen_sec is not None and k not in ("none", "black") and not login_seen(f) else 0
-                glimpsed = glimpsed or other > 0
+                glimpsed = glimpsed or other > 0 or k == "black"
                 if other == 2:
                     return "%s; %s (%s)" % (res, OPENED, done())
             return "%s, but no desktop within %d s%s (%s)" % (res, confirm_sec, "; " + GLIMPSED if glimpsed else "", done())
@@ -3156,7 +3156,7 @@ def boot_tick(bw, now, obs, cfg=BOOT, kvm_up_s=None):
     phase = (bw["restart"] or {}).get("phase")
     if phase == "login" or look == "desktop":
         bw.update(stopped=False, waited=True)
-    if phase == "typed" and look == "other":
+    if phase == "typed" and look in ("other", "dark"):  # a dark full-screen app, or a display that blinked: it can't tell
         bw["flashed"] = True
     if bw.get("typed_at") and phase != "typed":
         # The login screen went away after the password, or it lost sight of it. Never call that password wrong: a Mac

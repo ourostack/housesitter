@@ -849,6 +849,7 @@ def drawn(y, w, h, *boxes):
 class RestartOrLock(Base):
     """#1960: a Mac that restarted to its login screen is logged in; one that woke, or that a person locked, never is.
     The login, lock, FileVault and start-up pictures are recorded; what the Mac does between them is acted out."""
+    MATCHERS = (W.prompt_seen, W.grid_seen, W.field_hidden)
 
     @classmethod
     def setUpClass(cls):
@@ -920,6 +921,9 @@ class RestartOrLock(Base):
         waits, matched = [slow] if slow else [], {}
 
         def once(match):  # the lessons don't change during a run, and matching the same picture again is most of its time
+            if match not in self.MATCHERS:
+                return match  # a test's own, which acts each time it is asked
+
             def of(f, *a, **kw):
                 key = (match, id(f))
                 if a or f is None:
@@ -1201,6 +1205,7 @@ class RestartOrLock(Base):
         start = ((6, self.DARK), (9, self.FILEVAULT), (6, self.DARK))
         for then, how, said in ((((63, self.LOCKED), (300, self.LOCKED)), {"opens": "app"}, "something else showed for a moment"),
                                 (((400, self.LOCKED),), {"opens": None, "odd": [(94, 96)]}, "something else showed for a moment"),
+                                (((84, self.LOCKED), (6, self.TERMINAL), (300, self.LOCKED)), {"opens": None}, "something else showed for a moment"),
                                 (((400, self.LOCKED),), {"opens": None}, "the password it typed didn't open it")):
             self.fresh()
             old_lesson(W, [v for k, v in sorted(FV.items()) if k.startswith("filevault")][:3], "filevault", kind="boot")
