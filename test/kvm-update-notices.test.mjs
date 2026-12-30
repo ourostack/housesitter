@@ -135,6 +135,24 @@ test('only a recipient told of a sitter failure hears one recovery, also in the 
   assert.deepEqual(log, [recovery]);
 });
 
+test('confirmed in-progress and rollback states keep their guidance and the interrupted attempt diagnostic', async () => {
+  for (const [status, read, why, later, guidance] of [
+    [255, { waiting: 'it is still being updated' }, 'waiting', true, /not updated yet: it is still being updated/],
+    [null, { rollback: true }, 'look', false, /waiting to put the old one back/],
+  ]) {
+    const replies = [
+      { status: 0, stdout: '{"state":"behind","changed":["sitter.py"]}' },
+      { status, stderr: 'process was interrupted' },
+      { status: 0, stdout: JSON.stringify({ state: 'behind', changed: ['sitter.py'], ...read }) },
+    ];
+    const r = await run(() => replies.shift());
+    assert.equal(r.whys.sitter, why);
+    assert.equal(r.later, later);
+    assert.match(r.text, guidance);
+    assert.match(r.text, /SSH (?:exited 255|ended without an exit status): process was interrupted/);
+  }
+});
+
 test('failed failure delivery earns no recovery; failed recovery delivery keeps the state to retry', async () => {
   const failed = await run({ status: 42, stderr: 'process could not be started' });
   const notTold = await tellOfUpdates([failed], {}, async () => ({ ok: false }));

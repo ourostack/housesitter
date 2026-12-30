@@ -118,18 +118,17 @@ function said({ name, sitter: s, tools, dryRun, release }) {
   if (s.state === 'missing') return { ok: false, later: false, whys: { sitter: 'missing' }, text: `${name}'s KVM has no sitter${s.error ? ` (${s.error})` : ''}. Run housesitter adopt ${name}` };
   const L = [];
   release = s.failed_release || release;
-  const whys = {}, again = `. To try again: housesitter update-kvm ${name}`;
-  if (s.error) { whys.sitter = 'sshStatus' in s ? `failed SSH ${s.sshStatus}` : 'failed answer'; L.push(`its sitter could not be updated (${s.error})${again}`); }
-  else if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, but its look could not be confirmed. Check it now: housesitter doctor ${name}`}${again}`); }
-  else if (s.rollback) { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look; waiting to put the old one back: ${s.waiting || 'the rollback was interrupted'}${again}`); }
-  else if (s.waiting) { whys.sitter = 'waiting'; L.push(`its sitter was not updated yet: ${s.waiting}${again}`); }
-  else if (s.problem === 'restart' || (s.failed && s.state === 'behind' && !s.changed.length && !dryRun)) { whys.sitter = 'look'; L.push(`release ${release}'s sitter is on it, but took no look after a restart. Check it now: housesitter doctor ${name}${again}`); }
-  else if (s.failed && s.state === 'behind' && !dryRun) { whys.sitter = 'look'; L.push(`release ${release}'s sitter was tried before and put back, because it took no look${again}`); }
+  const whys = {}, again = `. To try again: housesitter update-kvm ${name}`, diagnostic = s.error ? ` (${s.error})` : '';
+  if (s.problem === 'look') { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look after its restart, so the old one was put back${s.back ? ' and is looking again' : `, but its look could not be confirmed. Check it now: housesitter doctor ${name}`}${diagnostic}${again}`); }
+  else if (s.rollback) { whys.sitter = 'look'; L.push(`release ${release}'s sitter took no look; waiting to put the old one back: ${s.waiting || 'the rollback was interrupted'}${diagnostic}${again}`); }
+  else if (s.waiting) { whys.sitter = 'waiting'; L.push(`its sitter was not updated yet: ${s.waiting}${diagnostic}${again}`); }
+  else if (s.problem === 'restart' || (s.failed && s.state === 'behind' && !s.changed.length && !dryRun)) { whys.sitter = 'look'; L.push(`release ${release}'s sitter is on it, but took no look after a restart. Check it now: housesitter doctor ${name}${diagnostic}${again}`); }
+  else if (s.failed && s.state === 'behind' && !dryRun) { whys.sitter = 'look'; L.push(`release ${release}'s sitter was tried before and put back, because it took no look${diagnostic}${again}`); }
   else if (s.updated) L.push(`its sitter and page are now release ${release}'s${s.restarted ? ', and the restarted sitter has taken a look' : '; nothing needed a restart'}`);
   else if (s.state === 'current') L.push(`its sitter is up to date with release ${release}`);
   else if (s.state === 'newer') L.push(`its sitter is newer than this Mac's release ${release}, so it stays`);
   else if (s.state === 'behind' && dryRun) L.push(`its sitter and page would be updated to release ${release} (${s.changed.join(', ') || 'a restart'})`);
-  else { whys.sitter = `failed ${s.problem || ''}`; L.push(`its sitter could not be updated${s.problem ? ` (${s.problem})` : ''}${again}`); }
+  else { whys.sitter = `failed ${s.problem || (s.error ? 'sshStatus' in s ? `SSH ${s.sshStatus}` : 'answer' : '')}`; L.push(`its sitter could not be updated${s.error || s.problem ? ` (${s.error || s.problem})` : ''}${again}`); }
   if (s.adopt && s.state !== 'newer') { whys.adopt = s.adopt.join(' '); L.push(`its ${parts(s.adopt)} older than release ${release}, and only adopt replaces that: housesitter adopt ${name}`); }
   const p = tools?.plugin;
   if (p && p.state !== 'missing') {
