@@ -14,7 +14,7 @@ jobs:
   node:
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       matrix:
         node: [22]

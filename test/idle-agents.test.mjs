@@ -253,7 +253,10 @@ for (const checkoutsFirst of [true, false]) test(`unmeasured large temp folders 
   const checked = [], summaries = [], real = m.deps.idle(), budget = 300000;
   const tick = (ms) => t.mock.timers.tick(ms);
   try {
-    for (const n of empties) fs.mkdirSync(path.join(at(n), 'one', 'two', 'three', 'four', 'five'), { recursive: true });
+    for (const [i, n] of empties.entries()) {
+      fs.mkdirSync(path.join(at(n), 'one', 'two', 'three', 'four', ...(i % 4 ? [] : ['five'])), { recursive: true });
+      if (i % 4) fs.mkdirSync(path.join(at(n), 'sibling'));
+    }
     for (const [i, n] of checkouts.entries()) {
       const checkout = i < 30 ? path.join(at(n), 'z-checkout') : at(n);
       m.clone(checkout); write(path.join(checkout, 'work.txt'), 'only local');

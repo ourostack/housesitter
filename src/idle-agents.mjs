@@ -88,8 +88,8 @@ function sizeHints(roots, until, previous) {
     let names, beforeStamp = null;
     try {
       names = fs.readdirSync(dir, { withFileTypes: true });
-      // Only a multi-entry or resumed listing can skip earlier entries. Stamp it before its authoritative read, not after scanning.
-      if (names.length > 1 || typeof after === 'string') { beforeStamp = stamp(dir); names = fs.readdirSync(dir, { withFileTypes: true }); }
+      // Small listings can replay once (at most 64 entries). Stamp large or resumed ones before their authoritative read.
+      if (names.length > 64 || typeof after === 'string') { beforeStamp = stamp(dir); names = fs.readdirSync(dir, { withFileTypes: true }); }
     } catch { hint.partial = true; continue; }
     let from = typeof after === 'string' ? after : null, scanned = counted;
     names.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
