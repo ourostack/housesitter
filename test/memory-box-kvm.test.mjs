@@ -6,37 +6,45 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { pressClose } from '../src/memory-box-kvm.mjs';
+import { alone, going, heldOn, isThisMac, letGo, letGoWithKvm, pressClose } from '../src/memory-box-kvm.mjs';
 import { directTransport, transportOf } from '../src/hands.mjs';
 
 // A Mac at 2560x1440 with the memory box open, and the KVM that drives it. `at(step, m)` runs before each reading of the Mac and
-// before each thing the KVM does, so a test can change what the next one meets.
+// before each thing the KVM does, so a test can change what the next one meets. The pointer goes to a place beside the button first
+// ('aside'). `stalled`: the KVM says yes to all input, and none of it reaches the Mac. `late`: what does so later, and when.
 function desk({ at = () => {}, scale = 1 } = {}) {
   const m = {
     now: 1000, input: [], readings: 0, aimOff: 0, slow: 0, screens: 1, live: true, words: ['Force Quit Applications', 'Your system has run out of', 'application memory.'], hit: 7,
     points: [2560 / scale, 1440 / scale], pixels: [2560, 1440], picture: { width: 2560, height: 1440 }, real: { width: 2560, height: 1440 }, pointer: [900, 700],
     box: { id: 7, owner: 'loginwindow', layer: 8, alpha: 1, x: 500, y: 200, w: 392, h: 458 },
     over: [{ id: 1, owner: 'Window Server', layer: 2147483630, alpha: 1, x: 510, y: 210, w: 20, h: 20 }, { id: 2, owner: 'Dock', layer: 20, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }],
-    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false },
+    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, random: 0.5,
   };
   m.windows = () => [...m.over, m.box, { id: 3, owner: 'Finder', layer: 0, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }].filter(Boolean).map((w) => ({ ...w }));
-  const press = ({ down, timeoutMs, until }) => { if (down) m.limits = [timeoutMs, until - m.readAt]; m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); };
+  const press = ({ down, timeoutMs, until }) => { arrive(); if (down) m.limits = [timeoutMs, until - m.readAt]; m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); if (!m.stalled) m.left(down); };
+  m.left = (down) => { if (down && !m.down) m.downs += 1; m.down = down; };
+  const arrive = () => { for (const l of m.late.filter((x) => x.at <= m.now)) { m.late.splice(m.late.indexOf(l), 1); m.left(l.down); } };
   m.logged = [];
-  m.go = () => pressClose({
-    id: 7, clock: () => m.now, pause: async (ms) => { m.now += ms; }, log: (action, d) => { m.log.push([action, d.x, d.y]); m.logged.push(d); },
+  const mac = {
+    clock: () => m.now, pause: async (ms) => { m.now += ms; }, log: (action, d) => { m.log.push([action, d.x, d.y]); m.logged.push(d); },
+    held: { read: () => m.held, write: (press) => { at('on file', m); m.held = press; }, clear: () => { m.held = null; } },
     state: async () => {
-      m.readings += 1; at(`reading ${m.readings}`, m);
+      m.readings += 1; arrive(); at(`reading ${m.readings}`, m);
       m.readAt = m.now;
-      const s = { at: m.now, screens: m.screens, points: [...m.points], pixels: [...m.pixels], pointer: [...m.pointer], windows: m.windows(), hit: m.hit };
+      const s = { at: m.now, screens: m.screens, points: [...m.points], pixels: [...m.pixels], pointer: [...m.pointer], down: m.down, downs: m.downs, windows: m.windows(), hit: m.hit };
       m.now += m.slow;
       return s;
     },
     kvm: {
       screenshot: async ({ maxWidth, passive }) => { m.maxWidth = maxWidth; m.passive = passive; at('picture', m); return { image: 'picture', ...m.picture, real: m.real, live: m.live }; },
-      move: async ({ x, y, w, h }) => { m.input.push('move'); m.space = [w, h]; m.pointer = [x + m.aimOff, y]; at('move', m); },
+      move: async ({ x, y, w, h }) => { const step = x === 516 ? 'move' : 'aside'; m.input.push(step); m.space = [w, h]; if (!m.stalled) m.pointer = [x + m.aimOff, y]; at(step, m); },
       mouse: async () => { at('mouse', m); return m.mouse; },
       button: async (o) => press(o),
     },
+  };
+  m.letGo = () => letGo({ ...mac, patience: 0 });
+  m.go = () => pressClose({
+    ...mac, id: 7, allowed: () => m.allowed, random: () => m.random,
     read: async (image, part, points) => {
       m.part = part; at('words', m);
       const cx = scale * (500 + 16), cy = scale * (200 + 16), px = scale * m.pointer[0], py = scale * m.pointer[1];
@@ -47,6 +55,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
   return m;
 }
 const NOTHING = /; no KVM input was sent$/, MOVED = /; the KVM was told to move the pointer, and pressed nothing$/;
+const BESIDE = ['aside'], ON = ['aside', 'move'], PRESSED = [...ON, 'down', 'up'];
 const refused = async (m, why, input = []) => {
   const r = await m.go();
   assert.match(r.no ?? JSON.stringify(r), why);
@@ -58,10 +67,11 @@ test('the box is pressed once on its close button, at any scale, with the pointe
   for (const scale of [1, 2]) {
     const m = desk({ scale });
     assert.deepEqual(await m.go(), {});
-    assert.deepEqual([m.input, m.pointer, m.space, m.maxWidth, m.passive], [['move', 'down', 'up'], [516, 216], m.points, 2560, true]);
+    assert.deepEqual([m.input, m.pointer, m.space, m.maxWidth, m.passive], [PRESSED, [516, 216], m.points, 2560, true]);
     assert.deepEqual(m.limits, [3000, 3000], 'given up after 3 seconds, and not sent once the last reading is 3 seconds old');
     assert.deepEqual(m.part, [500 / m.points[0], 200 / m.points[1], 392 / m.points[0], 458 / m.points[1]], 'the words are read inside the box only');
-    assert.deepEqual(m.log, [['move', 516, 216], ['click', 516, 216]]);
+    assert.deepEqual(m.log, [['move', 646, 216], ['move', 516, 216], ['click', 516, 216], ['let go', undefined, undefined]]);
+    assert.deepEqual([m.held, m.down], [null, false]);
   }
 });
 
@@ -75,13 +85,16 @@ const CHANGES = [
   ['covered by a Dock window as high as the screen', (m) => { m.over.push({ ...cover, owner: 'Dock', y: 0, h: 1440 }); }, /window of Dock covers/],
   ['one of two boxes', (m) => { m.over.push({ ...m.box, id: 8, x: 1500 }); }, /2 boxes open/],
   ['under something the list does not show', (m) => { m.hit = 3; }, /reach another window/],
+  ['there while the mouse button is down', (m) => { m.down = true; }, /mouse button is down/],
+  ['there while macOS does not say whether the mouse button is down', (m) => { m.down = null; }, /mouse button is down/],
+  ['there after the setting was turned off', (m) => { m.allowed = false; }, /was turned off meanwhile/, 'later'],
   ['on a Mac with two screens', (m) => { m.screens = 2; }, /2 screens/],
   ['on a screen with other pixels', (m) => { m.pixels = [1920, 1080]; }, /changed its size/, 'later'],
   ['on a screen that changed its size', (m) => { m.points = [1280, 720]; m.over = []; }, /changed its size/, 'later'],
 ];
 for (const [what, change, why, when] of CHANGES) {
-  test(`a box that is ${what} is refused: from the start, after the picture was read, and right before the press`, async () => {
-    for (const n of when === 'later' ? [2, 3] : [1, 2, 3]) await refused(desk({ at: (step, m) => { if (step === `reading ${n}`) change(m); } }), why, n === 3 ? ['move'] : []);
+  test(`a box that is ${what} is refused: from the start, after the picture was read, with the pointer beside it, and right before the press`, async () => {
+    for (const n of when === 'later' ? [2, 3, 4] : [1, 2, 3, 4]) await refused(desk({ at: (step, m) => { if (step === `reading ${n}`) change(m); } }), why, { 3: BESIDE, 4: ON }[n] ?? []);
   });
 }
 
@@ -115,42 +128,106 @@ test('a picture of another size than the screen is refused, whichever of its two
 
 test('an old picture is refused, before the pointer moves and after', async () => {
   await refused(desk({ at: (step, m) => { if (step === 'words') m.now += 181000; } }), /over 3 minutes old/);
-  await refused(desk({ at: (step, m) => { if (step === 'move') m.now += 181000; } }), /over 3 minutes old/, ['move']);
+  await refused(desk({ at: (step, m) => { if (step === 'move') m.now += 181000; } }), /over 3 minutes old/, ON);
 });
 
 test('an old reading of the windows is taken again, and never pressed on', async () => {
   const always = desk({ at: (step, m) => { if (step === 'move') m.slow = 3001; } });
-  await refused(always, /over 3 seconds/, ['move']);
-  assert.equal(always.readings, 5);
-  const once = desk({ at: (step, m) => { m.slow = step === 'reading 3' ? 3001 : 0; } });
-  assert.deepEqual([await once.go(), once.readings], [{}, 4]);
+  await refused(always, /over 3 seconds/, ON);
+  assert.equal(always.readings, 6);
+  const once = desk({ at: (step, m) => { m.slow = step === 'reading 4' ? 3001 : 0; } });
+  assert.deepEqual([await once.go(), once.readings, once.input], [{}, 6, PRESSED]);
 });
 
 test('the button stays up unless the pointer is on the target on this very Mac; one that arrives late is waited for', async () => {
   const off = desk(); off.aimOff = 3;
-  await refused(off, /the pointer is at 519,216 on this Mac, and its close button at 516,216/, ['move']);
-  await refused(desk({ at: (step, m) => { if (step === 'move') m.pointer = [516, 219]; } }), /the pointer is at 516,219 on this Mac/, ['move']);
-  const late = desk({ at: (step, m) => { if (step === 'move') m.pointer = [900, 700]; if (step === 'reading 4') m.pointer = [516, 216]; } });
-  assert.deepEqual([await late.go(), late.input], [{}, ['move', 'down', 'up']]);
+  await refused(off, /the pointer was sent to 646,216 and is at 649,216/, BESIDE);
+  await refused(desk({ at: (step, m) => { if (step === 'aside') m.pointer = [646, 219]; } }), /sent to 646,216 and is at 646,219/, BESIDE);
+  await refused(desk({ at: (step, m) => { if (step === 'move') m.pointer = [519, 216]; } }), /sent to 516,216 and is at 519,216/, ON);
+  await refused(desk({ at: (step, m) => { if (step === 'move') m.pointer = [516, 219]; } }), /sent to 516,216 and is at 516,219/, ON);
+  const late = desk({ at: (step, m) => { if (step === 'move') m.pointer = [900, 700]; if (step === 'reading 5') m.pointer = [516, 216]; } });
+  assert.deepEqual([await late.go(), late.input], [{}, PRESSED]);
+  await refused(desk({ at: (step, m) => { if (step === 'mouse') m.mouse = { online: false, busy: false }; if (step === 'reading 5') m.pointer = [900, 700]; } }), /left its close button/, ON);
+});
+
+test('a pointer that is on the button already proves nothing: without input of this very try on the Mac there is no press', async () => {
+  const stalled = desk();
+  Object.assign(stalled, { stalled: true, pointer: [516, 216] });
+  for (const input of [BESIDE, [...BESIDE, ...BESIDE]]) await refused(stalled, /input does not reach this Mac as it should.*sent to 646,216 and is at 516,216/, input);
+  const there = desk();
+  Object.assign(there, { stalled: true, pointer: [646, 216] });
+  await refused(there, /sent to 666,216 and is at 646,216/, BESIDE);
+  const after = desk({ at: (step, m) => { if (step === 'reading 4') m.stalled = true; } });
+  assert.match((await after.go()).why, /has not reached this Mac/);
+  assert.equal(after.input.filter((x) => x === 'down').length, 1);
+  after.input.length = 0;
+  assert.match((await after.go()).no, /earlier press is not over.*only told to let go/);
+  assert.deepEqual(after.input, ['up'], 'a press that did not arrive is not followed by more');
 });
 
 test('the button is let go also when the press or the first letting go fails, and neither counts as a clean press', async () => {
-  const lost = desk({ at: (step) => { if (step === 'down') throw new Error('timeout'); } });
-  assert.match((await lost.go()).why, /no good answer to the press: timeout/);
-  assert.deepEqual(lost.input, ['move', 'down', 'up', 'up'], 'a second time, for a press that arrives after the first');
-  assert.equal(lost.now >= 6000, true);
   let ups = 0;
   const retried = desk({ at: (step) => { if (step === 'up' && ++ups < 3) throw new Error('timeout'); } });
-  assert.deepEqual([await retried.go(), retried.input], [{}, ['move', 'down', 'up', 'up', 'up']]);
-  const stuck = desk({ at: (step) => { if (step === 'up') throw new Error('refused'); } });
-  assert.match((await stuck.go()).why, /button may still be down/);
-  assert.ok(stuck.input.length > 20, 'a KVM that is gone for a moment is asked for a minute');
+  assert.deepEqual([await retried.go(), retried.input, retried.held, retried.down], [{}, [...PRESSED, 'up', 'up'], null, false]);
+  const lost = desk({ at: (step, m) => { if (step === 'down') { m.left(true); throw new Error('timeout'); } } });
+  assert.match((await lost.go()).why, /no good answer to the press: timeout$/);
+  assert.deepEqual([lost.input, lost.held, lost.down], [PRESSED, null, false], 'macOS saw it, so it cannot come late');
+});
+
+test('a KVM that takes a minute to fail at letting go is asked again, before the pointer moves and also with the box gone', async () => {
+  for (const gone of [false, true]) {
+    let broken = true;
+    const m = desk({ at: (step, x) => { if (step === 'up' && broken) { x.now += 60000; throw new Error('timeout'); } } });
+    assert.match((await m.go()).why, /button may be down, or go down late: letting go failed: timeout/);
+    assert.deepEqual([m.input, m.down, m.held.downs], [[...PRESSED, 'up'], true, 40]);
+    m.input.length = 0;
+    assert.match((await m.go()).no, /letting go failed: timeout; the KVM was only told to let go of its mouse button$/);
+    assert.deepEqual(m.input, ['up'], 'no move while the button may be down');
+    broken = false; m.input.length = 0;
+    if (gone) { m.box = null; assert.match((await m.go()).no, /no longer among/); } else assert.deepEqual(await m.go(), {});
+    assert.deepEqual([m.input, m.down, m.held], [gone ? ['up'] : ['up', ...PRESSED], false, null]);
+  }
+});
+
+test('a press that arrives long after its time ran out is let go', async () => {
+  const late = (ms) => desk({ at: (step, m) => { if (step === 'down') { m.late.push({ at: m.now + ms, down: true }); m.now += 3000; throw new Error('timeout'); } } });
+  const soon = late(23000);
+  const said = await soon.go();
+  assert.deepEqual([soon.downs, soon.down, soon.held], [41, false, null]);
+  assert.match(said.why, /no good answer to the press: timeout$/);
+
+  const m = late(300000);
+  assert.match((await m.go()).why, /no good answer.*may be down, or go down late: the press has not reached this Mac, and still can/);
+  assert.ok(m.now < 200000, 'it does not wait for ever');
+  assert.deepEqual([m.downs, m.down, m.held.downs], [40, false, 40]);
+  m.now = 310000;
+  assert.deepEqual([await m.letGo(), m.downs, m.down, m.held], [null, 41, false, null], 'what a later look does');
+});
+
+test('a press that never arrives is on file for ten minutes, and no longer than the button is down', async () => {
+  const m = desk();
+  m.held = { at: 1000, downs: 40 };
+  m.now = 600000;
+  assert.match(await m.letGo(), /has not reached this Mac/);
+  m.now = 601000; m.stalled = true; m.down = true;
+  assert.match(await m.letGo(), /macOS says that it is down/);
+  m.stalled = false;
+  assert.deepEqual([await m.letGo(), m.held, m.down, m.input], [null, null, false, ['up', 'up', 'up']]);
+  assert.deepEqual([await m.letGo(), m.input.length], [null, 3], 'nothing on file, nothing to do');
+});
+
+test('a press that cannot be put on file is not made', async () => {
+  await refused(desk({ at: (step) => { if (step === 'on file') throw new Error('the disk is full'); } }), /disk is full/, ON);
+});
+
+test('the setting turned off while the KVM is asked for the state of its mouse still stops the press', async () => {
+  await refused(desk({ at: (step, m) => { if (step === 'mouse') m.allowed = false; } }), /was turned off meanwhile/, ON);
 });
 
 test('the pointer that an earlier press left on the button does not hide it', async () => {
   const m = desk();
   m.arrow = true;
-  assert.deepEqual([await m.go(), await m.go(), m.input.length], [{}, {}, 6]);
+  assert.deepEqual([await m.go(), await m.go(), m.input.length], [{}, {}, 8]);
 });
 
 test('a pointer that hides the button is not read as the button', async () => {
@@ -162,24 +239,24 @@ test('a pointer that hides the button is not read as the button', async () => {
 test('a KVM whose mouse is offline or busy gets no press, and one that does not report it is written down', async () => {
   for (const [mouse, why] of [[{ online: false, busy: false }, /mouse is offline/], [{ online: true, busy: true }, /mouse is busy/]]) {
     const m = desk(); m.mouse = mouse;
-    await refused(m, why, ['move']);
+    await refused(m, why, ON);
   }
   const quiet = desk(); quiet.mouse = {};
-  assert.deepEqual([await quiet.go(), quiet.logged.at(-1).not_reported_by_kvm], [{}, ['online', 'busy']]);
+  assert.deepEqual([await quiet.go(), quiet.logged.at(-2).not_reported_by_kvm], [{}, ['online', 'busy']]);
   const says = desk(); await says.go();
-  assert.equal(says.logged.at(-1).not_reported_by_kvm, undefined);
-  await refused(desk({ at: (step) => { if (step === 'mouse') throw new Error('HTTP 502'); } }), /HTTP 502/, ['move']);
+  assert.equal(says.logged.at(-2).not_reported_by_kvm, undefined);
+  await refused(desk({ at: (step) => { if (step === 'mouse') throw new Error('HTTP 502'); } }), /HTTP 502/, ON);
 });
 
 test('a press that was never sent needs a new reading of the Mac before the next, and is given up after three', async () => {
   const unsent = () => { throw Object.assign(new Error('it was too late to send it'), { unsent: true }); };
   const never = desk({ at: (step) => { if (step === 'down') unsent(); } });
   assert.match((await never.go()).no, /the press was not sent: it was too late to send it; the KVM was told to move the pointer, and pressed nothing$/);
-  assert.deepEqual([never.input, never.readings, never.logged.at(-1).sent], [['move', 'down', 'down', 'down'], 5, false]);
+  assert.deepEqual([never.input, never.readings, never.logged.at(-1).sent, never.held], [[...ON, 'down', 'down', 'down'], 6, false, null]);
   let n = 0;
   const moved = desk({ at: (step, m) => { if (step === 'down' && ++n === 1) { m.box.x += 1; unsent(); } } });
   assert.match((await moved.go()).no, /moved while/);
-  assert.deepEqual(moved.input, ['move', 'down']);
+  assert.deepEqual(moved.input, [...ON, 'down']);
 });
 
 test('the KVM says for itself whether its mouse and its video work', async () => {
@@ -201,8 +278,8 @@ test('an old sitter is never asked for the kind of picture that can move the poi
 test('a refusal never says that nothing was sent when something may have been', async () => {
   await refused(desk({ at: (step) => { if (step === 'picture') throw new Error('HTTP 502'); } }), /HTTP 502/);
   const lost = desk({ at: (step) => { if (step === 'move') throw new Error('timeout'); } });
-  await refused(lost, /timeout/, ['move']);
-  assert.deepEqual(lost.log, [['move', 516, 216]], 'the move that failed is in the action log');
+  await refused(lost, /timeout/, ON);
+  assert.deepEqual(lost.log, [['move', 646, 216], ['move', 516, 216]], 'the move that failed is in the action log');
 });
 
 test('being told to stop while the button is down lets it go first', async () => {
@@ -214,11 +291,47 @@ test('being told to stop while the button is down lets it go first', async () =>
 test('the program itself sends nothing for a Mac whose setting is not exactly true', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'config.json');
   const said = (value) => {
-    fs.writeFileSync(file, JSON.stringify({ macs: { studio: { memory_dialog_close_via_kvm: value, kvm: { endpoints: [] } } } }));
+    fs.writeFileSync(file, JSON.stringify({ macs: { studio: { watch: { by: os.hostname() }, memory_dialog_close_via_kvm: value, kvm: { endpoints: [] } } } }));
     return JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/memory-box-kvm.mjs', import.meta.url)), 'studio', '7'], { env: { ...process.env, HOUSESITTER_CONFIG: file }, encoding: 'utf8' })).no;
   };
   for (const value of [undefined, false, 'true']) assert.match(said(value), /setting memory_dialog_close_via_kvm is off/);
   assert.match(said(true), /could not be reached/);
+});
+
+test("run for another Mac, the program uses no KVM: neither to press nor to let go", () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'config.json'), mac = { memory_dialog_close_via_kvm: true, kvm: { endpoints: [] } };
+  fs.writeFileSync(file, JSON.stringify({ macs: { studio: { ...mac, watch: { by: os.hostname() } }, laptop: { ...mac, watch: { by: 'another-mac' } } } }));
+  for (const args of [['laptop', '7'], ['--let-go', 'laptop']]) assert.match(JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/memory-box-kvm.mjs', import.meta.url)), ...args], { env: { ...process.env, HOUSESITTER_CONFIG: file }, encoding: 'utf8' })).no, /laptop is not the Mac this runs on.*no KVM input was sent/);
+  const own = (macs) => isThisMac('studio', { macs }, 'Studio.local');
+  assert.deepEqual([own({ studio: {} }), own({ studio: { watch: { by: 'other' } } }), own({ studio: {}, desk: { watch: { by: 'studio' } } }), own({ mini: { watch: { by: 'studio' } }, studio: { watch: { by: 'other' } } })], [true, false, false, false]);
+});
+
+test('one attempt at a time; an attempt whose process is gone, or that is too old to go on, holds nobody up', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'on', 'attempt.pid'), later = () => Date.now() + 11000;
+  let end;
+  const first = alone(() => new Promise((r) => { end = r; }), { file });
+  assert.deepEqual([await alone(() => 'ran', { file, now: later() }), going({ file, now: later() })], [null, true]);
+  assert.equal(await alone(() => 'ran', { file, now: later() + 18 * 60000 }), 'ran');
+  end('done');
+  assert.equal(await first, 'done');
+  assert.equal(await alone(() => 'ran', { file }), 'ran');
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, '99999999');
+  assert.equal(await alone(() => 'ran', { file, now: later() }), 'ran', 'its process is gone');
+  fs.writeFileSync(file, '');
+  assert.deepEqual([await alone(() => 'ran', { file }), await alone(() => 'ran', { file, now: later() })], [null, 'ran'], 'one just made has no number in it yet');
+});
+
+test('a press on file outlives the process, also one that cannot be read', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json'), held = heldOn(file);
+  assert.equal(held.read(), null);
+  held.write({ at: 5, downs: 40 });
+  assert.deepEqual(heldOn(file).read(), { at: 5, downs: 40 });
+  assert.match(await letGoWithKvm(null, held), /no KVM in the config/);
+  fs.writeFileSync(file, '{"at');
+  assert.ok(Math.abs(held.read().at - Date.now()) < 60000);
+  held.clear();
+  assert.deepEqual([held.read(), await letGoWithKvm('studio', held)], [null, null]);
 });
 
 test("the KVM's own picture is live only while video comes in", async () => {

@@ -137,16 +137,18 @@ test('open(): direct first, the outbox when the KVM does not answer, and a pinne
   await assert.rejects(open('studio', { deps: { mac, request: down, password: () => 'x' } }), (e) => e.code === 'action-failed');
 });
 
-test('a GLKVM 503 snapshot falls back to asking the sitter for the picture', async () => {
-  const w = fakeWorld();
-  const req = async (o) => (o.url.includes('/snapshot') ? { status: 503, headers: {}, body: Buffer.alloc(0) } : w.request(o));
-  const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
-  const ops = [];
-  const sitter = { op: async (op, args) => { ops.push({ op, args }); return { ok: true, result: { real: { width: 1920, height: 1080 }, frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': fakeJpeg(1280, 720).toString('base64') } }; } };
-  const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
-  const s = await d.screenshot({ maxWidth: 1280 });
-  assert.deepEqual([s.width, s.real.width], [1280, 1920]);
-  assert.deepEqual(ops, [{ op: 'observe_screen', args: { width: 1280, expected_mac: 'studio' } }]);
+test('a GLKVM snapshot that fails with 503, or with 500 as at 2560x1440, falls back to asking the sitter for the picture', async () => {
+  for (const [status, W, H] of [[503, 1280, 720], [500, 2560, 1440]]) {
+    const w = fakeWorld();
+    const req = async (o) => (o.url.includes('/snapshot') ? { status, headers: {}, body: Buffer.alloc(0) } : w.request(o));
+    const mac = { name: 'studio', kvm: { endpoints: [{ url: w.url }], tls_sha256: w.pin, user: 'admin' } };
+    const ops = [];
+    const sitter = { op: async (op, args) => { ops.push({ op, args }); return { ok: true, result: { real: { width: 1920, height: 1080 }, frame: 'f2.123.cells.live.tag' }, files: { 'studio.screen.jpg.b64': fakeJpeg(W, H).toString('base64') } }; } };
+    const d = await open('studio', { transport: 'direct', deps: { mac, request: req, password: () => w.st.adminPassword, sitter, warm: false } });
+    const s = await d.screenshot({ maxWidth: W });
+    assert.deepEqual([s.width, s.real.width], [W, 1920]);
+    assert.deepEqual(ops, [{ op: 'observe_screen', args: { width: W, expected_mac: 'studio' } }]);
+  }
 });
 
 test('a failed direct capture asks an older sitter for its picture, never its acting look', async () => {

@@ -263,13 +263,14 @@ registerTransport('direct', async (mac, deps) => {
   const password = deps.password || (() => store.get(mac.kvm.admin_password) || '');
   const { client, endpoint } = await connect({ endpoints: mac.kvm.endpoints, pin: mac.kvm.tls_sha256, user: mac.kvm.user, password, request: deps.request || httpsRequest, warm: deps.warm });
   const t = directTransport(client, { via: `direct ${endpoint.label || endpoint.url}${endpoint.fallback ? ' (fallback)' : ''}` });
-  // GLKVM encodes video only while a viewer is connected, so a headless snapshot can 503. The sitter on the KVM knows
-  // how to wake the encoder: ask it for the picture instead (deps.sitter is a sitterClient).
+  // GLKVM encodes video only while a viewer is connected, so a headless snapshot can 503, or 500 on a GL-RM1PE at 2560x1440
+  // (device/sitter.py). The sitter on the KVM knows how to wake the encoder: ask it for the picture instead (deps.sitter is a
+  // sitterClient).
   if (deps.sitter) {
     const direct = t.screenshot;
     t.screenshot = async (o = {}) => {
       try { return await direct(o); } catch (e) {
-        if (!/503|not a JPEG/.test(e.message)) throw e;
+        if (!/HTTP 5\d\d|not a JPEG/.test(e.message)) throw e;
         return passivePicture(await observeScreen(deps.sitter.op, mac.name, o.maxWidth || 1920, o.passive), mac.name);
       }
     };
