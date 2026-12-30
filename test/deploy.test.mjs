@@ -937,6 +937,113 @@ test('a job that cannot start on the new release fails the deploy, by name, and 
   assert.deepEqual([again.already_live, again.failing.map((x) => x.label)], [true, [broken]], 'deploying it again does not turn a failing job green');
 });
 
+function sequencedLaunchctl(label, previousExit, sequence) {
+  const lc = statefulLaunchctl(new Set([label]), {}, { exits: { [label]: previousExit } });
+  const seen = [];
+  let started = false, i = 0;
+  return {
+    calls: lc.calls, seen,
+    fn: (args) => {
+      const result = lc.fn(args);
+      if (args[0] === 'kickstart') { started = true; i = 0; }
+      if (!started || args[0] !== 'print' || !args[1].endsWith(`/${label}`)) return result;
+      const sample = sequence[Math.min(i++, sequence.length - 1)];
+      seen.push(sample);
+      return { code: 0, stdout: `x = {\n\tstate = ${sample.state}\n\truns = ${sample.runs ?? 2}\n${sample.exit === null ? '' : `\tlast exit code = ${sample.exit ?? previousExit}\n`}}`, stderr: '' };
+    },
+  };
+}
+
+test('deploy waits through count-up and starting for its own completed run, in both exit directions', async (t) => {
+  for (const [previousExit, exit] of [[0, 3], [3, 0], [0, TAILNET_UNAVAILABLE_EXIT], [TAILNET_UNAVAILABLE_EXIT, 0]]) {
+    await t.test(`${previousExit} to ${exit}`, async (t) => {
+      const f = fixture();
+      t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+      await run(f, { clone: f.clone });
+      f.publish('0.10.0');
+      const label = 'bot.ouro.housesitter.check-in';
+      writePlist(f, label, plist(label, [process.execPath, path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs'), 'fleet', 'check-in'], { interval: 60 }));
+      const sequence = [
+        { state: 'xpcproxy', exit: previousExit },
+        { state: 'running', exit: previousExit },
+        { state: 'not running', exit },
+      ];
+      const lc = sequencedLaunchctl(label, previousExit, sequence);
+      const r = await run(f, { clone: f.clone, launchctl: lc.fn, sleep: () => {}, runWait: 1000 });
+      assert.deepEqual(lc.seen, sequence, 'neither the incremented count nor the previous exit proves completion');
+      assert.equal(r.ok, exit !== 3, JSON.stringify(r));
+      const row = r.jobs.find((j) => j.label === label);
+      assert.equal(row.action, exit === 3 ? 'run-failed' : exit === TAILNET_UNAVAILABLE_EXIT ? 'ran-with-warning' : 'next-run');
+      assert.match(row.detail, new RegExp(exit === TAILNET_UNAVAILABLE_EXIT ? `could not read Tailscale \\(exit ${exit}\\)` : `its last run exited ${exit}`));
+      assert.equal(fs.existsSync(path.join(f.root, '.jobs', label)), exit !== 0, 'only a completed success clears the retry note');
+      t.diagnostic(renderDeploy(r).split('\n').filter((line) => line.includes(label)).join('\n'));
+    });
+  }
+});
+
+test('same-release deploy catches a missed failure even when an older deploy cleared its retry note', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  await run(f, { clone: f.clone });
+  const label = 'bot.ouro.housesitter.probe';
+  writePlist(f, label, plist(label, [process.execPath, path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs'), 'probe'], { interval: 60 }));
+  const note = path.join(f.root, '.jobs', label);
+  assert.equal(fs.existsSync(note), false);
+  for (const exit of [3, 3, 0]) {
+    const lc = sequencedLaunchctl(label, 3, [{ state: 'xpcproxy' }, { state: 'running' }, { state: 'not running', exit }]);
+    const r = await run(f, { clone: f.clone, launchctl: lc.fn, sleep: () => {}, runWait: 1000 });
+    assert.equal(r.already_live, true);
+    assert.equal(r.ok, exit === 0, JSON.stringify(r));
+    assert.ok(lc.calls.includes(`kickstart gui/${UID}/${label}`), 'a missed or repeated failure is checked on this release');
+    assert.equal(fs.existsSync(note), exit !== 0);
+    assert.match(r.jobs.find((j) => j.label === label).detail, new RegExp(`its last run exited ${exit}`));
+    t.diagnostic(renderDeploy(r).split('\n').filter((line) => line.includes(label)).join('\n'));
+  }
+  const lc = statefulLaunchctl(new Set([label]));
+  const done = await run(f, { clone: f.clone, launchctl: lc.fn, sleep: () => {} });
+  assert.equal(done.jobs.find((j) => j.label === label).action, 'unchanged');
+  assert.ok(!lc.calls.some((c) => c.startsWith('kickstart')));
+});
+
+test('an unfinished new launch keeps the existing busy result and is checked on same-release retry', async (t) => {
+  for (const state of ['xpcproxy', 'running']) await t.test(state, async (t) => {
+    const f = fixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    await run(f, { clone: f.clone });
+    f.publish('0.10.0');
+    const label = 'bot.ouro.housesitter.probe';
+    writePlist(f, label, plist(label, [process.execPath, path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs'), 'probe'], { interval: 60 }));
+    const lc = sequencedLaunchctl(label, 3, [{ state }]);
+    const pauses = [];
+    const r = await run(f, { clone: f.clone, launchctl: lc.fn, sleep: (ms) => pauses.push(ms), runWait: 1000 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.match(r.jobs.find((j) => j.label === label).detail, /busy with a run; not checked yet/);
+    assert.deepEqual(pauses, [500, 500], 'the launch still gets the configured wait, not an unbounded one');
+    assert.ok(fs.existsSync(path.join(f.root, '.jobs', label)));
+    const retry = sequencedLaunchctl(label, 0, [{ state: 'not running', exit: 3 }]);
+    const again = await run(f, { clone: f.clone, launchctl: retry.fn, sleep: () => {}, runWait: 1000 });
+    assert.equal(again.already_live, true);
+    assert.equal(again.ok, false, JSON.stringify(again));
+    assert.equal(again.jobs.find((j) => j.label === label).action, 'run-failed');
+    t.diagnostic(renderDeploy(r).split('\n').filter((line) => line.includes(label)).join('\n'));
+  });
+});
+
+test('a fast completed launch needs no running observation, but a reset count proves no new run', async (t) => {
+  for (const runs of [2, 1, 0]) await t.test(`count ${runs}`, async (t) => {
+    const f = fixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    await run(f, { clone: f.clone });
+    f.publish('0.10.0');
+    const label = 'bot.ouro.housesitter.probe';
+    writePlist(f, label, plist(label, [process.execPath, path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs'), 'probe'], { interval: 60 }));
+    const lc = sequencedLaunchctl(label, 3, [{ state: 'not running', runs, exit: 0 }]);
+    const r = await run(f, { clone: f.clone, launchctl: lc.fn, sleep: () => {}, runWait: 1000 });
+    assert.equal(r.ok, runs === 2, JSON.stringify(r));
+    assert.match(r.jobs.find((j) => j.label === label).detail, runs === 2 ? /its last run exited 0/ : /loaded, but it did not start/);
+  });
+});
+
 test('a KeepAlive job that keeps dying at startup fails the deploy; an interval job busy with an older run does not', async () => {
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
