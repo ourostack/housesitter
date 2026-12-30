@@ -13,8 +13,18 @@ const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.re
 const loader = `
   import child from 'node:child_process';
   import fs from 'node:fs';
+  import path from 'node:path';
   import { syncBuiltinESMExports } from 'node:module';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
+  const mkdir = fs.mkdirSync, write = fs.writeFileSync;
+  fs.mkdirSync = (p, opts) => {
+    if (made.denySettings && p === path.join(process.env.HOME, '.config', 'housesitter')) throw Object.assign(new Error('settings directory refused'), { code: 'EACCES' });
+    return mkdir(p, opts);
+  };
+  fs.writeFileSync = (p, ...args) => {
+    if (made.failPrompts && String(p).endsWith('check-in-prompts.json')) throw Object.assign(new Error('prompt state write failed'), { code: 'EIO' });
+    return write(p, ...args);
+  };
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : f === '/usr/sbin/taskpolicy' || String(f).endsWith('housesitter.spotlight.plist') || exists(f);
@@ -74,7 +84,7 @@ const loader = `
   child.execFile = (file, args, opts, done) => {
     if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
     if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
-    if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : '[]', '');
+    if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : JSON.stringify(made.windows ?? []), '');
     note({ launchctl: args[0], what: args.at(-1) });
     if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
@@ -126,6 +136,43 @@ function mac(t, fleet, configFields = {}) {
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
+
+test('a first manual check-in creates private state without installing anything', (t) => {
+  for (const windows of [[], [{ owner: 'SecurityAgent', id: 7, width: 300 }]]) {
+    const m = mac(t), settings = path.dirname(m.config);
+    assert.ok(!fs.existsSync(settings));
+    const first = m.run([], { windows });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.match(first.stdout, /on the page at https:\/\/desk\.example\.ts\.net:8443/);
+    assert.equal(fs.statSync(settings).mode & 0o777, 0o700);
+    fs.chmodSync(settings, 0o750);
+    const again = m.run([], { windows });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(fs.statSync(settings).mode & 0o777, 0o750, 'existing permissions are not changed');
+    for (const r of [first, again]) {
+      assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
+      assert.deepEqual(r.all.filter((x) => (x.launchctl && !['print', 'print-disabled'].includes(x.launchctl)) || x.here || x.agent), []);
+      assert.doesNotMatch(r.stdout, /now checks in every minute|now cleans|your iPhone hears/);
+    }
+    assert.ok(!fs.existsSync(m.config));
+    assert.ok(!fs.existsSync(path.join(m.dir, 'Library', 'LaunchAgents')));
+  }
+});
+
+test('a manual check-in does not hide a refused directory or unrelated prompt write failure', (t) => {
+  const windows = [{ owner: 'SecurityAgent', id: 7, width: 300 }];
+  for (const [made, message] of [
+    [{ denySettings: true }, /settings directory refused/],
+    [{ failPrompts: true }, /prompt state write failed/],
+  ]) {
+    const m = mac(t), r = m.run([], { ...made, windows });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, message);
+    assert.deepEqual(r.all.filter((x) => x.page || x.launchctl || x.here || x.agent), []);
+    assert.ok(!fs.existsSync(m.config));
+    assert.ok(!fs.existsSync(m.plist));
+  }
+});
 
 test('on a new Mac the minute job is installed before the iPhone is promised an alert', (t) => {
   const m = mac(t);

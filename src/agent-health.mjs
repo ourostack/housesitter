@@ -3,6 +3,7 @@
 // one of them wrote. The heartbeat, the OS-update job and the KVM watch each ask, so each is checked by the others. All of
 // them run from one release: if that cannot load at all, the deploy says so, and after a restart the KVM's sitter does.
 import fs from 'node:fs';
+import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,6 +77,46 @@ export async function checkAgents({ home = os.homedir(), uid = process.getuid(),
   return out;
 }
 
+const MAC_BIRTH = `
+import ctypes, struct, sys
+pid = int(sys.argv[1])
+lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+lib.proc_pidinfo.restype = ctypes.c_int
+record = ctypes.create_string_buffer(136)
+if lib.proc_pidinfo(pid, 3, 0, record, 136) != 136:
+    raise OSError(ctypes.get_errno(), 'cannot read process birth')
+owner = struct.unpack_from('=I', record, 12)[0]
+seconds, micros = struct.unpack_from('=QQ', record, 120)
+print(owner, seconds, micros)
+`;
+
+function processIdentity(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const start = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/)[19];
+      return /^[0-9a-f-]{36}$/.test(boot) && /^\d+$/.test(start) ? `linux:${boot}:${start}` : null;
+    } catch (e) {
+      if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(e.code)) return null;
+      throw e;
+    }
+  }
+  if (!['arm64', 'x64'].includes(process.arch)) return null;
+  const tools = childProcess.spawnSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8', timeout: 5000 });
+  const directory = tools.stdout?.trim();
+  if (tools.error || tools.status !== 0 || !directory || !path.isAbsolute(directory)) return null;
+  const python = path.join(directory, 'usr', 'bin', 'python3');
+  // Never invoke /usr/bin/python3's installer stub on a Mac without developer tools.
+  if (!fs.existsSync(python)) return null;
+  // PROC_PIDTBSDINFO supplies the kernel's microsecond birth, not ps's rounded wall-clock rendering.
+  const record = childProcess.spawnSync(python, ['-I', '-c', MAC_BIRTH, String(pid)], { encoding: 'utf8', timeout: 5000 });
+  const birth = record.stdout?.trim().match(/^([1-9]\d*) ([1-9]\d*) (\d+)$/);
+  return !record.error && record.status === 0 && birth?.[1] === String(pid) && Number(birth[3]) < 1000000
+    ? `darwin:${birth[2]}:${birth[3]}` : null;
+}
+
 function lockPass(state) {
   fs.mkdirSync(state, { recursive: true });
   const lock = path.join(state, 'agents.lock');
@@ -90,7 +131,7 @@ function lockPass(state) {
   fs.mkdirSync(staging);
   let held = false;
   try {
-    fs.writeFileSync(path.join(staging, owner), '');
+    fs.writeFileSync(path.join(staging, owner), processIdentity(process.pid) || '');
     // Publish the owner and directory together: there is never an ownerless live lock.
     held = publish();
     if (!held) {
@@ -99,9 +140,19 @@ function lockPass(state) {
       for (const name of owners) {
         const pid = name.match(/^owner-([1-9]\d*)-[0-9a-f-]{36}$/)?.[1];
         if (!pid) throw new Error(`Unrecognized agent-health lock owner: ${name}`);
-        try { process.kill(Number(pid), 0); return null; }
-        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; }
-        // Retire only this dead owner's unique marker. A delayed or crashed observer
+        let identity;
+        try { identity = fs.readFileSync(path.join(lock, name), 'utf8'); }
+        catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+        if (identity && !/^(linux:[0-9a-f-]{36}:\d+|darwin:\d+:\d+)$/.test(identity)) throw new Error(`Unrecognized agent-health lock identity: ${name}`);
+        let dead = false;
+        try { process.kill(Number(pid), 0); }
+        catch (e) { if (e.code === 'EPERM') return null; if (e.code !== 'ESRCH') throw e; dead = true; }
+        if (!dead) {
+          const current = processIdentity(pid);
+          // Legacy markers and unreadable or equal birth identities cannot prove that the owner is gone.
+          if (!identity || !current || identity === current) return null;
+        }
+        // Retire only this stale owner's unique marker. A delayed or crashed observer
         // cannot unlink a successor's marker, and rmdir cannot remove its nonempty lock.
         unlink(path.join(lock, name));
       }
@@ -131,17 +182,99 @@ async function checkPass({ state, now = Date.now(), tell, check = checkAgents, h
   const before = (a) => { const b = was.get(a.label); return b?.kind === a.kind ? b : undefined; };
   const toldOf = (l) => (st.told || '').split(',').includes(l);
   // One already told keeps its row while the hourly run tries again, so the set of failures stays the same.
-  const agents = (await check()).map((a) => (adding(a) && toldOf(a.label) && was.get(a.label)) || (a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs } : a));
+  const agents = (await check()).map((a) => {
+    const retained = adding(a) && toldOf(a.label) && was.get(a.label);
+    if (retained) return { ...retained, episode: retained.episode || randomUUID() };
+    return a.state === 'failing' ? { ...a, since: before(a)?.since || iso(now), since_runs: before(a)?.since_runs ?? a.runs, episode: was.get(a.label)?.episode || randomUUID() } : a;
+  });
   const bad = agents.filter((a) => a.state === 'failing');
   const again = bad.filter((a) => before(a) && !adding(a) && (!a.bad_run || a.runs !== a.since_runs));
-  const next = { checked_at: iso(now), agents, told: st.told || '' };
-  writeJson(fileOf(state), next); // Retain pacing and retry state if the message fails or the observer crashes.
   const key = again.map((a) => `${a.label}${a.kind ? `:${a.kind}` : ''}`).join(',');
+  const episodes = again.map((a) => a.episode);
+  const generation = episodes.join(',');
+  const next = { checked_at: iso(now), agents, told: st.told || '', ...(st.told_generation ? { told_generation: st.told_generation } : {}), ...(st.receipt ? { receipt: st.receipt } : {}) };
+  if (next.told && !next.told_generation) {
+    const told = new Set(next.told.split(','));
+    next.told_generation = bad.filter((a) => before(a) && told.has(`${a.label}${a.kind ? `:${a.kind}` : ''}`)).map((a) => a.episode).join(',') || 'legacy';
+  }
+  const received = (notice, current) => {
+    if (notice.for) {
+      if (current || !next.told) { next.told = notice.for; next.told_generation = notice.episodes.join(','); }
+    } else if (notice.recovers === (next.told_generation || '')) {
+      next.told = '';
+      delete next.told_generation;
+    }
+  };
+  const unconfirmed = [];
+  const acknowledged = [];
+  for (const notice of st.unconfirmed || []) {
+    if (await tell.received?.(notice.key) === true) acknowledged.push({ notice, current: false });
+    else unconfirmed.push(notice);
+  }
+  let pending = st.notice;
+  if (pending && await tell.received?.(pending.key) === true) {
+    acknowledged.push({ notice: pending, current: true });
+    pending = null;
+  }
+  let unknownOrder = false;
+  let newer = acknowledged;
+  if (acknowledged.length && (acknowledged.length > 1 || st.receipt)) {
+    const keys = [...new Set([...acknowledged.map(({ notice }) => notice.key), ...(st.receipt ? [st.receipt.key] : [])])];
+    const latest = [...acknowledged, ...(st.receipt ? [{ notice: st.receipt }] : [])]
+      .find(({ notice }) => keys.every((key) => key === notice.key || notice.after?.includes(key)));
+    if (latest) newer = latest.notice.key === st.receipt?.key ? [] : [latest];
+    else {
+      const order = await tell.orderReceived?.(keys);
+      if (!order) {
+        unknownOrder = true;
+        newer = [];
+        for (const { notice } of acknowledged) {
+          unconfirmed.push(notice);
+          if (key && notice.for === key && notice.episodes.join(',') === generation) received(notice, true);
+        }
+      } else {
+        const after = st.receipt ? order.indexOf(st.receipt.key) : -1;
+        newer = acknowledged.filter(({ notice }) => order.indexOf(notice.key) > after)
+          .sort((a, b) => order.indexOf(a.notice.key) - order.indexOf(b.notice.key));
+      }
+    }
+  }
+  for (const { notice, current } of newer) received(notice, current || (notice.for === key && notice.episodes.join(',') === generation));
+  if (newer.length) next.receipt = newer.at(-1).notice;
+  // Never resend an obsolete failure, but keep its key so a late receipt still gets a recovery.
+  if (pending && (pending.for ? !pending.episodes.every((e) => bad.some((a) => a.episode === e)) : bad.length > 0)) {
+    unconfirmed.push(pending);
+    pending = null;
+  }
   let text = null;
   const said = (a) => { const lines = a.log && /^its last run exited/.test(a.why) ? failingLines(a.log) : ''; return lines && `: ${lines}`; };
-  if (key && key !== next.told) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.missing ? ' (housesitter doctor says how to add it)' : ''}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
-  else if (!bad.length && next.told) text = `Every Housesitter job on ${host} is healthy again.`;
-  if (text && (await tell(text)).ok) writeJson(fileOf(state), { ...next, told: bad.length ? key : '' });
+  if (key && (key !== next.told || (next.told_generation && generation !== next.told_generation))) text = `${again.length === 1 ? `A Housesitter job on ${host} is` : `${again.length} Housesitter jobs on ${host} are`} failing: ${again.map((a) => `${a.label}: ${a.why}${a.missing ? ' (housesitter doctor says how to add it)' : ''}${said(a)}${a.log ? ` (its log: ${a.log})` : ''}`).join('; ')}. ${again.some((a) => a.why === 'not loaded' && CLEANERS.includes(a.label)) ? "A cleaner deletes files, so don't load one again unless whoever looks after this Mac wants it. To keep it off, add it to launchd_disabled in config.json. " : ''}See all of them: housesitter restart-copilot --status`;
+  else if (!bad.length && next.told && !unknownOrder) text = `Every Housesitter job on ${host} is healthy again.`;
+  if (text) {
+    const recovers = key ? undefined : next.told_generation || '';
+    if (pending && (pending.for !== key || pending.episodes.join(',') !== generation || pending.recovers !== recovers)) {
+      unconfirmed.push(pending);
+      pending = null;
+    }
+    const after = [...new Set([...acknowledged.map(({ notice }) => notice.key), ...(st.receipt ? [st.receipt.key] : [])])];
+    pending ||= { for: key, key: `housesitter-health:${randomUUID()}`, episodes, ...(after.length ? { after } : {}), ...(key ? {} : { recovers }) };
+  }
+  if (pending) next.notice = pending;
+  if (unconfirmed.length) next.unconfirmed = unconfirmed;
+  writeJson(fileOf(state), next); // Retain pacing and retry identity before the send.
+  if (text) {
+    if ((await tell(text, { inboundKey: next.notice.key })).ok === true) {
+      received(next.notice, true);
+      next.receipt = next.notice;
+      delete next.notice;
+      // These receipts were already observed before this newer notice was accepted.
+      if (next.unconfirmed) {
+        next.unconfirmed = next.unconfirmed.filter((notice) => !acknowledged.some((a) => a.notice.key === notice.key));
+        if (!next.unconfirmed.length) delete next.unconfirmed;
+      }
+      writeJson(fileOf(state), next);
+    }
+  }
   return next;
 }
 
