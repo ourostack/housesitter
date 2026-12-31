@@ -114,7 +114,8 @@ export const DP = {
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
   agencyLogBudget: 5 * 60000, // the log stage starts no more logs after this, biggest logs first, so it cannot use the whole pass
   agencyLogBatch: 200, // logs share a list of open files this many at a time: one lsof costs seconds on a loaded Mac
-  agencyLogBatchBytes: 512 * 1048576, // and this many bytes of them, because a batch's copies and originals are on disk together
+  agencyLogSpare: 1073741824, // a batch's copies are swapped in early when less than this would stay free (half of what is free, on a fuller disk)
+  agencyLogLeftover: 3600000, // what a killed pass left beside a log is put right after this: no pass runs that long
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildSearchBudget: 8 * 60000, // finding build output ends after this: with a thousand checkouts on a loaded Mac it took five minutes
@@ -615,12 +616,11 @@ export async function pass(opts, deps, say = () => {}) {
     // Closed Agency logs: gzipped in place (CRC-checked, mode and mtime kept), never deleted. Only *.log one level down, quiet for a day and not open.
     await timed('agency logs', async () => {
       const stageEnd = Date.now() + t.agencyLogBudget, stop = () => late() || Date.now() > stageEnd;
-      if (!opts.dry_run) deps.dropLogTemps?.(now - t.agencyLogQuiet);
+      if (!opts.dry_run) deps.tidyLogs?.(Date.now() - t.agencyLogLeftover);
       const logs = (deps.agencyLogs?.(now - t.agencyLogQuiet) || []).sort((a, b) => b.size - a.size);
       let files = 0, next = 0, waiting = 0, unanswered = false;
       while (next < logs.length && !unanswered && !stop()) {
-        const batch = [];
-        for (let bytes = 0; next < logs.length && batch.length < t.agencyLogBatch && (!batch.length || bytes + logs[next].size <= t.agencyLogBatchBytes); next++) { batch.push(logs[next]); bytes += logs[next].size; }
+        const batch = logs.slice(next, next += t.agencyLogBatch);
         const done = deps.gzipLogs(batch.map((f) => f.path), { dry: Boolean(opts.dry_run), stop });
         for (const f of batch) {
           const r = done.get(f.path);
@@ -1864,7 +1864,18 @@ export function realUserTmp(ask = () => sh('/usr/bin/getconf', ['DARWIN_USER_TEM
   } catch { return null; }
 }
 
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], colimaJobDirs = [path.join(home, 'Library', 'LaunchAgents'), '/Library/LaunchAgents', '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'], readColimaPlist = readColimaJob, ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, openAmong = realOpenAmong, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], colimaJobDirs = [path.join(home, 'Library', 'LaunchAgents'), '/Library/LaunchAgents', '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'], readColimaPlist = readColimaJob, ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, openAmong = realOpenAmong, freeBytes = (p) => { const v = fs.statfsSync(p); return v.bavail * v.bsize; }, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+  // A log moved aside goes back to its name, and the copy made of it goes. If a new log has that name by now, both stay, under two names.
+  const putLogBack = (aside) => {
+    const [, log, pid] = aside.match(/^(.*\.log)\.(\d+)\.aside$/);
+    fs.statSync(aside); // throws when it is gone: then the copy is all there is
+    try { fs.unlinkSync(`${log}.gz`); } catch { /* gone */ }
+    try { fs.linkSync(aside, log); } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      fs.linkSync(aside, log.replace(/log$/, `${pid}.log`));
+    }
+    fs.unlinkSync(aside);
+  };
   const agencyLogFiles = (name) => {
     const root = path.join(home, '.local', 'agency', 'logs'), found = [];
     let dirs; try { dirs = fs.readdirSync(root, { withFileTypes: true }); } catch { return found; }
@@ -2524,63 +2535,91 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Files in gh's HTTP response cache (~/.cache/gh/<00..ff>/...) last changed before `cutoff` (ms since the epoch).
     // *.log files one level under ~/.local/agency/logs/<session>/ last changed before `cutoff`.
     agencyLogs: (cutoff) => agencyLogFiles(/\.log$/).filter(({ st }) => st.mtimeMs < cutoff && st.size > 0).map(({ path: f, st }) => ({ path: f, size: st.blocks * 512 })),
-    // Copies a pass that was killed left beside a log. A copy keeps its log's mtime, so its ctime says when it was made.
-    dropLogTemps: (cutoff) => {
+    // What a killed pass left beside a log before `cutoff`: a half-made copy goes, and a log it had moved aside goes back to its name.
+    // Both keep the log's mtime, so ctime says when they were made or moved.
+    tidyLogs: (cutoff) => {
       for (const { path: f, st } of agencyLogFiles(/\.log\.gz\.\d+\.tmp$/)) if (st.ctimeMs < cutoff) { try { fs.unlinkSync(f); } catch { /* gone */ } }
+      for (const { path: f, st } of agencyLogFiles(/\.log\.\d+\.aside$/)) if (st.ctimeMs < cutoff) { try { putLogBack(f); } catch { /* next pass */ } }
     },
-    // Gzip each log next to itself, check the copy reads back byte for byte, keep mode and mtime, then drop the original. The whole
-    // batch is compressed first and then checked against one fresh list of open files. Returns a Map from path to { saved } (bytes),
+    // Gzip each log next to itself, check the copy reads back byte for byte, keep mode and mtime, then drop the original. One lsof is
+    // shared by all of them before they are read, and one by each round of swaps. Returns a Map from path to { saved } (bytes),
     // { error }, or { waiting } for a log left to the next pass; with `unanswered` when lsof couldn't say what is open.
     gzipLogs: (files, { dry = false, stop = () => false } = {}) => {
-      const same = (x, y) => x.ino === y.ino && x.size === y.size && x.mtimeMs === y.mtimeMs && x.ctimeMs === y.ctimeMs;
-      const result = new Map(), OPEN = 'a process has it open';
+      const same = (x, y) => x.ino === y.ino && x.size === y.size && x.mtimeMs === y.mtimeMs;
+      const result = new Map(), OPEN = 'a process has it open', round = [];
+      let unanswered = false, roomAtStart = 0;
       const attempt = (f, fn) => { try { fn(); } catch (e) { result.set(f, { error: e.message }); } };
       const pending = () => files.filter((f) => !result.has(f));
-      const leave = (extra = {}) => { for (const f of pending()) result.set(f, { waiting: true, ...extra }); return result; };
       const drop = (p) => { try { fs.unlinkSync(p); } catch { /* gone */ } };
+      // lsof gives no clear answer about a list with a file that has just been deleted, so it is asked again without that file.
+      const ask = (paths) => {
+        for (let i = 0; i < 3; i++) {
+          const there = paths.filter((p) => fs.existsSync(p));
+          if (!there.length) return () => true;
+          const isOpen = openAmong(there);
+          if (isOpen || there.every((p) => fs.existsSync(p))) return isOpen;
+        }
+        return null;
+      };
+      // Each log is moved aside before lsof is asked. From then on nobody can open it by its name, so whoever could still write to it
+      // is on that list, and whoever wrote and left has changed its size or mtime.
+      const swap = () => {
+        const moved = [];
+        for (const { f, tmp, st } of round.splice(0)) {
+          if (!result.has(f)) attempt(f, () => {
+            const gz = `${f}.gz`, aside = `${f}.${process.pid}.aside`;
+            if (!same(st, fs.statSync(f))) throw new Error('it changed while compressing');
+            if (fs.existsSync(aside)) throw new Error('an earlier pass left it half done');
+            fs.linkSync(tmp, gz); // fails if a .gz appeared meanwhile: nothing is overwritten
+            try { fs.renameSync(f, aside); } catch (e) { drop(gz); throw e; }
+            moved.push({ f, gz, aside, st });
+          });
+          drop(tmp);
+        }
+        if (!moved.length) return;
+        const isOpen = ask(moved.map((m) => m.aside));
+        unanswered ||= !isOpen;
+        for (const { f, gz, aside, st } of moved) attempt(f, () => {
+          const why = !isOpen ? 'unanswered' : isOpen(aside) ? OPEN : same(st, fs.statSync(aside)) ? null : 'it changed while installing the copy';
+          if (why) {
+            putLogBack(aside);
+            if (isOpen) throw new Error(why);
+            return;
+          }
+          fs.unlinkSync(aside);
+          result.set(f, { saved: Math.max(0, st.blocks * 512 - fs.statSync(gz).blocks * 512) });
+        });
+      };
 
       for (const f of files) attempt(f, () => { fs.statSync(f); if (fs.existsSync(`${f}.gz`)) throw new Error('a .gz already exists'); });
-      if (!pending().length) return result;
-      const before = openAmong(pending());
-      if (!before) return leave({ unanswered: true });
-      for (const f of pending()) if (before(f)) result.set(f, { error: OPEN });
-      if (dry) { for (const f of pending()) result.set(f, {}); return result; }
-
-      const copies = new Map();
+      const before = pending().length ? ask(pending()) : () => true;
+      unanswered = !before;
+      if (before) for (const f of pending()) if (before(f)) result.set(f, { error: OPEN });
+      if (dry && before) for (const f of pending()) result.set(f, {});
       try {
-        for (const f of pending()) {
-          if (stop()) break;
+        for (const f of unanswered ? [] : pending()) {
+          if (stop() || unanswered) break;
           attempt(f, () => {
             const tmp = `${f}.gz.${process.pid}.tmp`, st = fs.statSync(f), data = fs.readFileSync(f);
             if (!st.isFile() || data.length !== st.size) throw new Error('it changed while reading');
-            copies.set(f, { tmp, st }); // before the write, so a copy the disk had no room for is removed too
-            fs.writeFileSync(tmp, zlib.gzipSync(data), { mode: st.mode & 0o777, flag: 'wx' });
-            if (!zlib.gunzipSync(fs.readFileSync(tmp)).equals(data)) throw new Error('the compressed copy did not read back identically');
-            fs.utimesSync(tmp, st.atime, st.mtime);
+            const packed = zlib.gzipSync(data);
+            if (round.length && freeBytes(path.dirname(f)) - packed.length < Math.min(DP.agencyLogSpare, roomAtStart / 2)) swap();
+            if (unanswered) return;
+            const room = freeBytes(path.dirname(f));
+            if (room - packed.length < 1048576) throw new Error('there is no room for its copy');
+            if (!round.length) roomAtStart = room;
+            round.push({ f, tmp, st });
+            try {
+              fs.writeFileSync(tmp, packed, { mode: st.mode & 0o777, flag: 'wx' });
+              if (!zlib.gunzipSync(fs.readFileSync(tmp)).equals(data)) throw new Error('the compressed copy did not read back identically');
+              fs.utimesSync(tmp, st.atime, st.mtime);
+            } catch (e) { drop(tmp); throw e; }
           });
         }
-        let isOpen = null, at = 0;
-        for (const [f, { tmp, st }] of copies) {
-          if (result.has(f)) continue;
-          // The open check comes first and the source is looked at again after it: a writer that finished meanwhile shows as a changed file.
-          if (!isOpen || Date.now() - at > DP.openSnapshotFresh) {
-            const left = [...copies.keys()].filter((x) => !result.has(x) && fs.existsSync(x));
-            isOpen = left.length ? openAmong(left) : () => true; at = Date.now();
-            if (!isOpen) return leave({ unanswered: true });
-          }
-          attempt(f, () => {
-            const gz = `${f}.gz`;
-            const now = fs.statSync(f);
-            if (isOpen(f)) throw new Error(OPEN);
-            if (!same(st, now)) throw new Error('it changed while compressing');
-            fs.linkSync(tmp, gz); // fails if a .gz appeared meanwhile: nothing is overwritten
-            try { if (!same(st, fs.statSync(f))) throw new Error('it changed while installing the copy'); } catch (e) { drop(gz); throw e; }
-            fs.unlinkSync(f);
-            result.set(f, { saved: Math.max(0, st.blocks * 512 - fs.statSync(gz).blocks * 512) });
-          });
-        }
-        return leave();
-      } finally { for (const { tmp } of copies.values()) drop(tmp); }
+        swap();
+      } finally { for (const { tmp } of round) drop(tmp); }
+      for (const f of pending()) result.set(f, { waiting: true, unanswered });
+      return result;
     },
     openFresh,
     openSnapshot: realOpenSnapshot,
