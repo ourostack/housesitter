@@ -3125,16 +3125,18 @@ class Look(unittest.TestCase):
 class NeverEscape(unittest.TestCase):
     """At a macOS login window, Escape leaves the password field for the list of users (2026-11-08). The sitter's own
     keys are a lone Shift to wake the screen, a lone Backspace where the lock screen it was taught hides its field, and
-    the password, then Return, at a field it can see. (An agent's own
+    the password, then Return, at a field it can see. Its one Escape is at the second login's form, where the list of users is the way back. (An agent's own
     `key` request is that agent's choice, and passes through as asked.)"""
 
-    def test_the_only_keys_the_sitter_presses_by_itself_are_shift_and_one_guarded_backspace(self):
+    def test_the_only_keys_the_sitter_presses_by_itself_are_shift_and_a_guarded_backspace_and_escape(self):
         src = open(os.path.join(HERE, "..", "device", "sitter.py")).read()
         import re
-        self.assertEqual(sorted(set(re.findall(r"send_key\?key=(\w+)", src))), ["Backspace", "Enter", "ShiftLeft"])
+        self.assertEqual(sorted(set(re.findall(r"send_key\?key=(\w+)", src))), ["Backspace", "Enter", "Escape", "ShiftLeft"])
         # On a desktop Backspace deletes something, so it has one caller, which first looks for the hidden field.
         self.assertEqual((src.count("key=Backspace"), src.count("show_field(")), (1, 2))
         self.assertRegex(src, r"again = grab\(\) if hidden else None\n(.*\n){3}        hidden = hidden and field_hidden\(again\)\n(.*\n){2}        if hidden:\n\s+show_field\(")
+        self.assertEqual(src.count("key=Escape"), 1)
+        self.assertRegex(src, r'elif second_form_on\(f\) and k == "prompt_like":\n(.*\n){3}            if tries\["list"\] < 2 and \(form_ready\(les\["second_form"\], f\) or tries\["busy"\] >= 10\):\n.*\n\s+kvmd\.post\("/hid/events/send_key\?key=Escape"')
         # An agent's Escape at a login window is refused (LiveFindings).
 
 
