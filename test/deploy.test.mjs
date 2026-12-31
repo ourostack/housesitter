@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { KEEP_AWAKE } from '../src/recovery.mjs';
 import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
 import { EVERY_MS, judgeAgent, pass } from '../src/agent-health.mjs';
-import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
+import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel, reloadUpdaters } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -686,51 +686,91 @@ test('an update makes the disk prune and the plugin check Interactive too, and n
   assert.deepEqual([...lc.loaded].sort(), [...labels].sort());
 });
 
-test("each hourly updater makes the other's job Interactive between its runs, and never stops one that is running", async (t) => {
-  const f = fixture(), live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+const HOUSE = updaterLabel('housesitter'), SHEP = updaterLabel('shepherd');
+const oldUpdater = (l) => plist(l, ['/usr/bin/node', '/live/housesitter.mjs', 'deploy'], { interval: 3600 });
+
+test('an update makes the hourly job that runs it Interactive once its run has ended, with or without the other one', async (t) => {
+  const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
   assert.ok((await run(f)).ok);
-  const own = updaterLabel('housesitter'), other = updaterLabel('shepherd'), both = [own, other];
-  const old = (l) => plist(l, ['/usr/bin/node', live, 'deploy'], { interval: 3600 });
-  const fresh = () => { for (const l of both) writePlist(f, l, old(l)); };
-  const go = (lc, more = {}) => run(f, { launchctl: lc.fn, sleep: () => {}, ownJob: own, ...more });
+  const asked = [], afterwards = (x) => asked.push(x);
+  for (const labels of [[HOUSE], [HOUSE, SHEP]]) {
+    for (const l of labels) writePlist(f, l, oldUpdater(l));
+    asked.length = 0;
+    let running = true, parent = true, looks = 0;
+    const lc = classedLaunchctl(f, labels, (l) => l === HOUSE && running);
+    const dry = await run(f, { launchctl: lc.fn, dry: true, afterwards });
+    assert.equal(dry.jobs.find((j) => j.label === HOUSE).action, 'would-reload');
+    assert.deepEqual(asked, []); assert.equal(readPlist(f, HOUSE), oldUpdater(HOUSE));
 
-  // The other one's run ends while this one waits. This one's own file is ready for the next login.
-  fresh();
-  let looks = 0;
-  const lc = classedLaunchctl(f, both, (l) => l === own || looks++ < 3);
-  assert.ok((await go(lc)).ok);
-  assert.deepEqual(both.map((l) => lc.type[l]), ['daemon (3)', 'interactive (4)']);
-  assert.match(readPlist(f, own), /<string>Interactive</);
-  assert.ok(!lc.changed().some((c) => c.includes(own)), 'a deploy that reloads its own job ends itself');
-  const before = lc.changed().length;
-  await go(lc);
-  assert.equal(lc.changed().length, before, 'once');
+    assert.ok((await run(f, { launchctl: lc.fn, afterwards })).ok);
+    assert.deepEqual(asked.map((x) => x.labels), [[HOUSE]]);
+    assert.deepEqual(lc.changed(), [], 'a deploy that reloads its own job ends itself');
+    reloadUpdaters({ ...asked[0], launchctl: lc.fn, parentAlive: () => parent, sleep: () => {
+      if (parent || running) assert.deepEqual(lc.changed(), []);
+      if (++looks === 3) parent = false;
+      if (looks === 6) running = false;
+    } });
+    assert.equal(lc.type[HOUSE], 'interactive (4)'); assert.ok(lc.loaded.has(HOUSE));
+    assert.equal(lc.changed().filter((c) => c.startsWith('bootout')).length, 1);
+    await run(f, { launchctl: lc.fn, afterwards });
+    assert.equal(asked.length, 1, 'once');
+  }
 
-  // One that stays busy is left for the next hour.
-  fresh();
-  const busy = classedLaunchctl(f, both, () => true);
-  assert.ok((await go(busy)).ok);
+  // One that never stops is left for the next hour, and a class somebody chose stays.
+  writePlist(f, HOUSE, oldUpdater(HOUSE));
+  const busy = classedLaunchctl(f, [HOUSE], () => true);
+  reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl: busy.fn, sleep: () => {}, wait: 10000 });
   assert.deepEqual(busy.changed(), []);
+  asked.length = 0;
+  writePlist(f, HOUSE, oldUpdater(HOUSE).replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
+  await run(f, { launchctl: classedLaunchctl(f, [HOUSE]).fn, afterwards });
+  assert.deepEqual(asked, []); assert.doesNotMatch(readPlist(f, HOUSE), /Interactive/);
+});
 
-  // Stopped after it was taken out: the next deploy puts it back. One somebody unloaded or switched off stays as it is.
-  fresh();
-  const cut = classedLaunchctl(f, both, (l) => l === own);
-  await assert.rejects(go({ fn: (a) => { if (a[0] === 'bootstrap') throw new Error('killed'); return cut.fn(a); } }), /killed/);
-  assert.ok(!cut.loaded.has(other));
-  await go(cut, { held: [other] });
-  assert.ok(!cut.loaded.has(other), 'switched off meanwhile');
-  assert.ok((await go(cut)).ok);
-  assert.ok(cut.loaded.has(other)); assert.equal(cut.type[other], 'interactive (4)');
-  cut.loaded.delete(other);
-  await go(cut);
-  assert.ok(!cut.loaded.has(other), 'unloaded by hand');
+test("what a person did to an hourly updater while its reload waited holds", (t) => {
+  const f = fixture(), config = path.join(f.home, '.config', 'housesitter', 'config.json'), before = process.env.HOUSESITTER_CONFIG;
+  delete process.env.HOUSESITTER_CONFIG;
+  t.after(() => { if (before !== undefined) process.env.HOUSESITTER_CONFIG = before; fs.rmSync(f.base, { recursive: true, force: true }); });
+  fs.mkdirSync(path.dirname(config), { recursive: true }); fs.mkdirSync(releasesRoot(f.home), { recursive: true });
+  const ready = oldUpdater(HOUSE).replace('</dict>', '<key>ProcessType</key><string>Interactive</string></dict>');
+  let off = false;
+  for (const [what, act] of Object.entries({
+    unloaded: (lc) => lc.loaded.delete(HOUSE),
+    removed: (lc) => { lc.loaded.delete(HOUSE); fs.rmSync(path.join(f.agents, `${HOUSE}.plist`)); },
+    disabled: () => { off = true; },
+    listed: () => fs.writeFileSync(config, JSON.stringify({ launchd_disabled: [HOUSE] })),
+  })) {
+    fs.rmSync(config, { force: true }); off = false; writePlist(f, HOUSE, ready);
+    let looks = 0;
+    const lc = classedLaunchctl(f, [HOUSE], () => looks < 3);
+    const launchctl = (a) => (a[0] === 'print-disabled' ? { code: 0, stdout: off ? `\t"${HOUSE}" => disabled\n` : '', stderr: '' } : lc.fn(a));
+    reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl, sleep: () => { if (++looks === 3) act(lc); } });
+    assert.ok(looks >= 3); assert.deepEqual(lc.changed(), [], what);
+  }
+});
 
-  // A class somebody chose stays.
-  writePlist(f, other, old(other).replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
-  const chosen = classedLaunchctl(f, both, (l) => l === own);
-  await go(chosen);
-  assert.deepEqual(chosen.changed(), []); assert.doesNotMatch(readPlist(f, other), /Interactive/);
+test("the next deploy of either tool puts back an updater that a stopped reload left out", async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  // Its own job after a stopped deploy by hand, then the other tool's.
+  for (const cut of [HOUSE, SHEP]) {
+    for (const l of [HOUSE, SHEP]) writePlist(f, l, oldUpdater(l).replace('</dict>', '<key>ProcessType</key><string>Interactive</string></dict>'));
+    const lc = classedLaunchctl(f, [HOUSE, SHEP]);
+    lc.type[cut === HOUSE ? SHEP : HOUSE] = 'interactive (4)';
+    const reload = (x, fn = lc.fn) => reloadUpdaters({ home: f.home, uid: UID, launchctl: fn, sleep: () => {}, ...x });
+    assert.throws(() => reload({ labels: [cut] }, (a) => { if (a[0] === 'bootstrap') throw new Error('killed'); return lc.fn(a); }), /killed/);
+    assert.ok(!lc.loaded.has(cut));
+    const go = (more) => run(f, { launchctl: lc.fn, sleep: () => {}, afterwards: reload, ...more });
+    await go({ held: [cut] });
+    assert.ok(!lc.loaded.has(cut), 'switched off meanwhile');
+    await go();
+    assert.ok(lc.loaded.has(cut)); assert.equal(lc.type[cut], 'interactive (4)');
+    lc.loaded.delete(cut);
+    await go();
+    assert.ok(!lc.loaded.has(cut), 'unloaded by hand');
+  }
 });
 
 test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {

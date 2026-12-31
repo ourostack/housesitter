@@ -8,10 +8,11 @@
 // deploys of one release end with the same folder, and deploying the live release again changes nothing. A release is not a
 // git worktree, because a cleanup of idle worktrees took both live ones away on 2026-12-21.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { TAILNET_UNAVAILABLE_EXIT } from './check-in.mjs';
 import { configPath } from './config.mjs';
@@ -272,7 +273,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held, ownJob = process.env.XPC_SERVICE_NAME } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held, afterwards = launchctl === defaultLaunchctl ? startReload : () => {} } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -500,25 +501,22 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     }
   }
 
-  // The hourly jobs that run deploys, from before they were Interactive. Reloading one ends its run, so only one that is not
-  // running is reloaded: never the one this deploy is, which the other's deploy does. Both start together at a login, so each
-  // waits for the other to end, and Housesitter's gives up first.
+  // This tool's hourly job from before it was Interactive, and one a stopped reload left out. Reloading a job ends its run,
+  // which this deploy may be, so a process of its own does it once this one has ended.
+  const later = [];
   for (const label of settings.unreadable && held === undefined ? [] : UPDATERS) {
-    const file = path.join(agents, `${label}.plist`), note = path.join(notes, label), text = readText(file);
-    if (text === null || (picked && label === updaterLabel(name))) { if (!dry) fs.rmSync(note, { force: true }); continue; }
+    const file = path.join(agents, `${label}.plist`), note = reloadNote(home, label), text = readText(file);
+    if (text === null) { if (!dry) fs.rmSync(note, { force: true }); continue; }
+    if ((picked && label === updaterLabel(name)) || (label !== updaterLabel(name) && !fs.existsSync(note))) continue;
     if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) continue;
     const next = asInteractive(text), loaded = isLoaded(launchctl, uid, label);
-    const old = loaded && !typeLive(launchctl, uid, label, { next });
     try { if (next !== text) writeAtomic(file, next, dry); } catch (e) { jobs.push({ label, action: 'left', detail: `could not make it Interactive: ${e.message}` }); continue; }
     if (loaded && !dry) fs.rmSync(note, { force: true });
-    if (!old && (loaded || !fs.existsSync(note))) continue;
-    if (dry) { if (label !== ownJob) jobs.push({ label, action: 'would-reload', detail: 'to run as Interactive, once it is not running' }); continue; }
-    if (loaded && (label === ownJob || !idle({ label, uid, launchctl, sleep, wait: name === 'shepherd' ? 120000 : 30000 }))) continue;
-    fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(note, RELOADING + stampText);
-    const r = reloadJob({ label, file, uid, launchctl, sleep });
-    if (r.ok) { fs.rmSync(note, { force: true }); jobs.push({ label, action: 'reloaded', detail: 'it now runs as Interactive, so a busy Mac gives it time' }); }
-    else { unloaded.push({ label, command: `launchctl bootstrap gui/${uid} ${file}` }); jobs.push({ label, action: 'reload-failed', detail: r.error }); }
+    if (loaded ? typeLive(launchctl, uid, label, { next }) : !fs.existsSync(note)) continue;
+    later.push(label);
+    jobs.push({ label, action: dry ? 'would-reload' : 'reload-later', detail: 'it is reloaded as Interactive once no run of it is under way, so a busy Mac gives it time' });
   }
+  if (later.length && !dry) afterwards({ home, uid, labels: later });
 
   // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
@@ -564,11 +562,38 @@ const isLoaded = (launchctl, uid, label) => launchctl(['print', `gui/${uid}/${la
 
 const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gui/${uid}/${label}`]); return r.code === 0 ? parseAgent(r.stdout) : { loaded: false }; };
 
-// Whether a job is, or within `wait` ms gets, between runs.
-function idle({ label, uid, launchctl, sleep, wait }) {
-  const busy = () => { const a = readAgent(launchctl, uid, label); return a.running || a.starting; };
-  for (let ms = 0; ms < wait && busy(); ms += 500) sleep(500);
-  return !busy();
+// Says that a reload took an updater out, so the next deploy of either tool puts it back if that reload was stopped.
+const reloadNote = (home, label) => path.join(releasesRoot(home), `.reloading-${label}`);
+
+// Its own session, so that neither the end of the job it reloads nor a closed terminal ends it.
+const startReload = ({ home, uid, labels }) => spawn(process.execPath, [fileURLToPath(new URL('updater-reload.mjs', import.meta.url)), home, String(uid), String(process.pid), ...labels], { detached: true, stdio: 'ignore' })
+  .on('error', (e) => console.error(`Could not start the reload of ${labels.join(' and ')}: ${e.message}. The next deploy tries again.`)).unref();
+
+/** Reloads each updater as Interactive once `parent` has ended and no run of it is under way. What a person did to one meanwhile
+ * holds, so everything is read again at each look. One still busy after `wait` ms is left for the next hour's deploy. */
+export function reloadUpdaters({ home, uid, labels, parentAlive = () => false, launchctl = defaultLaunchctl, sleep = sleepSync, wait = 60 * 60_000 }) {
+  let left = labels;
+  for (let ms = 0; left.length && ms < wait; ms += 2000) {
+    if (!parentAlive()) left = left.filter((label) => !settled({ home, uid, label, launchctl, sleep }));
+    if (left.length) sleep(2000);
+  }
+}
+
+// One look at an updater: true when nothing is left to do for it.
+function settled({ home, uid, label, launchctl, sleep }) {
+  const file = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`), note = reloadNote(home, label);
+  const { held, unreadable } = deploySettings(home), next = readText(file);
+  if (next === null) { fs.rmSync(note, { force: true }); return true; }
+  const off = launchctl(['print-disabled', `gui/${uid}`]);
+  if (unreadable || held?.includes?.(label) || off.code !== 0 || String(off.stdout).includes(`"${label}" => disabled`)) return true;
+  const a = readAgent(launchctl, uid, label);
+  if (a.loaded) fs.rmSync(note, { force: true });
+  if (a.loaded ? typeLive(launchctl, uid, label, { next }) : !fs.existsSync(note)) return true;
+  if (a.running || a.starting) return false;
+  fs.writeFileSync(note, '');
+  if (!reloadJob({ label, file, uid, launchctl, sleep }).ok) return false;
+  fs.rmSync(note, { force: true });
+  return true;
 }
 
 // One run of an interval job on the live release. A run already under way may be the old code, so it is waited out first. One
