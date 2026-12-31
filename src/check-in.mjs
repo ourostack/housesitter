@@ -1,7 +1,7 @@
 // `housesitter fleet check-in`: this Mac tells every KVM on the tailnet that it's here, so it is on the fleet page they
 // serve (device/page.py), KVM of its own or not. The KVMs are found through Tailscale, by their tag; nothing lists them.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
@@ -315,10 +315,16 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
-export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked, wait = 20000 } = {}) {
+export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked, wait = 20000, home = os.homedir() } = {}) {
+  if (!kvms.some((k) => k.online)) return [];
+  let mac_id;
+  try { mac_id = macId(home); } catch (e) {
+    if (!['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENOENT', 'ENOTDIR', 'EMFILE', 'ENFILE'].includes(e.code)) throw e;
+    console.error(`Could not keep this Mac's identity: ${e.message}. Checking in without it; run housesitter fleet check-in again once that filesystem error is fixed.`);
+  }
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
+      const body = { ...rec, mac_id, ...(!rec.asked_from && { kvms: kvms.map(({ silent, ...k }) => k) }) };
       const started = process.hrtime.bigint();
       const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(wait) });
       if (r.ok && (rec.house || rec.takes)) {
@@ -333,6 +339,25 @@ export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked, wait = 2000
       return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || older) ? { unanswered: true, older } : {}) };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message, ...(rec.asked_from ? { unanswered: true } : {}) }; }
   }));
+}
+
+/** An installation's anonymous identity, shared by health and list check-ins and independent of its address or name. */
+export function macId(home = os.homedir()) {
+  const file = path.join(home, '.local', 'state', 'housesitter', 'mac-id');
+  const read = () => {
+    const id = fs.readFileSync(file, 'utf8').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) throw new Error(`Invalid Mac identity in ${file}. Restore that file from this Mac's backup.`);
+    return id;
+  };
+  try { return read(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${randomUUID()}`;
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try { fs.writeFileSync(fd, `${randomUUID()}\n`); } finally { fs.closeSync(fd); }
+    try { fs.linkSync(temporary, file); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    return read();
+  } finally { fs.unlinkSync(temporary); }
 }
 
 export const ouroDb = (agent, home = os.homedir()) => path.join(home, 'AgentBundles', `${agent}.ouro`, 'state', 'ouro.db');

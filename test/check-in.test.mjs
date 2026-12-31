@@ -2,12 +2,12 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import { agentReport, keepHeld, checkIn, housePhones, fetchThrough, goodName, heardFrom, kvmsOf, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
+import { agentReport, keepHeld, checkIn, housePhones, fetchThrough, goodName, heardFrom, kvmsOf, macId, maySleep, notForHouse, record, stillHere, tailnet, tellOfSilence, UNSAID, watching, watchingKvms } from '../src/check-in.mjs';
 import { installPage, realDeps } from '../src/adopt.mjs';
 import { readJson } from '../src/recovery.mjs';
 
@@ -237,8 +237,91 @@ test('every KVM is told, and one that fails says why', async () => {
     if (url.includes('down')) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
     return url.includes('old') ? { ok: false, status: 400, json: async () => ({ error: 'kind: personal or work' }) } : { ok: true };
   };
-  assert.deepEqual(await checkIn({ name: 'Studio' }, [...['up', 'down', 'old'].map((kvm) => ({ kvm, online: true })), { kvm: 'gone', online: false }], { fetchFn }), [{ kvm: 'up', ok: true }, { kvm: 'down', ok: false, why: 'ECONNREFUSED' }, { kvm: 'old', ok: false, why: 'kind: personal or work' }]);
+  assert.deepEqual(await checkIn({ name: 'Studio' }, [...['up', 'down', 'old'].map((kvm) => ({ kvm, online: true })), { kvm: 'gone', online: false }], { fetchFn, home: process.env.HOME }), [{ kvm: 'up', ok: true }, { kvm: 'down', ok: false, why: 'ECONNREFUSED' }, { kvm: 'old', ok: false, why: 'kind: personal or work' }]);
   assert.deepEqual(seen[0], ['https://up:8443/api/check-in', 'Studio']);
+});
+
+test('health and list check-ins keep one anonymous identity across address and name changes, distinct from another installation', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-'));
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-other-'));
+  const seen = [];
+  const fetchFn = async (_, o) => { seen.push(JSON.parse(o.body)); return { ok: true, json: async () => ({ asked: true }) }; };
+  for (const rec of [{ name: 'Studio' }, { asked_from: 'Workshop', takes: true }, { name: 'Workshop' }])
+    await checkIn(rec, [{ kvm: 'up', online: true }], { home, fetchFn });
+  assert.equal(new Set(seen.map((r) => r.mac_id)).size, 1);
+  assert.notEqual(seen[0].mac_id, macId(other));
+  assert.equal(fs.readFileSync(path.join(home, '.local', 'state', 'housesitter', 'mac-id'), 'utf8').trim(), seen[0].mac_id);
+  assert.equal(seen[1].name, undefined, 'a list is still not a health reading for an older KVM');
+});
+
+test('separate check-in processes starting together adopt the same fully written identity', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-race-'));
+  const source = `import { macId } from ${JSON.stringify(new URL('../src/check-in.mjs', import.meta.url).href)}; console.log(macId(process.argv[1]));`;
+  const run = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source, home], { timeout: 5000 });
+    let out = '', err = '';
+    child.stdout.on('data', (s) => { out += s; });
+    child.stderr.on('data', (s) => { err += s; });
+    child.on('error', reject);
+    child.on('close', (code) => code === 0 ? resolve(out.trim()) : reject(new Error(err || `identity process exited ${code}`)));
+  });
+  const ids = await Promise.all(Array.from({ length: 6 }, run));
+  assert.equal(new Set(ids).size, 1);
+  assert.equal(macId(home), ids[0]);
+  assert.deepEqual(fs.readdirSync(path.join(home, '.local', 'state', 'housesitter')), ['mac-id']);
+});
+
+test('a damaged saved identity fails explicitly before sending any check-in', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-bad-'));
+  macId(home);
+  fs.writeFileSync(path.join(home, '.local', 'state', 'housesitter', 'mac-id'), '');
+  await assert.rejects(checkIn({ name: 'Studio' }, [{ kvm: 'up', online: true }], { home, fetchFn: () => assert.fail('must not send a replacement identity') }), /Invalid Mac identity.*Restore/);
+});
+
+test('a full or inaccessible identity store still reports health, explicitly without a persistent identity', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  for (const code of ['EACCES', 'ENOSPC']) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-io-'));
+    const link = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error(`synthetic ${code}`), { code }); });
+    const seen = [];
+    const fetchFn = async (_, o) => { seen.push(JSON.parse(o.body)); return { ok: true }; };
+    const result = await checkIn({ name: 'Studio', problems: ['the disk is nearly full'] }, [{ kvm: 'up', online: true }], { home, fetchFn });
+    assert.deepEqual(result, [{ kvm: 'up', ok: true }]);
+    assert.deepEqual(seen[0].problems, ['the disk is nearly full']);
+    assert.equal('mac_id' in seen[0], false);
+    assert.match(errors.mock.calls.at(-1).arguments[0], new RegExp(`${code}.*Checking in without it.*housesitter fleet check-in`));
+    assert.deepEqual(fs.readdirSync(path.join(home, '.local', 'state', 'housesitter')), []);
+    link.mock.restore();
+  }
+});
+
+test('a failed identity write closes and removes only its exclusively created temporary file', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-write-'));
+  const dir = path.join(home, '.local', 'state', 'housesitter');
+  const originalWrite = fs.writeFileSync;
+  let fd;
+  const write = t.mock.method(fs, 'writeFileSync', (file, _data, options) => {
+    if (typeof file === 'number') fd = file;
+    originalWrite(file, 'partial', options);
+    throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' });
+  });
+  assert.throws(() => macId(home), { code: 'ENOSPC' });
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+  write.mock.restore();
+  const originalOpen = fs.openSync;
+  let collision;
+  t.mock.method(fs, 'openSync', (file, flags, mode) => {
+    if (flags !== 'wx') return originalOpen(file, flags, mode);
+    collision = file;
+    const other = originalOpen(file, flags, mode);
+    originalWrite(other, 'not this process\'s file');
+    fs.closeSync(other);
+    throw Object.assign(new Error('synthetic collision'), { code: 'EEXIST' });
+  });
+  assert.throws(() => macId(home), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(collision, 'utf8'), 'not this process\'s file');
+  assert.equal(fs.existsSync(path.join(dir, 'mac-id')), false);
 });
 
 test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
@@ -248,7 +331,7 @@ test('a Mac says the house is there for each phone, and drops only one the Worke
   assert.equal((await stillHere(['c', 'd'], { fetchFn })).received, false);
   assert.deepEqual(seen[0], ['POST', '/here/a']);
   const page = async (_, o) => ({ ok: true, json: async () => (JSON.parse(o.body).house ? { house: ['a'] } : {}) });
-  assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page }), [{ kvm: 'up', ok: true, house: ['a'] }]);
+  assert.deepEqual(await checkIn({ name: 'Studio', house: true }, [{ kvm: 'up', online: true }], { fetchFn: page, home: process.env.HOME }), [{ kvm: 'up', ok: true, house: ['a'] }]);
 });
 
 test('the agent is asked for by its own folder, however the fleet spells it', (t) => {

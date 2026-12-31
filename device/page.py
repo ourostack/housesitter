@@ -118,7 +118,10 @@ def sentences(problems):
 
 def other_macs(now):
     out = []
-    for m in load("macs.json", {}).values():
+    known = {k: m for k, m in load("macs.json", {}).items() if m["at"]}
+    kept, at = load("asked.json", {}), load("asked-at.json", {})
+    owner = load("config.json", {}).get("owner")
+    for m in current_macs(known, kept, at, owner, health=True).values():
         if not m["at"]:  # only the list has checked in
             continue
         quiet = now - m["at"] > QUIET_MS
@@ -171,7 +174,7 @@ def macs(now=None):
     for m in checked:
         problems = m.pop("problems")
         same = [k for k in seen if k["name"] == m["name"]]
-        kvm = same[0] if len(same) == 1 else None
+        kvm = same[0] if len(same) == 1 and sum(c["name"] == m["name"] for c in checked) == 1 else None
         if not kvm:
             out.append(m)
             continue
@@ -259,6 +262,9 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
         return "kind: personal or work"
     if body.get("agent") is not None and not line(body["agent"], 64):
         return "agent: one line up to 64 characters"
+    mac_id = body.get("mac_id")
+    if mac_id is not None and (not isinstance(mac_id, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", mac_id)):
+        return "mac_id: this Mac's stable UUID"
     # The Mac cleans both for older KVMs. The one its own KVM knows it by, so that they stay one row, is `full`.
     full = body.get("full") if isinstance(body.get("full"), dict) else {}
     name, agent = (full[k] if line(full.get(k), 300) else body.get(k) for k in ("name", "agent"))
@@ -267,7 +273,18 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
     if not isinstance(problems, list) or not all(line(p, 300) for p in problems):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
-        known = {k: v for k, v in load("macs.json", {}).items() if now - (v["at"] or v["since"]) < GONE_MS}
+        saved = load("macs.json", {})
+        known = {k: v for k, v in saved.items() if now - (v["at"] or v["since"]) < GONE_MS}
+        previous_id = saved.get(device, {}).get("mac_id")
+        if device not in known or mac_id and previous_id and mac_id != previous_id:
+            known.pop(device, None)
+            kept, at = load("asked.json", {}), load("asked-at.json", {})
+            if device in kept:
+                del kept[device]
+                save("asked.json", kept)
+            clean = {k: v for k, v in at.items() if k.split(" ")[0] != device}
+            if clean != at:
+                save("asked-at.json", clean)
         if asked_only:
             # A list isn't a health reading. Leave health, jobs and the watch alone even on first contact.
             if not known.get(device, {}).get("takes"):
@@ -278,11 +295,21 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
                 current = known.setdefault(device, {"at": 0, "since": now, "name": name, "agent": agent,
                                                      "for": load("config.json", {}).get("owner")})
                 current["takes"] = True
+                if mac_id:
+                    current["mac_id"] = mac_id
+                save("macs.json", known)
+            elif mac_id and known[device].get("mac_id") != mac_id:
+                known[device]["mac_id"] = mac_id
                 save("macs.json", known)
             return None
+        previous = known.get(device, {})
+        if not mac_id and (previous.get("name"), previous.get("agent")) == (name, agent):
+            mac_id = previous.get("mac_id")
         known[device] = {"at": now, "name": name, "kind": body.get("kind"), "agent": agent, "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
                          "for": load("config.json", {}).get("owner") if owner else None,  # the KVM can be given a new owner before this Mac is heard again
                          "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
+        if mac_id:
+            known[device]["mac_id"] = mac_id
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
@@ -290,6 +317,8 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
                 known[device]["display_names"] = valid
         if body.get("gone") is True:
             del known[device]
+            if mac_id:
+                known = {k: m for k, m in known.items() if m.get("mac_id") != mac_id}
         save("macs.json", known)
         if "kvms" in body:
             hear(body["kvms"], here, now)
@@ -380,19 +409,36 @@ def asked_for(now=None):
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
     kept, out, told = load("asked.json", {}), [], []
-    for k, mac in macs.items():
-        # A Mac that joined Tailscale again has a new address, first heard after the old one's last word. Two Macs of one name were both here.
+    for k, mac in current_macs(macs, kept, at, owner).items():
         said = kept.get(k)
         heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
-        last = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
-        if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > last for o in macs.values()):
-            continue
         if heard:
             told.append(dict(said, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
             out.append(dict({f: told[-1][f] for f in ("agent", "asks", "leave", "mac", "id", "at", "quiet")}))
         elif mac.get("agent") and mac.get("for", owner) == owner:  # one last heard before `for` was kept may be the owner's
             out.append({"agent": mac["agent"], "asks": [], "leave": [], "mac": mac["name"], "id": k, "at": None, "quiet": True})
     return {"macs": out + on_other_machines(told, at, now)}
+
+
+def current_macs(macs, kept, at, owner, health=False):
+    """Known identities survive a rejoin; older clients use their name, agent and recorded presence."""
+    out, last = {}, {}
+    for k, mac in macs.items():
+        said = kept.get(k)
+        heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
+        last[k] = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
+    rank = {k: ((m["at"], last[k]) if health else (last[k], m["at"])) + (m.get("since", 0), k) for k, m in macs.items()}
+    for k, mac in macs.items():
+        def replaces(key, other):
+            if mac.get("mac_id") and other.get("mac_id"):
+                return mac["mac_id"] == other["mac_id"] and rank[key] > rank[k]
+            # A legacy address cannot displace an established identity.
+            if mac.get("mac_id"):
+                return False
+            return (other["name"], other.get("agent")) == (mac["name"], mac.get("agent")) and other.get("since", 0) > last[k]
+        if not any(replaces(key, other) for key, other in macs.items()):
+            out[k] = mac
+    return out
 
 
 def on_other_machines(told, at, now):
@@ -1230,7 +1276,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if asking:
                     if not self.owners():
                         return self.answer(200, {"ok": True, "asked": False})
-                    body = {"name": body["asked_from"], "agent": body.get("agent"), "full": body.get("full"), "kind": body.get("kind"), "takes": True}
+                    body = {"name": body["asked_from"], "agent": body.get("agent"), "full": body.get("full"), "kind": body.get("kind"), "takes": True, "mac_id": body.get("mac_id")}
                 wrong = check_in(body, device, here=self.here(), owner=self.owners(), asked_only=asking)
                 if not wrong:
                     said = {"ok": True}
