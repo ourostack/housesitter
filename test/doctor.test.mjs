@@ -161,6 +161,12 @@ test('doctor keeps only KVM discovery next when the KVM cannot be reached', () =
   assert.match(out, /ONE THING TO DO/);
   assert.match(out, /router’s client list/);
   assert.doesNotMatch(out, /controller add|--notify ntfy|unlock mini|learn-prompt mini|watch-kvm mini/);
+
+  const unread = { reading: { state: 'unconfigured', next: 'housesitter doctor mini' }, errors: ['no sitter address'] };
+  const unreachable = plain(buildDoctor({ name: 'mini', kvm: { error: 'no route' }, sit: unread, now: NOW }));
+  assert.match(unreachable, /sitter not configured.*no sitter address/);
+  assert.doesNotMatch(unreachable, /Next: housesitter doctor mini/);
+  assert.match(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: unread, now: NOW })), /Next: housesitter doctor mini/);
 });
 
 test('status on a controller: the other KVM watches this one, but only its enrolled phones can hear', () => {

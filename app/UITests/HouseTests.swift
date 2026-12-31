@@ -158,6 +158,18 @@ import XCTest
         picture("a Mac without a window")
     }
 
+    func testAMacsStateStaysAboveAskWithTheLargestText() {
+        house(4185, ["-hour", "13", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], looked: false)
+        says("3 Macs need a look")
+        let ask = button("Ask Housesitter"), frozen = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Frozen since")).firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 20))
+        XCTAssertTrue(frozen.waitForExistence(timeout: 20))
+        for _ in 0..<8 where !frozen.isHittable || frozen.frame.maxY > ask.frame.minY { app.swipeUp() }
+        XCTAssertTrue(frozen.isHittable, "the Mac's state can be read with the largest text")
+        XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY, "the state is not hidden behind Ask Housesitter")
+        picture("the Mac's state above Ask with the largest text")
+    }
+
     func testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook() {
         house(4193, ["-hour", "13"], looked: false)
         says("3 Macs need a look")

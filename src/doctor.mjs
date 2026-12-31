@@ -170,7 +170,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   if (st) {
     const [dot, words] = STATE[st.state] || ['off', st.state];
     mItems.push({ dot, text: `${words}${st.since ? ` for at least ${age(now - st.since)} (since ${clock(st.since, now)})` : ''}` });
-  } else mItems.push({ dot: 'off', text: `${sit?.reading?.state === 'unconfigured' ? 'sitter not configured' : 'no word from its sitter'}${sit?.errors?.length ? ` (${sit.errors.join('; ')})` : ''}${sit?.reading?.next ? `. Next: ${sit.reading.next}` : ''}` });
+  } else mItems.push({ dot: 'off', text: `${sit?.reading?.state === 'unconfigured' ? 'sitter not configured' : 'no word from its sitter'}${sit?.errors?.length ? ` (${sit.errors.join('; ')})` : ''}${!kvm?.error && sit?.reading?.next ? `. Next: ${sit.reading.next}` : ''}` });
   sec.push({ label: 'THE MAC', items: mItems });
 
   // the KVM

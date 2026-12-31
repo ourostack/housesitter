@@ -740,7 +740,8 @@ private extension XCUIElementQuery {
             _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
             offer.tap()
             if no.waitForExistence(timeout: 10) { no.tap() }
-        } else if settings.exists {
+        } else {
+            XCTAssertTrue(settings.waitForExistence(timeout: 20), "a visible answer leaves either the notification offer or the existing Settings route")
             XCTAssertTrue(settings.isHittable, "a previous no leaves the existing Settings route")
         }
     }
