@@ -528,6 +528,17 @@ test('a job started again during an attempt waits its five minutes, and still ju
   quiet.held = null;
   await quiet.look(6, OPTED);
   assert.equal(quiet.asked.length, 1);
+  for (const goesOn of [true, false]) {
+    const open = kvmMac(() => ({ no: 'a window covers it' }));
+    fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(open.state, 'memory.json'));
+    open.held = goesOn ? undefined : null;
+    for (const min of [1, 4]) await open.look(min, OPTED);
+    assert.deepEqual([open.asked, open.sent.join().match(/left it open/)], [[], null], 'no reason is known yet');
+    open.held = null;
+    for (const min of [6, 12]) await open.look(min, OPTED);
+    assert.equal(open.sent.join().match(/left it open: a window covers it/g)?.length, 1);
+    assert.doesNotMatch(open.sent.join(), /undefined/);
+  }
   end({ no: 'over' });
   await first;
   assert.equal(m.saved().kvm, undefined, 'nothing was pressed');

@@ -297,7 +297,8 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
         continue;
       }
     }
-    if (box.memory && box.said !== 'memory') {
+    // Without a reason yet, this job was started again during a try: the next try gives one.
+    if (box.memory && box.said !== 'memory' && box.why && stuck !== undefined) {
       st.events = st.events.filter((e) => e.key !== `box ${id} unsure`);
       box.said = 'memory';
       event(`box ${id}`, `Since ${hhmm(Date.parse(box.since))} macOS's box "Your system has run out of application memory" is on the screen. Housesitter left it open: ${box.why}. ${kvm ? `See it with housesitter screenshot ${kvm} --out box.jpg, and close it with the round button at its top left: housesitter click ${kvm} <x> <y> --why "closing the memory box".` : 'Close it with the round button at its top left.'} Never press Force Quit in it.`);
