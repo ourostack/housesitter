@@ -21,6 +21,7 @@ jobs:
     if: inputs.peer-proof == ''
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: { contents: read, actions: read }
     outputs:
       required: ${{ steps.changes.outputs.required }}
       first-check-in: ${{ steps.changes.outputs.first-check-in }}
@@ -31,6 +32,7 @@ jobs:
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - id: changes
+        env: { GH_TOKEN: "${{ github.token }}" }
         run: node scripts/app-ci.mjs changes
   app:
     needs: app-changes

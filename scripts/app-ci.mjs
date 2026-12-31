@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -46,6 +46,16 @@ export function changedPaths(eventName, event, cwd) {
   return paths.split('\0').filter(Boolean);
 }
 
+/**
+ * A push to main is compared with the last commit there that passed CI. The push before it may have failed, or been
+ * cancelled while it waited, and then nobody has tested what it changed. passed: the commits whose CI run passed, newest first.
+ */
+export function sincePassed(event, passed, cwd) {
+  const before = passed.find((sha) => sha !== event.after
+    && spawnSync('git', ['merge-base', '--is-ancestor', sha, event.after], { cwd }).status === 0);
+  return { ...event, before: before ?? '0'.repeat(40) };
+}
+
 export function appChanged(eventName, event, cwd) {
   const paths = changedPaths(eventName, event, cwd);
   return paths === null || affectsApp(paths);
@@ -73,7 +83,14 @@ export function requireCheckInEvidence(required, result, job = 'check-in') {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === 'changes') {
-    const paths = changedPaths(process.env.GITHUB_EVENT_NAME, JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')));
+    let event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+    if (process.env.GITHUB_EVENT_NAME === 'push' && event.ref === 'refs/heads/main') {
+      // If GitHub doesn't answer, nothing counts as passed, and everything is tested.
+      const asked = spawnSync('gh', ['api', `repos/${process.env.GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '.workflow_runs[].head_sha'], { encoding: 'utf8' });
+      event = sincePassed(event, asked.status === 0 ? asked.stdout.split('\n').filter(Boolean) : [], process.cwd());
+      console.log(`Comparing with ${event.before}, the last commit on main that passed CI (all zeros: none known, so everything is tested).`);
+    }
+    const paths = changedPaths(process.env.GITHUB_EVENT_NAME, event);
     const required = paths === null || affectsApp(paths), checkIn = paths === null || affectsCheckIn(paths);
     appendFileSync(process.env.GITHUB_OUTPUT, `required=${required}\nfirst-check-in=${checkIn}\nbrowser-copies=${paths === null || affectsBrowserCopies(paths)}\n`);
     console.log(required ? 'App inputs changed; the App workflow is required.' : 'No app inputs changed; skip the App workflow.');
