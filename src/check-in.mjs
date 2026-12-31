@@ -317,7 +317,11 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
 export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked, wait = 20000, home = os.homedir() } = {}) {
   if (!kvms.some((k) => k.online)) return [];
-  const mac_id = macId(home);
+  let mac_id;
+  try { mac_id = macId(home); } catch (e) {
+    if (!['EACCES', 'EPERM', 'ENOSPC', 'EDQUOT', 'EROFS', 'EIO', 'ENOENT', 'ENOTDIR', 'EMFILE', 'ENFILE'].includes(e.code)) throw e;
+    console.error(`Could not keep this Mac's identity: ${e.message}. Checking in without it; run housesitter fleet check-in again once that filesystem error is fixed.`);
+  }
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const body = { ...rec, mac_id, ...(!rec.asked_from && { kvms: kvms.map(({ silent, ...k }) => k) }) };
@@ -348,8 +352,9 @@ export function macId(home = os.homedir()) {
   try { return read(); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}`;
-  fs.writeFileSync(temporary, `${randomUUID()}\n`, { flag: 'wx', mode: 0o600 });
+  const fd = fs.openSync(temporary, 'wx', 0o600);
   try {
+    try { fs.writeFileSync(fd, `${randomUUID()}\n`); } finally { fs.closeSync(fd); }
     try { fs.linkSync(temporary, file); } catch (e) { if (e.code !== 'EEXIST') throw e; }
     return read();
   } finally { fs.unlinkSync(temporary); }
