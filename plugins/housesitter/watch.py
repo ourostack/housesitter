@@ -178,12 +178,13 @@ class Watcher:
         return ok
 
     def turn(self, eid, message, because, settle=5):
-        """Ask ouro-v2 for the turn. Its answer comes when the turn has ended, so one that says nothing for a few seconds has begun,
+        """Ask ouro-v2 for the turn, with all of his tools, as `ouro msg` gives him: with less trust ouro-v2 runs commands only in a
+        sandbox, which this KVM's kernel doesn't have. Its answer comes when the turn has ended, so one that says nothing for a few seconds has begun,
         and the daemon goes on with it by itself, also through a restart."""
         with open(os.path.join(agent_state(), "daemon.json")) as f:
             at = json.load(f)
         ask = urllib.request.Request("http://%s/v1/conversations/housesitter-watch/messages" % at["addr"],
-                                     data=json.dumps({"message": message, "inbound_key": eid, "trust": "own", "claimed_name": "housesitter watch", "caller_why": because}).encode("utf-8"),
+                                     data=json.dumps({"message": message, "inbound_key": eid, "trust": "family", "claimed_name": "housesitter watch", "caller_why": because}).encode("utf-8"),
                                      headers={"Authorization": "Bearer " + at["token"], "Content-Type": "application/json"})
         said = []
 

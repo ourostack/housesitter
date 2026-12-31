@@ -34,6 +34,7 @@ put HOUSESITTER_AGENT_STATE "$D/home/AgentBundles/${AGENT:-Housesitter}.ouro/sta
 [ -z "$PEER_OUT" ] || put HOUSESITTER_PEER_OUT "$PEER_OUT"
 grep -q '/home/.local/bin' "$D/env.sh" || echo "export PATH=$D/home/.local/bin:$D/git/bin:\$PATH" >>"$D/env.sh"
 . "$D/env.sh"
+MAC=$HOUSESITTER_MAC # one set here before goes on being its name
 step "settings for $MAC in env.sh"
 
 # 2. git, for the memory he shares with himself on the other KVMs. The firmware has none; this one runs on its own loader.

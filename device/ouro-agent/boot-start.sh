@@ -52,7 +52,7 @@ fi
 # Which engine Housesitter lives on. On ouro-v2 the old one stays installed to go back to, and never starts beside it. Nothing else
 # on this firmware starts a program again when it ends, so every minute v2's own script does, unless it was stopped on purpose.
 E=S99ouro
-[ -x /etc/init.d/S99ouro-v2 ] && E=S99ouro-v2 && /etc/init.d/S99ouro-v2 keep >>"$LOG" 2>&1
+if [ -x /etc/init.d/S99ouro-v2 ]; then E=S99ouro-v2; /etc/init.d/S99ouro-v2 keep >>"$LOG" 2>&1; fi
 M=/run/housesitter-boot-started
 [ -f $M ] && exit 0
 touch $M
