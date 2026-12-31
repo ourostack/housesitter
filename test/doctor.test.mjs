@@ -143,6 +143,26 @@ test('doctor: says what is missing, and the command that fixes it', () => {
   assert.doesNotMatch(out, /nobody hears|nothing outside watches/);
 });
 
+test('doctor keeps only KVM discovery next when the KVM cannot be reached', () => {
+  const m = buildDoctor({
+    name: 'mini',
+    mac: { kvm: { endpoints: [] } },
+    kvm: { error: 'no route' },
+    sit: { status: status({ password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0 }, boot: { init: 'busybox', cron_heal: false }, streamer_forever: false }) },
+    access: [{ where: 'this Mac', rootKey: 'no', password: 'no' }],
+    alerts: { install: true },
+    now: NOW,
+  });
+  assert.deepEqual(m.todo, [{
+    cmd: 'housesitter adopt mini --address <kvm ip>',
+    why: 'find its IP in your router’s client list, then check its Ethernet and power lights',
+  }]);
+  const out = plain(m);
+  assert.match(out, /ONE THING TO DO/);
+  assert.match(out, /router’s client list/);
+  assert.doesNotMatch(out, /controller add|--notify ntfy|unlock mini|learn-prompt mini|watch-kvm mini/);
+});
+
 test('status on a controller: the other KVM watches this one, but only its enrolled phones can hear', () => {
   const file = path.join(os.homedir(), '.config', 'housesitter', 'config.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });

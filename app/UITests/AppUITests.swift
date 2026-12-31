@@ -69,7 +69,8 @@ private extension XCUIElementQuery {
     /// A new phone finds every Mac with nothing typed, and says what is wrong when Tailscale is off.
     func testANewPhoneFindsYourMacs() {
         launch(adding: false, ["-tailnet", "()"])
-        _ = see("Tailscale is off on this phone")
+        _ = see("Tailscale isn’t on this phone")
+        _ = see("A Mac needs Housesitter on a KVM")
         XCTAssertTrue(app.buttons["Open Tailscale"].firstMatch.exists)
         XCTAssertFalse(app.textFields.firstMatch.exists, "nothing to type")
         picture("tailscale off")
@@ -713,7 +714,36 @@ private extension XCUIElementQuery {
         picture("what needs you, after dark in large type")
     }
 
-    /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
+    func testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
+        launch(adding: true, ["-looked", "NO"])
+        _ = see("Studio")
+        XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
+
+        see("Ask Housesitter").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        words.tap()
+        words.typeText("How is it?")
+        app.buttons["Send"].firstMatch.tap()
+
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        XCTAssertFalse(no.waitForExistence(timeout: 5), "sending a question does not interrupt the answer")
+        let answer = see("Studio froze at 9:16")
+        XCTAssertTrue(answer.isHittable, "the answer is on screen before the opt-in appears")
+        app.buttons["Close"].firstMatch.tap()
+
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        let settings = app.buttons["Open Settings"].firstMatch
+        if offer.waitForExistence(timeout: 20) {
+            _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+            offer.tap()
+            if no.waitForExistence(timeout: 10) { no.tap() }
+        } else if settings.exists {
+            XCTAssertTrue(settings.isHittable, "a previous no leaves the existing Settings route")
+        }
+    }
+
+    /// Which Mac you ask about goes with the message and stays out of your words. Notifications are offered after an answer, from the house.
     func testHousesitterAnswers() async throws {
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch()
@@ -730,10 +760,7 @@ private extension XCUIElementQuery {
         let were = about.count // a second try finds the first one's message
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        if no.waitForExistence(timeout: 10) { // once in a simulator's life
-            picture("may it tell you")
-            no.tap() // so a simulator never signs up for real notifications
-        }
+        XCTAssertFalse(no.waitForExistence(timeout: 5), "permission waits until the person chooses it")
         _ = see("Studio froze at 9:16")
         try await delivered("How is it?", about: "Studio", after: beforeStudio, answer: "Studio froze at 9:16")
         XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
@@ -742,9 +769,15 @@ private extension XCUIElementQuery {
         off.tap()
         XCTAssertFalse(off.exists, "it can be taken off")
         app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        if offer.exists {
+            _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+            offer.tap()
+            if no.waitForExistence(timeout: 10) { no.tap() }
+        }
 
         // About another Mac it is Housesitter all the same, whoever else lives there.
-        app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
         let mini = app.buttons.firstLabel(containing: "Kitchen iMac")
         for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }

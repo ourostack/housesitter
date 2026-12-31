@@ -223,6 +223,18 @@ import Testing
         #expect(Fleet.gable(gone, reachedAny: true) == Fleet.Gable(words: "Can’t reach A", lines: "Can’t reach\nA", short: "Can’t reach one Mac"), "a long name gets a line of its own before it goes")
     }
 
+    @Test func anEmptyHousesitterDoesNotCountAsAMacNeedingALook() {
+        let empty = Self.macs(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#)[0]
+        let trouble = Self.macs(#"[{"name":"A","word":"Frozen","tone":"bad"},{"name":"B","word":"Off","tone":"bad"},{"name":"C","word":"Needs a look","tone":"bad"}]"#)
+        #expect(Fleet.gable(trouble + [empty], reachedAny: true).words == "3 Macs need a look")
+        #expect(Fleet.gable([empty], reachedAny: true).words == "New Housesitter: no Mac yet")
+
+        var unreachable = empty
+        unreachable.lost = true
+        #expect(Fleet.gable([unreachable], reachedAny: true).words == "Can’t reach New Housesitter")
+        #expect(Fleet.gable([unreachable, trouble[0]], reachedAny: true).words == "A: frozen")
+    }
+
     /// A Mac that says only what kind it is gets its agent's name, and no window says a name twice.
     @Test func callsAMacWhatAPersonWould() {
         let called = { (name: String, agent: String?) in
