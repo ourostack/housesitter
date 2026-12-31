@@ -8,17 +8,18 @@
 // deploys of one release end with the same folder, and deploying the live release again changes nothing. A release is not a
 // git worktree, because a cleanup of idle worktrees took both live ones away on 2026-12-21.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { judgeAgent, parseAgent } from './agent-health.mjs';
 import { TAILNET_UNAVAILABLE_EXIT } from './check-in.mjs';
 import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
 import { HANDS } from './mac-jobs.mjs';
-import { CLEANERS, KEEP_AWAKE, SWEEP } from './recovery.mjs';
+import { BUSY_MAC_JOBS, CLEANERS, KEEP_AWAKE } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -28,7 +29,7 @@ export const TARGETS = {
   shepherd: { repo: 'https://github.com/ourostack/shepherd.git', bin: 'bin/shepherd.mjs', owns: (label) => label === 'bot.ouro.shepherd' },
 };
 
-// The job `deploy <name> --install` loads. A deploy never starts or rewrites one: it would deploy the newest release again.
+// The job `deploy <name> --install` loads. A deploy never starts one, which would deploy the newest release again; it only has an old one reloaded as Interactive.
 export const updaterLabel = (name) => `bot.ouro.housesitter.deploy-${name}`;
 const UPDATERS = Object.keys(TARGETS).map(updaterLabel);
 
@@ -247,12 +248,14 @@ function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
     if (out !== body) scripts.push({ file: a, next: out });
     runsLive ||= out.includes(liveBinPath);
   }
-  // A sweep's job from before it was Interactive gets hardly any time on a busy Mac.
-  if (label === SWEEP && runsLive && !next.includes('<key>ProcessType</key>')) next = next.replace(/\s*<\/dict>\s*<\/plist>\s*$/, '\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n');
+  if (BUSY_MAC_JOBS.includes(label) && runsLive) next = asInteractive(next);
   // Keep-awake names no copy of this tool, but a deploy that took it out and was stopped still has to put it back.
   if (next === text && !scripts.length && !runsLive && !(stopped && label === KEEP_AWAKE.label)) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
 }
+
+// A job's plist as Interactive, unless somebody chose a class for it.
+const asInteractive = (text) => (text.includes('<key>ProcessType</key>') ? text : text.replace(/\s*<\/dict>\s*<\/plist>\s*$/, '\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n'));
 
 // Replaces ProgramArguments elements in place, so the argv keeps its length and order.
 export function rewriteArgs(text, pick) {
@@ -270,7 +273,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held, afterwards = launchctl === defaultLaunchctl ? startReload : () => {} } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -498,6 +501,23 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     }
   }
 
+  // This tool's hourly job from before it was Interactive, and one a stopped reload left out. Reloading a job ends its run,
+  // which this deploy may be, so a process of its own does it once this one has ended.
+  const later = [];
+  for (const label of settings.unreadable && held === undefined ? [] : UPDATERS) {
+    const file = path.join(agents, `${label}.plist`), note = reloadNote(home, label), text = readText(file);
+    if (text === null) { if (!dry) fs.rmSync(note, { force: true }); continue; }
+    if ((picked && label === updaterLabel(name)) || (label !== updaterLabel(name) && !fs.existsSync(note))) continue;
+    if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) continue;
+    const next = asInteractive(text), noted = reloading(note) ? null : readText(note), seen = launchctl(['print', `gui/${uid}/${label}`]), loaded = seen.code === 0;
+    try { if (next !== text) writeAtomic(file, next, dry); } catch (e) { jobs.push({ label, action: 'left', detail: `could not make it Interactive: ${e.message}` }); continue; }
+    if (loaded && !dry) forgetNote(note, noted);
+    if (loaded ? typeIn(seen.stdout, next) : !fs.existsSync(note)) continue;
+    later.push(label);
+    jobs.push({ label, action: dry ? 'would-reload' : 'reload-later', detail: 'it is reloaded as Interactive once no run of it is under way, so a busy Mac gives it time' });
+  }
+  if (later.length && !dry) afterwards({ home, uid, labels: later });
+
   // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
   for (const { label, keepAlive, noteText } of toRun.filter((x) => !unloaded.some((u) => u.label === x.label))) {
@@ -542,6 +562,67 @@ const isLoaded = (launchctl, uid, label) => launchctl(['print', `gui/${uid}/${la
 
 const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gui/${uid}/${label}`]); return r.code === 0 ? parseAgent(r.stdout) : { loaded: false }; };
 
+// Written by the process that reloads an updater, with its pid, while the updater may be out: another one leaves it alone
+// meanwhile, and if that process was stopped the next deploy of either tool puts the updater back.
+const reloadNote = (home, label) => path.join(releasesRoot(home), `.reloading-${label}`);
+
+// Whether another process is reloading it now. A reload takes under a minute, so an older note's pid is somebody else's by now.
+function reloading(note, own = process.pid) {
+  const pid = Number(readText(note)), at = fs.statSync(note, { throwIfNoEntry: false })?.mtimeMs;
+  if (!pid || pid === own || !at || Date.now() - at > 5 * 60_000) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+// Removes the note read before a look that found the updater loaded. One written since is about a newer reload, so it stays.
+const forgetNote = (note, read) => { if (read !== null && readText(note) === read) fs.rmSync(note, { force: true }); };
+
+// Its own session, so that neither the end of the job it reloads nor a closed terminal ends it.
+const startReload = ({ home, uid, labels }) => spawn(process.execPath, [fileURLToPath(new URL('updater-reload.mjs', import.meta.url)), home, String(uid), String(process.pid), ...labels], { detached: true, stdio: 'ignore' })
+  .on('error', (e) => console.error(`Could not start the reload of ${labels.join(' and ')}: ${e.message}. The next deploy tries again.`)).unref();
+
+/** Reloads each updater as Interactive once `parent` has ended and no run of it is under way. What a person did to one meanwhile
+ * holds, so everything is read again at each look. One still busy after `wait` ms is left for the next hour's deploy, and one
+ * that launchd would not load again is written to the deploy log. */
+export function reloadUpdaters({ home, uid, labels, parentAlive = () => false, launchctl = defaultLaunchctl, sleep = sleepSync, wait = 60 * 60_000, pid = process.pid }) {
+  let left = labels, slept = 0;
+  const nap = (ms) => { slept += ms; sleep(ms); }, errors = new Map();
+  while (left.length && slept < wait) {
+    if (!parentAlive()) left = left.filter((label) => { errors.delete(label); return !settled({ home, uid, label, launchctl, sleep: nap, pid, failed: (e) => errors.set(label, e) }); });
+    if (left.length) nap(errors.size ? 60_000 : 2000);
+  }
+  for (const [label, error] of errors) appendLog(home, { at: new Date().toISOString(), ok: false, failed: 'reload', unloaded: [{ label, command: `launchctl bootstrap gui/${uid} ${path.join(home, 'Library', 'LaunchAgents', `${label}.plist`)}` }], error });
+}
+
+// One look at an updater: true when nothing is left to do for it.
+function settled({ home, uid, label, launchctl, sleep, pid, failed }) {
+  const file = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`), note = reloadNote(home, label);
+  const noted = readText(note);
+  if (reloading(note, pid)) return false;
+  const { held, unreadable } = deploySettings(home), next = readText(file);
+  if (next === null) { fs.rmSync(note, { force: true }); return true; }
+  const off = launchctl(['print-disabled', `gui/${uid}`]);
+  if (unreadable || held?.includes?.(label) || off.code !== 0 || String(off.stdout).includes(`"${label}" => disabled`)) return true;
+  const look = () => { const p = launchctl(['print', `gui/${uid}/${label}`]), a = p.code === 0 ? parseAgent(p.stdout) : { loaded: false }; return { ...a, busy: a.running || a.starting, fine: a.loaded && typeIn(p.stdout, next) }; };
+  const a = look();
+  if (reloading(note, pid)) return false;
+  if (a.loaded) forgetNote(note, noted);
+  const cutOut = readText(note) !== null;
+  if (a.fine || (!a.loaded && !cutOut)) return true;
+  if (a.busy) return false;
+  // A stopped reload's note is replaced, never removed first, so there is always one while the updater may be out.
+  const mine = `${note}.${pid}`;
+  fs.writeFileSync(mine, String(pid));
+  try { if (cutOut) fs.renameSync(mine, note); else { fs.linkSync(mine, note); fs.rmSync(mine); } } catch (e) { fs.rmSync(mine, { force: true }); if (e.code === 'EEXIST') return false; throw e; }
+  // Since the look, another reload may have finished or taken this one over, or a person may have unloaded it.
+  const b = look();
+  if (readText(note) !== String(pid)) return false;
+  if (b.fine || b.busy || (!b.loaded && !cutOut)) { fs.rmSync(note, { force: true }); return false; }
+  const r = reloadJob({ label, file, uid, launchctl, sleep });
+  if (!r.ok) { failed(r.error); return false; }
+  fs.rmSync(note, { force: true });
+  return true;
+}
+
 // One run of an interval job on the live release. A run already under way may be the old code, so it is waited out first. One
 // that is still busy after runWait is left alone and said so: the regular check judges it when it ends.
 function runOnce({ label, uid, launchctl, sleep, runWait }) {
@@ -566,9 +647,10 @@ function argsLive(launchctl, uid, label, liveBinPath, plan) {
 const RELOADING = 'reloading ';
 
 // Whether launchd loaded the job as Interactive when its plist says so: a deploy stopped before the reload leaves the old one loaded.
-function typeLive(launchctl, uid, label, plan) {
-  if (!/<key>ProcessType<\/key>\s*<string>Interactive</.test(plan.next)) return true;
-  const type = String(launchctl(['print', `gui/${uid}/${label}`]).stdout || '').match(/^\tspawn type = (\w+)/m)?.[1];
+const typeLive = (launchctl, uid, label, plan) => typeIn(launchctl(['print', `gui/${uid}/${label}`]).stdout, plan.next);
+function typeIn(printed, plist) {
+  if (!/<key>ProcessType<\/key>\s*<string>Interactive</.test(plist)) return true;
+  const type = String(printed || '').match(/^\tspawn type = (\w+)/m)?.[1];
   return !type || type === 'interactive';
 }
 

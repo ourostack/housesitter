@@ -119,9 +119,11 @@ test('answering a plugin notice cannot request a restart or run another job', ()
 });
 
 test('--install-recovery installs only the jobs named by their own flag', () => {
-  const jobs = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents.map((a) => a.label.split('.').at(-1));
+  const agents = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents;
+  const jobs = (...flags) => agents(...flags).map((a) => a.label.split('.').at(-1));
   assert.deepEqual(jobs('--calendar-jobs'), ['calendar-jobs']);
   assert.ok(jobs().length > 5);
+  assert.match(agents('--disk-prune')[0].text, /<key>ProcessType<\/key><string>Interactive</, 'a busy Mac gives it no time otherwise');
 });
 
 test('false exemptions and blank reasons never authorize an acting command', () => {
