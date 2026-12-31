@@ -103,7 +103,7 @@ function fakeDeps(o = {}) {
     pool: () => (o.pool === undefined ? new Set() : o.pool),
     inPool: (p, dir) => p.has(dir),
     appUsers: () => o.users || [{ p: '/wt/s1', sid: 's1-session' }],
-    readUsers: async () => d.appUsers(),
+    readUsers: async () => d.appUsers().filter((r) => !log.archived.includes(r.sid)),
     usersOf: (rows, dir) => rows.filter((r) => r.p === dir).map((r) => r.sid),
     appBranches: () => new Set(o.named || []),
     repos: () => ['/r'],
@@ -550,6 +550,27 @@ test('hygiene: a session opened during a pass keeps its worktree; an unreadable 
   assert.equal(reads, 3, 'only candidates that passed the other checks are read');
   assert.equal(r.keeps['hygiene worktrees']['an unarchived app session uses it'], 1);
   assert.equal(r.keeps['hygiene worktrees']["the app's sessions could not be read"], 1);
+});
+
+test('hygiene: a fresh read notices an archived session reopened during the pass', async () => {
+  const { d, log } = fakeDeps();
+  d.readUsers = async () => [{ p: '/wt/s1', sid: 's1-session' }];
+  const r = await hygiene(HYGIENE, d, { now: NOW, dry: false });
+  assert.deepEqual(log.removed, ['/wt/done']);
+  assert.equal(r.keeps['hygiene worktrees']['an unarchived app session uses it'], 1);
+});
+
+test('realHygieneDeps: fresh users are read separately and a failed query stays unknown', async () => {
+  let rows = [{ p: '/wt/a', sid: 's' }, { p: null, sid: 'other' }], calls = 0;
+  const d = realHygieneDeps({ state: os.tmpdir(), q: async (sql) => {
+    assert.match(sql, /FROM worktrees w JOIN workspaces k/);
+    calls++;
+    return rows;
+  } });
+  assert.deepEqual(await d.readUsers(), [{ p: '/wt/a', sid: 's' }]);
+  rows = null;
+  assert.equal(await d.readUsers(), null);
+  assert.equal(calls, 2);
 });
 
 test('hygiene: what the app uses is read again within a long pass', async (t) => {
