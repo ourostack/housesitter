@@ -27,7 +27,7 @@ class Together(unittest.TestCase):
         self.looks, self.log = os.path.join(self.dir, "looks"), os.path.join(self.dir, "log")
         open(self.log, "w").close()
 
-    def look(self, out, together, wait=0.0, what="raw", takes=0.6, dies=False, patience=20):
+    def look(self, out, together, wait=0.0, what="raw", takes=0.6, dies=False, longest=45, sticks=False):
         """One look: asks after `wait`, and says when it asked, when its picture began and what it got."""
         together.wait()
         time.sleep(wait)
@@ -39,11 +39,18 @@ class Together(unittest.TestCase):
             if dies:
                 os._exit(1)
             time.sleep(takes)
+            if sticks:  # ended by its time limit, as run_group does
+                with open(self.log, "a") as f:
+                    f.write("end\n")
+                raise subprocess.TimeoutExpired("picture", takes)
             with open(self.log, "a") as f:
                 f.write("end\n")
             return b"%s %d" % (what.encode(), began)
         asked = time.monotonic_ns()
-        got = sitter.taken_together(what, take, folder=self.looks, running=runs, patience=patience)
+        try:
+            got = sitter.taken_together(what, take, folder=self.looks, running=runs, longest=longest)
+        except subprocess.TimeoutExpired:
+            got = None
         out.put((asked, got))
 
     def at_once(self, looks):
@@ -64,14 +71,14 @@ class Together(unittest.TestCase):
         return got, steps.count("begin"), most
 
     def test_eight_at_once_cost_two_pictures_and_never_two_at_a_time(self):
-        got, taken, most = self.at_once([{"takes": 2, "patience": 60}] * 8)
+        got, taken, most = self.at_once([{"takes": 2}] * 8)
         self.assertLessEqual(taken, 2)
         self.assertEqual(most, 1)
         for asked, picture in got:
             self.assertGreaterEqual(int(picture.split()[1]), asked, "a picture from before it asked")
 
     def test_eight_at_once_with_a_slow_decoder_still_take_turns(self):
-        _got, taken, most = self.at_once([{"takes": 5, "patience": 20}] * 8)
+        _got, taken, most = self.at_once([{"takes": 5}] * 8)
         self.assertEqual(most, 1)
         self.assertLessEqual(taken, 3)
 
@@ -90,7 +97,7 @@ class Together(unittest.TestCase):
             except FileNotFoundError:
                 pass
             time.sleep(0.01)
-        self.assertLessEqual(most[0], 2)
+        self.assertLessEqual(most[0], 3, "never more than there are lookers")
 
     def test_a_full_disk_costs_nobody_the_picture_they_took(self):
         os.makedirs(self.looks)
@@ -99,16 +106,6 @@ class Together(unittest.TestCase):
         with patch.object(sitter.os, "replace", side_effect=OSError(28, "No space left on device")):
             self.assertEqual(sitter.taken_together("raw", lambda: b"x", folder=self.looks, running=runs), b"x")
         self.assertEqual([n for n in os.listdir(self.looks) if ".pic" in n], [])
-
-    def test_one_that_gave_up_is_waited_for_by_nobody(self):
-        out, together = fork.Queue(), fork.Barrier(1)
-        first = fork.Process(target=self.look, args=(out, together), kwargs={"takes": 4, "patience": 0})
-        first.start()
-        time.sleep(1)
-        start = time.monotonic()
-        self.look(out, fork.Barrier(1), takes=0)
-        self.assertLess(time.monotonic() - start, 3)
-        first.join()
 
     def test_the_resident_sitter_waits_for_nobody(self):
         with patch.object(sitter, "WAITS_FOR_NOBODY", True), patch.object(sitter.sys, "platform", "linux"), patch.object(sitter, "taken_together", side_effect=AssertionError), \
@@ -129,9 +126,20 @@ class Together(unittest.TestCase):
         self.assertEqual(sorted(p.split()[0] for _asked, p in got), [b"jpeg", b"jpeg", b"raw", b"raw"])
         self.assertEqual(most, 1)
 
-    def test_nobody_waits_for_ever(self):
-        got, taken, _most = self.at_once([{"takes": 3}, {"wait": 0.1, "patience": 0.5, "takes": 0}])
-        self.assertEqual((len(got), taken), (2, 2))
+    def test_a_decoder_that_sticks_never_ends_in_one_for_everybody(self):
+        """Ouroboros's case: it is ended at its limit, just when all who waited for it might give up."""
+        start = time.monotonic()
+        got, taken, most = self.at_once([{"wait": 0.05 * n, "takes": 3, "sticks": True, "longest": 15} for n in range(8)])
+        self.assertEqual([p for _asked, p in got], [None] * 8, "each hears that there was no picture")
+        self.assertEqual(most, 1)
+        self.assertLessEqual(taken, 3)
+        self.assertLess(time.monotonic() - start, 40)
+
+    def test_a_note_too_old_to_be_true_stops_nobody(self):
+        os.makedirs(self.looks)
+        with open(os.path.join(self.looks, "%020d-%d.now" % (time.monotonic_ns() - int(50e9), os.getpid())), "w"):
+            pass  # whoever left it died, and its number is another process's now
+        self.assertEqual(sitter.taken_together("raw", lambda: b"x", folder=self.looks, running=runs), b"x")
 
     def test_where_notes_cannot_be_left_a_look_is_taken_as_before(self):
         self.assertEqual(sitter.taken_together("raw", lambda: b"x", folder="/dev/null/no"), b"x")

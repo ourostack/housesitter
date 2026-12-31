@@ -2520,12 +2520,13 @@ def alive(pid, proc="/proc"):
     return os.path.exists(os.path.join(proc, str(pid)))
 
 
-def taken_together(what, take, folder=LOOKS, patience=20, running=alive):
+def taken_together(what, take, folder=LOOKS, longest=45, running=alive):
     """One decode for everybody who asked before it began. Each look is a process of its own and its decoder holds 65 MB, so eight at
     once ran a KVM out of memory (2026-12-31, 02:22Z). Nobody holds anything here: each asker leaves a note, the one that has waited
     longest and still runs takes the picture, and the others use it if it began after they asked, so nobody gets a screen from before
-    their own click. One that has died is passed over. After `patience` seconds a look is taken alone, as before. The resident sitter
-    never comes here (WAITS_FOR_NOBODY): what it does after a restart has seconds to spare, not turns to wait."""
+    their own click. A picture that fails is shared the same way, so a stuck decoder ends in one more, not in one for everybody who
+    waited. One that has died is passed over, and so is any note older than `longest`, more than a picture can take: its decoder is
+    ended after 20 s, and waking the stream before it takes up to 10. The resident sitter never comes here (WAITS_FOR_NOBODY): what it does after a restart has seconds to spare, not turns to wait."""
     asked = time.monotonic_ns()
     mine = os.path.join(folder, "%020d-%d.ask" % (asked, os.getpid()))
     kind = hashlib.sha256(what.encode("utf-8")).hexdigest()[:8]
@@ -2539,8 +2540,9 @@ def taken_together(what, take, folder=LOOKS, patience=20, running=alive):
                 out.append((int(m[1]), m[2], os.path.join(folder, n)))
         return out
 
-    def going(ending):
-        return [n for n in notes(ending) if running(int(n[1])) or remove(n[2])]
+    def going(ending, within=1):
+        now = time.monotonic_ns()
+        return [n for n in notes(ending) if now - n[0] < within * longest * 1e9 and running(int(n[1])) or remove(n[2])]
 
     def remove(path):
         try:
@@ -2554,39 +2556,45 @@ def taken_together(what, take, folder=LOOKS, patience=20, running=alive):
     except OSError:
         return take()
     try:
-        while time.monotonic_ns() - asked < patience * 1e9:
+        while time.monotonic_ns() - asked < 3 * longest * 1e9:
             for began, of, path in notes("pic"):
                 if began >= asked and of == kind:
                     try:
                         with open(path, "rb") as f:
-                            return f.read()
+                            well, got = f.read(1), f.read()
                     except FileNotFoundError:
-                        pass
-            if not going("now") and going("ask")[0][2] == mine:
+                        continue
+                    if well != b"1":
+                        raise subprocess.TimeoutExpired("picture", longest)
+                    return got
+            # In this order: whoever begins leaves the second note before the first goes.
+            if going("ask", within=4)[0][2] == mine and not going("now"):
                 now = os.path.join(folder, "%020d-%d.now" % (time.monotonic_ns(), os.getpid()))
                 with open(now, "w"):
                     pass
                 os.unlink(mine)  # after the other note, so there is no moment in which nobody seems to be on it
+                began, got, well = time.monotonic_ns(), b"", b"0"
                 try:
-                    began, got = time.monotonic_ns(), take()
-                    if got and going("ask"):
+                    got = take()
+                    well = b"1"
+                    return got
+                finally:
+                    if going("ask", within=4):
                         path = os.path.join(folder, "%020d-%s.pic" % (began, kind))
                         try:
                             with os.fdopen(os.open(path + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
-                                f.write(got)
+                                f.write(well + got)
                             os.replace(path + ".part", path)
                         except OSError:
                             pass  # no room to share it: the others take their own, in turn
-                    return got
-                finally:
                     remove(now)
             time.sleep(0.1)
-        remove(mine)  # it serves nobody any more, so nobody waits for it
+        remove(mine)  # never seen to come to this
         return take()
     finally:
         remove(mine)
         # A picture begun before the oldest of those still asking is no use to anybody. Each is 5 MB of memory.
-        oldest = min((when for when, _pid, _path in going("ask")), default=None)
+        oldest = min((when for when, _pid, _path in going("ask", within=4)), default=None)
         for ending in ("pic", r"pic\.part"):
             for began, _of, path in notes(ending):
                 if oldest is None or began < oldest:
