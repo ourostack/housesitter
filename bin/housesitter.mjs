@@ -222,7 +222,7 @@ async function watchKvm(mac) {
   const n = mac.notify || {};
   const send = (title, body, { email }) => Watch.sendNtfy(n, title, body, { email, token: email ? store.get(n.token || defaultRefs(name).ntfy) : null });
   const tick = async () => {
-    const out = await Watch.watchOnce({ name, by, notify: n, ask, send, state: Watch.loadState(sp), now: Date.now(), silentMin, test, probe: opt.once && !fs.existsSync(agent) });
+    const out = await Watch.watchOnce({ name, by, notify: n, ask, send, state: Watch.loadState(sp), now: Date.now(), silentMin, test, probe: opt.once && !fs.existsSync(agent), session: Watch.sessionReport });
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, JSON.stringify(out.state, null, 2));
     const line = `${new Date().toISOString()} ${out.ok ? `ok via ${out.state.last_via || 'ssh'}` : `silent (${out.why})`}${out.said ? `; said ${out.said}: ${out.state.last_result}` : ''}`;
@@ -996,14 +996,17 @@ async function main() {
     let target;
     try { target = Secrets.secretTarget(name, which, m); } catch (e) { throw new Refusal(e.code, e.message); }
     const fake = opt.fake ? Secrets.fakeSecretDeps() : null;
-    const store = fake ? fake.store : secretStore();
+    const kvmOnly = target.kind === 'kvm-only';
+    if (kvmOnly && !opt.kvm) throw new Refusal('input-invalid', `only the KVM keeps the second login's password: housesitter secret ${name} ${which} --kvm`);
+    let store = kvmOnly ? null : fake ? fake.store : secretStore();
     if (fake) say('REHEARSAL (a pretend Keychain and KVM; nothing leaves this computer)');
-    if (process.stdin.isTTY) { process.stderr.write(`${which} for ${name} (input hidden)${opt.kvm ? ', or Return alone to send the Keychain\'s copy' : ''}, then Return: `); spawnStty('-echo'); }
+    if (process.stdin.isTTY) { process.stderr.write(`${which} for ${name} (input hidden)${opt.kvm && !kvmOnly ? ', or Return alone to send the Keychain\'s copy' : ''}, then Return: `); spawnStty('-echo'); }
     const raw = await new Promise((res) => { let b = ''; process.stdin.on('data', (d) => { b += d; if (process.stdin.isTTY && b.includes('\n')) { process.stdin.pause(); res(b); } }); process.stdin.on('end', () => res(b)); });
     if (process.stdin.isTTY) { spawnStty('echo'); process.stderr.write('\n'); }
     const value = raw.replace(/\r?\n$/, '');
-    if (!value && !opt.kvm) throw new Refusal('input-invalid', `nothing on stdin: type ${which} for ${name}, then Return (it is never echoed)`);
-    if (value) {
+    if (kvmOnly) store = { get: () => value };
+    if (!value && (!opt.kvm || kvmOnly)) throw new Refusal('input-invalid', `nothing on stdin: type ${which} for ${name}, then Return (it is never echoed)`);
+    if (value && !kvmOnly) {
       store.set(target.ref, value);
       if (!fake) {
         updateMac(name, (c) => { if (which === 'mac-password') c.mac_password = target.ref; if (which === 'kvm-admin') { c.kvm = c.kvm || {}; c.kvm.admin_password = target.ref; } if (which === 'outbox-token' && c.outbox) c.outbox.token = target.ref; if (which === 'ntfy-token' && c.notify) c.notify.token = target.ref; if (which === 'apple-account') c.apple_account = target.ref; });
@@ -1139,7 +1142,7 @@ async function main() {
   if (cmd === 'proof') return proof(mac);
 
   if (cmd === 'forget') {
-    if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password, the outbox token and the plug's password from ${name}'s KVM and stops the sitter. If it has a plug, run housesitter plug ${name} wifi first, which keeps the password on this Mac; without it the plug needs its button held for 10 seconds before it can be set up again. Run again with --yes.`);
+    if (!opt.yes) throw new Refusal('input-invalid', `This wipes the Mac's password, the KVM's admin password, the outbox token, the plug's password and a second login's password from ${name}'s KVM and stops the sitter. If it has a plug, run housesitter plug ${name} wifi first, which keeps the password on this Mac; without it the plug needs its button held for 10 seconds before it can be set up again. Run again with --yes.`);
     const sh = sitterSsh(mac);
     const r = await sh(`python3 /etc/kvmd/user/housesitter/sitter.py forget && (systemctl disable --now housesitter 2>/dev/null || { python3 /etc/kvmd/user/housesitter/sitter.py cron-heal remove >/dev/null 2>&1; /etc/init.d/S99housesitter stop; }; true)`);
     if (r.status !== 0) throw new Refusal('action-failed', sshWhy(r, 'forget'));
@@ -1174,6 +1177,17 @@ async function main() {
       const [gx, gy] = [Number(rest[0]), Number(rest[1])];
       if (!(gx > 0 && gx < 1 && gy > 0 && gy < 1)) throw new Refusal('input-invalid', '--grid needs your account tile as two fractions of the screen, like --grid 0.48 0.87 (x then y, from housesitter screenshot)');
       grid = ` --grid ${gx} ${gy}`;
+    }
+    if (opt['switch-to'] !== undefined) {
+      const spot = rest.map(Number);
+      if (opt.grid || opt.filevault || !['second', 'agent'].includes(opt['switch-to']) || ![0, 4].includes(spot.length) || !spot.every((v) => v > 0 && v < 1)) {
+        throw new Refusal('input-invalid', `--switch-to second or --switch-to agent, on its own at that login's password form; or, with the user menu open, with the menu's name and the person's name in it as four fractions of the screen, like --switch-to second 0.9 0.01 0.9 0.08 (from housesitter screenshot ${name})`);
+      }
+      const t = await sitterSsh(mac)(onSitter(mac, `learn-prompt --switch-to ${[opt['switch-to'], ...spot].join(' ')}`));
+      if (t.status !== 0) throw new Refusal(t.status === 2 ? 'input-invalid' : 'action-failed', sshWhy(t, 'learn-prompt'));
+      const { left } = JSON.parse(String(t.stdout).trim().split('\n').at(-1));
+      if (json) emit({ ok: true, left }); else say(`learned. ${left.length ? `${left.length} of 4 screens still to teach; housesitter doctor ${name} names the next` : `All 4 screens are taught; housesitter doctor ${name} says whether anything else is missing`}.`);
+      return 0;
     }
     const r = await sitterSsh(mac)(onSitter(mac, `learn-prompt${opt.filevault ? ' --filevault' : ''}${grid} taught over SSH by an operator who saw the screen`));
     if (r.status !== 0) throw new Refusal(r.status === 2 ? 'input-invalid' : 'action-failed', sshWhy(r, 'learn-prompt'));

@@ -4,6 +4,8 @@
 // after `silentMin` minutes of silence, and one when the sitter is back. Same channel as the sitter (ntfy, and email
 // through it), same daily email cap: the Mac's sends are handed to the sitter's ledger when it answers again.
 
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,6 +54,31 @@ export function outboxAsk({ readStatus, beatMin = 10 }) {
   };
 }
 
+const read = (cmd, args, input) => {
+  const r = spawnSync(cmd, args, { input, encoding: 'utf8', timeout: 10000, maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0) throw new Error(`${path.basename(cmd)} failed: ${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 120)}`);
+  return r.stdout;
+};
+
+// Which of the Mac's logins is in front, and is the second one open: what the sitter needs to open it after a restart and
+// come back. The boot id, because the boot time moves when the clock is set. Read only; no name leaves the Mac.
+export function sessionReport(second, { run = read, me = os.userInfo().username } = {}) {
+  const logins = JSON.parse(run('/usr/bin/plutil', ['-extract', 'IOConsoleUsers', 'json', '-o', '-', '-'], run('/usr/sbin/ioreg', ['-n', 'Root', '-d1', '-a'])));
+  const name = (l) => (l.kCGSessionLoginDoneKey === true ? l.kCGSSessionUserNameKey : null);
+  const front = logins.filter((l) => l.kCGSSessionOnConsoleKey === true).map(name).find(Boolean);
+  const idle = /"HIDIdleTime"\s*=\s*(\d+)/.exec(run('/usr/sbin/ioreg', ['-c', 'IOHIDSystem', '-d', '4', '-r', '-k', 'HIDIdleTime']));
+  if (!idle) throw new Error('ioreg gave no idle time');
+  const id = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(run('/usr/sbin/ioreg', ['-r', '-d1', '-c', 'IOPlatformExpertDevice']));
+  if (!id) throw new Error('ioreg gave no id for this Mac');
+  return {
+    mac: crypto.createHash('sha256').update(id[1]).digest('hex').slice(0, 16),
+    boot: run('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']).trim(),
+    front: !front ? 'login' : front === me ? 'agent' : front === second ? 'second' : 'other',
+    open: logins.some((l) => name(l) === second),
+    idle: Math.floor(Number(idle[1]) / 1e9),
+  };
+}
+
 // ntfy, as the sitter sends it (device/sitter.py notify): the email and the account token ride together, and a refused
 // email never costs the push.
 export async function sendNtfy(n, title, body, { email = null, token = null, fetchFn = fetch } = {}) {
@@ -70,11 +97,13 @@ export async function sendNtfy(n, title, body, { email = null, token = null, fet
 }
 
 // One minute of the watch. Pure but for `ask` (SSH to the sitter) and `send` (the message); returns the new state.
-export async function watchOnce({ name, by, notify, ask, send, state = {}, now = Date.now(), silentMin = SILENT_MIN, test = false, probe = false, emailPerDay }) {
+export async function watchOnce({ name, by, notify, ask, send, state = {}, now = Date.now(), silentMin = SILENT_MIN, test = false, probe = false, emailPerDay, session = null }) {
   const s = { ...state, sent: [...(state.sent || [])] };
   const pending = s.sent.filter((e) => !e.reported && now - e.at < DAY);
-  let answer = null;
-  try { answer = await ask({ by, ...(test || probe ? { probe: true } : {}), sent: pending.map(({ at, title, emailed, test: t }) => ({ at, title, emailed, test: t })) }); } catch (e) { s.last_error = String(e.message || e).slice(0, 160); }
+  let answer = null, logins = null;
+  // The sitter names the second login in its answer, if it keeps one open: the next check-in then says how the logins are.
+  if (s.second_login && session) try { logins = session(s.second_login); } catch (e) { s.session_error = String(e.message || e).slice(0, 160); }
+  try { answer = await ask({ by, ...(test || probe ? { probe: true } : {}), ...(logins ? { session: logins } : {}), sent: pending.map(({ at, title, emailed, test: t }) => ({ at, title, emailed, test: t })) }); } catch (e) { s.last_error = String(e.message || e).slice(0, 160); }
   const f = fresh(answer, now);
   // A gap in the watch's own checks (the Mac asleep, restarting, off) is not the KVM's silence: start counting again.
   if (s.last_check_at && now - s.last_check_at > 150000) s.silent_since = null;
@@ -98,6 +127,8 @@ export async function watchOnce({ name, by, notify, ask, send, state = {}, now =
     s.last_ok_at = now;
     s.last_error = null;
     if (answer.via) s.last_via = answer.via;
+    if (answer.via !== 'outbox') s.second_login = answer.second_login || null;
+    if (logins || !s.second_login) delete s.session_error;
     for (const e of s.sent) if (pending.some((p) => p.at === e.at)) e.reported = true;
     if (answer.emails_today != null) { s.sitter_emails_today = answer.emails_today; s.sitter_emails_today_at = now; }
     let said = null;

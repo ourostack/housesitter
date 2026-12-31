@@ -40,7 +40,7 @@ housesitter adopt <mac> --address <ip>   set up a new KVM next to <mac>: three c
     [--this-mac] [--outbox] [--dry-run] [--fake]
                                          also update an existing older Housesitter plugin; leave its agent running.
                                          A plugin failure returns nonzero but does not block sitter startup or hardening.
-housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account|<name>> [--kvm] [--fake]
+housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account|second-login|<name>> [--kvm] [--fake]
                                          store a secret (read from stdin, no echo) in this Mac's Keychain; any <name> of
                                          lower-case letters, digits and dashes (like setup-password) is housesitter/<mac>-<name>.
                                          --kvm also seals it on the KVM over SSH stdin (with nothing on stdin, the Keychain's
@@ -114,6 +114,8 @@ housesitter learn-prompt <mac> --i-see-the-field --filevault  teach FileVault du
 housesitter learn-prompt <mac> --i-see-the-field  teach the lock screen (see Password lessons below)
 housesitter learn-prompt <mac> --i-see-the-field --grid <x> <y>  the login window's list of users: x y is your
                                          account's tile, as fractions of the screen (0.48 0.87)
+housesitter learn-prompt <mac> --i-see-the-field --switch-to <second|agent> [<menu x> <menu y> <person x> <person y>]
+                                         a screen on the way to a second login and back (see Keep a second login open below)
 housesitter power-cycle <mac> --attended  you have looked: skip the frozen-desktop check (never the budgets)
 
 housesitter ls <mac>                     the Mac as state + the actions available now (Ouro Reins)
@@ -213,5 +215,30 @@ From three frames it keeps only drawn text: pixels brighter than what is on both
 macOS can hide the password field until a key is pressed, and Shift is not enough: where the taught hint is in its place and the field is not, the sitter presses Backspace, which shows the field and types nothing, and looks again. It presses that key on no other screen, and types the password only once the field shows.
 
 Lessons from before 0.3.32 are still read. One learned from marked rectangles can hold bits of the wallpaper, and one learned from bright pixels can hold the avatar: teach those screens again. A new lesson replaces the bright-pixel ones for its screen. The watch-only SSH key can't teach.
+
+## Keep a second login open
+
+Two people can use one Mac: the agent works in its login while yours stays open behind it. A restart closes yours. With this on, the sitter opens it again after a restart, then brings the agent's desktop back to the front. It's off until you name the second login, and it's tested only against a pretend Mac so far ([what's verified](../README.md#whats-verified)).
+
+**It acts once per restart, and only on screens you taught it.** It waits until the agent's desktop is in front and nobody has touched the Mac for a minute. It picks the second person in the user menu, types their password once, and comes back the same way with the agent's password. A login you close yourself stays closed until the next restart. A password that didn't open the login is never typed again; store it again, and it's used after the next restart. If both logins aren't open in the end, or it's still waiting after half an hour, you get a message with the step that failed and what to run.
+
+**It opens nothing in the second login and reads nothing there.** From the moment it leaves the agent's desktop until it sees it again, it takes no screenshot for anybody and refuses clicks and keys. If it can't come back, that stays so until somebody switches back to the agent's login at the Mac, or the Mac restarts.
+
+Set it up with the second person there, because it needs their password and shows their desktop. You click and type at the Mac itself, or through the KVM's own web page.
+
+1. In both logins, show Fast User Switching in the menu bar as each person's name (System Settings > Menu Bar). The sitter tells the logins apart by those names. Give both logins the same display resolution, because it learns pictures of one size.
+2. On the computer you run Housesitter from, add `"second_login": "<their short name>"` to the Mac's entry in `~/.config/housesitter/config.json`, and run `housesitter adopt <mac>`. `whoami` in their login prints the short name.
+3. Store their password: `housesitter secret <mac> second-login --kvm`. They type it; it isn't shown, and only the KVM keeps it.
+4. Teach the four screens in this order. Run `housesitter screenshot <mac>` before each command, and give each position as a fraction of the picture from its top left: in a picture 1280 wide, 1165 across is `0.91`.
+   - On the agent's desktop, click its name in the menu bar so the menu is open: `housesitter learn-prompt <mac> --i-see-the-field --switch-to second <menu x> <menu y> <person x> <person y>`, with the middle of the name in the menu bar, then the middle of the second person's name in the open menu. The sitter closes the menu.
+   - Open the menu again and pick the second person. At their empty password field: `housesitter learn-prompt <mac> --i-see-the-field --switch-to second`
+   - They log in and open the menu on their desktop: the same command with `--switch-to agent` and the four positions, now with the agent's name in the open menu.
+   - They open the menu again and pick the agent. At the agent's empty password field: `housesitter learn-prompt <mac> --i-see-the-field --switch-to agent`
+5. If you haven't taught the list of users yet, press Escape there and teach it with the agent's tile: `housesitter learn-prompt <mac> --i-see-the-field --grid <x> <y>`. A refused password can end on that list.
+6. Log the agent in. On that Mac, in the agent's login, run `housesitter watch-kvm <mac> --install` with an up-to-date Housesitter ([what that needs](../README.md#who-watches-the-kvm)). Its check-in says which logins are open. If another computer runs this Mac's watch too, `housesitter doctor <mac>` says which one the sitter goes by.
+
+Give the check-in three minutes, then run `housesitter doctor <mac>`. It names whatever is still missing, and says "both logins are open" when nothing is. Then restart the Mac once and watch its own screen without touching the mouse or keyboard: the second login should open and the agent's desktop come back within a few minutes.
+
+To turn it off, set `"second_login": null` and run `housesitter adopt <mac>`. The KVM then deletes their password and the four lessons. If their desktop is in front at that moment, pictures and input stay refused until it no longer is.
 
 Add `--json` to any command for machine output. `version --json` returns `{"version":"..."}` and `tailnet-policy --json` returns `{"policy":"..."}`, with the full policy text. The config file is `~/.config/housesitter/config.json`, or `$HOUSESITTER_CONFIG`.

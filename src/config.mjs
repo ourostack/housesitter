@@ -11,6 +11,7 @@
 //       "user_names": ["Ada"],                                    // what the FileVault screen shows, to read it
 //       "unlock_lock_screen": false,                              // or "on_request" (an agent's want-desktop) or true
 //       "memory_dialog_close_via_kvm": false,                     // true: its KVM's mouse closes macOS's out-of-memory box where nothing may use Accessibility; only for the Mac it is set on
+//       "second_login": "ada",                                    // optional: another account's short name, opened after a restart and left open (docs/usage.md, "Keep a second login open")
 //       "power":  { "kind": "command", "cycle": "…" },            // optional: a relay of your own, or "fingerbot"; a smart plug is set up on the KVM (housesitter plug <mac> adopt)
 //       "health": { "kind": "json_age", "url": "https://…/heartbeat.json", "field": "at", "max_age_min": 3 },  // or { "host", "port" }
 //       "notify": { "kind": "ntfy", "url": "https://ntfy.sh/<your topic>", "email": "you@example.com" },  // or webhook; email needs an ntfy.sh account token
