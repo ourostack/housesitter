@@ -75,7 +75,6 @@ async function permitted(address, { copy, proof }) {
 // an hour while its agent answers people, and its own KVM watches for a dead one. `no` is when a copy last said it can't, and
 // `at` when that began.
 const saysNo = ({ no, unknown }, now) => !unknown && now - no < FRESH_MS;
-const lastWord = ({ at, unknown = 0 }) => Math.max(at, unknown);
 
 // The one alarm belongs to the earliest change. If the whole house stopped checking in,
 // wait for the house alarm, not a cascade of notices about agents that lost power with it.
@@ -85,7 +84,7 @@ function nextNotice({ seen, told, resumed = 0, agents = {} }, now) {
   for (const [agent, { copies, alerted, unsure, retry = 0, retired = 0 }] of Object.entries(agents)) {
     const reports = Object.values(copies);
     const down = reports.filter((r) => saysNo(r, now)).map((r) => r.at);
-    const deadline = Math.max(resumed, retired, Math.min(...down), ...reports.map((r) => r.unknown ?? 0)) + AGENT_MS;
+    const deadline = Math.max(resumed, retired, ...down, ...reports.map((r) => r.unknown ?? 0)) + AGENT_MS;
     const back = alerted && reports.some((r) => r.ready && !r.unknown && now - r.at < FRESH_MS);
     if (!back && ((alerted && !unsure) || !down.length)) continue;
     const at = Math.max(retry, back ? now : deadline);
@@ -135,7 +134,7 @@ export class House {
       const last = a?.copies[report.copy];
       if (last) {
         // Retiring today's only answering copy doesn't mean nobody answered yesterday.
-        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : lastWord(last));
+        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : last.unknown ?? (last.ready ? last.at : 0));
         delete a.copies[report.copy];
         if (!Object.keys(a.copies).length) delete agents[report.agent];
         await this.storage.put('agents', agents);

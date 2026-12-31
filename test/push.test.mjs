@@ -109,7 +109,7 @@ test('a Mac that is mostly silent does not put off the notice for one that keeps
   const { pass } = houses(t), calls = apple(t, () => new Response());
   const address = await register();
   await post(here(address));
-  for (let i = 0; i < 16; i++) { await report(address, '1', false); if (i % 7 === 0) await report(address, '2', false); await pass(1); }
+  for (let i = 0; i < 18; i++) { await report(address, '1', false); if (i % 7 === 0) await report(address, '2', false); await pass(1); }
   assert.deepEqual(kinds(calls), ['unavailable']);
 });
 
@@ -375,7 +375,7 @@ test('one answering copy suffices, including through a short update; another age
     await report(address, '2', true);
     await pass(1);
   }
-  for (let i = 0; i < 13; i++) {
+  for (let i = 0; i < 14; i++) {
     await report(address, '1', false);
     await report(address, '2', false);
     await pass(1);
