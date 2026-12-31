@@ -337,6 +337,28 @@ export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) 
   return r.status === 0 && String(r.stdout || '').trim() === '1';
 }
 
+/**
+ * How the turn for this message stands, for a caller whose own `run-turn` ended first (a restart, or a pause for approval):
+ * 'answered' (its session's last saved message ends its answer), 'rested' (it chose silence), 'approval', 'refused', 'abandoned', 'stopped', 'running', or null when
+ * that can't be read. The session must hold no other turn.
+ */
+export function turnEnding(agent, id, session, { home = os.homedir(), run = spawnSync } = {}) {
+  const sql = `select case
+    when exists (select 1 from control_flags where name = 'turn-refused:' || t.inbound_key and value = 1) then 'refused'
+    when t.status = 'abandoned' then 'abandoned'
+    when t.status = 'completed' and t.last_error is not null then 'stopped'
+    when exists (select 1 from approvals where session_id = '${session}') then 'approval'
+    when t.status = 'completed' and exists (select 1 from runtime_blobs b where b.key = 'session_history:${session}'
+      and json_extract(b.body, '$[#-1].role') = 'assistant'
+      and not exists (select 1 from json_each(b.body, '$[#-1].content') c where json_extract(c.value, '$.type') = 'tool_use')) then 'answered'
+    when t.status = 'completed' and exists (select 1 from runtime_blobs b, json_each(b.body, '$[#-1].content') r, json_each(b.body, '$[#-2].content') c
+      where b.key = 'session_history:${session}' and json_extract(r.value, '$.type') = 'tool_result' and not coalesce(json_extract(r.value, '$.is_error'), 0)
+      and json_extract(c.value, '$.name') = 'rest' and json_extract(c.value, '$.id') = json_extract(r.value, '$.tool_use_id')) then 'rested'
+    else 'running' end from turn_attempts t where t.inbound_key = '${id}'`;
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), sql], { encoding: 'utf8', timeout: 5000 });
+  return r.status === 0 && String(r.stdout || '').trim() || null;
+}
+
 /** Acceptance order, not turn completion order. An incomplete or unreadable journal gives no ordering. */
 export function receiptOrder(agent, ids, { home = os.homedir(), run = spawnSync } = {}) {
   const keys = ids.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
