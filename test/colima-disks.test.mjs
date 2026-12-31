@@ -211,7 +211,7 @@ test('job mentions leave unrelated retained counts and bytes visible in ordinary
       assert.deepEqual([...f.permissions], grants, label);
       assert.deepEqual(snapshot(), before, label);
       assert.equal(rows.length, mode === 'preview' ? 0 : 1, label);
-      assert.equal(writes.filter((w) => w.at === f.d.now()).length, rows.length, label); // those saved on the way keep the last run's time
+      assert.equal(writes.at(-1)?.at, rows.length ? f.d.now() : undefined, label); // it also saves after each stage
       if (rows.length) assert.deepEqual(rows[0].colima, row.colima, label);
       if (count) assert.match(lines.join('\n'), new RegExp(`kept ${count} Colima data disk${count === 1 ? '' : 's'}`), label);
       assert.doesNotMatch(JSON.stringify([row, lines]), /leftover-|colima-work|colima-stopped|colima-attached|colima-open|test-vault/, label);
