@@ -10,6 +10,7 @@ import path from 'node:path';
 import { localV2, which } from './peer-watch.mjs';
 import { loadConfig } from './config.mjs';
 import { hasIt, receiptOrder } from './check-in.mjs';
+import { authorizedPromptTell, promptDelivery } from './prompt-delivery.mjs';
 
 export const incidentsDir = (home = os.homedir()) => path.join(home, 'Library', 'Logs', 'housesitter', 'incidents');
 
@@ -132,7 +133,7 @@ function pendingNotice(state, scope, identity) {
 
 export function realTell(options = {}) {
   const { state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
-    messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = options;
+    recipient, promptExecute, messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = options;
   const log = (row) => {
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`); } catch { /* the log is a courtesy */ }
   };
@@ -140,7 +141,27 @@ export function realTell(options = {}) {
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
   const scopeOf = (scope, quiet) => [agent, scope, quiet, notice === undefined ? NOTICE : notice];
-  const tell = async (text, { logged = text, quiet = logged !== text, inboundKey, noticeId = text, noticeScope = noticeId } = {}) => {
+  const tell = async (text, { logged = text, quiet = logged !== text, inboundKey, noticeId = text, noticeScope = noticeId,
+    actionable = false, informational = false, promptGuard } = {}) => {
+    if (actionable) {
+      let route = recipient;
+      if (route === undefined) {
+        try { route = loadConfig().prompt_delivery; } catch { return { ok: false, blocked: true, error: 'Prompt delivery held: configuration could not be read; no trust was changed' }; }
+      }
+      const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute,
+        reserve: (program, refused) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex'), promptGuard, refused),
+      })(text, { inboundKey });
+      try {
+        fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+        fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.ok, text: logged === text ? 'Prompt episode notice (content not kept)' : logged, error: r.error, inboundKey })}\n`, { mode: 0o600 });
+      } catch { /* the log is a courtesy: failing here would lose the result, and with it the ordinary notice */ }
+      if (!r.ok) console.error(r.error);
+      return r;
+    }
+    if (informational) { // sent without NOTICE: this one asks to be passed on
+      // Under the prompt's own key, this would make the agent drop a later request to act on it as a repeat.
+      inboundKey = inboundKey && `housesitter-prompt-information:${noticeHash(inboundKey)}`;
+    }
     const ouro = findOuro(home);
     let r = { code: 1, stderr: 'the ouro CLI was not found' };
     let deliveryKey;
@@ -159,7 +180,7 @@ export function realTell(options = {}) {
           try { taken ||= has(key) === true; } catch { unreadable = true; }
           return taken;
         };
-        r = accepted() ? { code: 0 } : await turn({ agent, text, state, notice, home, quiet, inboundKey: key, accepted, why: WHY, ...(quiet ? { session: 'housesitter-private' } : {}) });
+        r = accepted() ? { code: 0 } : await turn({ agent, text, state, notice: informational ? null : notice, home, quiet, inboundKey: key, accepted, why: WHY, ...(quiet ? { session: 'housesitter-private' } : {}) });
         if (accepted()) {
           r = { code: 0 };
           pending?.received();
@@ -174,7 +195,7 @@ export function realTell(options = {}) {
     const detail = String(r.stderr || '').trim().slice(0, 200) || (usingV2 ? 'no receipt from ouro-v2' : `ouro msg exited ${r.code}`);
     const error = r.code === 0 ? null : detail;
     log({ ok: r.code === 0, text: logged, ...(deliveryKey ? { inboundKey: deliveryKey } : {}), note: r.code === 0 && r.stderr ? detail : undefined, error: error ?? undefined });
-    return { ok: r.code === 0, error };
+    return { ok: r.code === 0, error, ...(informational && r.code !== 0 && r.timedOut ? { timedOut: true } : {}) };
   };
   // A retired failure can be accepted late. Observe it without sending obsolete news again.
   tell.received = (inboundKey) => {

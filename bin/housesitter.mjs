@@ -39,6 +39,7 @@ import * as OsUp from '../src/os-update.mjs';
 import * as Agents from '../src/agent-health.mjs';
 import * as AfterBoot from '../src/after-boot.mjs';
 import * as Prompts from '../src/prompts.mjs';
+import { startPromptJob } from '../src/prompt-job.mjs';
 import { lastPicture, saveShot, sweepShots } from '../src/shots.mjs';
 import * as CalendarJobs from '../src/calendar-jobs.mjs';
 import * as Rec from '../src/recovery.mjs';
@@ -64,6 +65,9 @@ import * as KvmVault from '../src/kvm-vault.mjs';
 import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
 import * as SetUp from '../src/set-up.mjs';
+
+// This Mac's name in the config, where the config has a KVM for it.
+const ownKvm = (cfg) => { const own = macName(os.hostname(), cfg); return cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null; };
 
 // Node won't strip types under node_modules. A clone or deployed release needs neither loader API.
 async function npmKitHook() {
@@ -470,27 +474,32 @@ async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, send
   }
   // On a new Mac the check-in can save prompts and phones before saveConfig makes their folder.
   fs.mkdirSync(path.dirname(phones), { recursive: true, mode: 0o700 });
-  const promptsFile = path.join(path.dirname(silentKvmsPath()), 'check-in-prompts.json'), seen = Prompts.savedPrompts(promptsFile);
-  const { up, say: prompts, unread } = opt.uninstall ? { up: [], say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { up: seen, say: [], unread: true }; }); // what was told stays told
-  const keepPrompts = (now, was) => { if (JSON.stringify(now) !== JSON.stringify(was)) fs.writeFileSync(promptsFile, JSON.stringify(now)); };
-  keepPrompts(up, seen);
+  // Prompts that cannot be saved look new at every check, so the page would never name one: a second place to save them.
+  const promptFiles = [path.dirname(silentKvmsPath()), Copilot.stateDir()].map((d) => path.join(d, 'check-in-prompts.json'));
+  const { file: saveTo, refused } = opt.uninstall ? { file: promptFiles[0], refused: [] } : Prompts.whereToSave(promptFiles);
+  if (refused.length) console.error(`Open prompts cannot be saved: ${refused.join('; ')}. ${saveTo ? `They are saved in ${saveTo} for now` : 'The page cannot say which are waiting'}. Make the file writable for this user`);
+  const promptsFile = saveTo ?? promptFiles[0], seen = Prompts.savedPrompts(promptsFile);
+  // Only the worker below reads words, since each read may open a tab in Orca. A box it has not read yet counts as waiting.
+  const { say: prompts } = opt.uninstall ? { say: [] } : await Prompts.openPrompts(seen, { ...Prompts.realDeps({}), words: async () => null, loginSession: undefined, looked: Prompts.lookedAt(Copilot.stateDir()) }).catch((e) => { console.error(`the windows could not be read, so an open prompt is not reported: ${e.message}`); return { say: [] }; });
   // Only --install and the job add a cleaner: a check-in by hand never installs one.
   const cleaner = opt.uninstall ? null : await (opt.install || job ? keepCleaner({ job: sweepJob() }) : diskCleaner());
   if (cleaner?.added) say("✓ build-sweep now cleans idle build output off this Mac's disk by itself (housesitter build-sweep --dry-run lists what it would remove)");
   if (cleaner?.failed) console.error(`build-sweep, which cleans this Mac's disk, was not added: ${cleaner.failed}. Run housesitter doctor on this Mac`);
-  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[opt.uninstall ? null : pushLineFinding(mac)].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
+  const rec = CheckIn.record({ fleet, prompts: opt.uninstall ? prompts : [...prompts, ...(saveTo ? [] : ['it cannot save which prompts are open, so one may be waiting on its screen']), ...await Memory.memoryProblems(Copilot.stateDir()), ...shepherdProblems(await shepherdJob(), path.join(Copilot.stateDir(), 'shepherd-updates.json')), ...[opt.uninstall ? null : pushLineFinding(mac)].filter(Boolean)], freeGb: diskAgent && agentKnows(Copilot.stateDir()) ? undefined : CheckIn.diskFreeGb(), sleeps: CheckIn.maySleep(), gone: !!opt.uninstall, cleaner, spotlight: fleet.kind === 'work' ? null : spotlightProblem() });
   const answers = await CheckIn.checkIn({ ...rec, ...(house ? { house, watch_agent: !!fleet.agent } : {}), ...(!opt.uninstall && CheckIn.takes(fleet.tell) ? { takes: true } : {}) }, kvms,
     { fetchFn: net.fetchFn, onAsked: (kvm, asked, started) => sending?.answer(kvm, asked, started, net) });
   if (!sending && fleet.tell && !opt.uninstall) await shareAsked(fleet.tell, rec.agent, path.dirname(phones))(answers, net);
   const told = answers.map(({ house: _, asked: __, ...t }) => t);
   const allPhones = house ? CheckIn.housePhones(known, answers) : [];
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
-  // After the check-in, which must not wait for the log or the screen.
-  const open = job && !opt.uninstall && !unread ? await Prompts.closeAbandoned(up, { log: (l) => console.log(`${new Date().toISOString()} ${l}`) }) : up;
-  keepPrompts(open, up);
+  // The worker owns prompt snapshots and delivery; a slow login lookup cannot delay this job's next run.
+  if (!opt.uninstall) {
+    try {
+      startPromptJob(Copilot.stateDir(), { kind: 'check-in', file: promptsFile, name: rec.name,
+        kvm: ownKvm(cfg), agent: fleet.tell, close: job });
+    } catch (e) { console.error(`Could not start prompt observation: ${e.message}; the next check-in will try again`); }
+  }
   if (fleet.tell && !opt.uninstall) {
-    const own = macName(os.hostname(), cfg);
-    if (!unread) keepPrompts(await Prompts.tellOfPrompts(open, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }), { name: rec.name, kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null }), open);
     const f = silentKvmsPath();
     const before = Watch.loadState(f);
     const after = await CheckIn.tellOfSilence(kvms, before, Rec.realTell({ state: Copilot.stateDir(), agent: fleet.tell, notice: null }));
@@ -519,7 +528,9 @@ async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, send
   if (!told.length && !opt.quiet) say(`No KVM on this tailnet yet: nothing online is tagged ${CheckIn.TAG}. This Mac checks in with one as soon as it joins (docs/tailscale.md)`);
   // Last, so that a Worker nobody can reach never keeps this Mac on the page or its jobs in place.
   if (opt.uninstall && !retired) throw new Refusal('action-failed', "this Mac no longer checks in, but your iPhone may still hear that its agent can't answer: the Worker did not confirm that this copy is gone. Run housesitter fleet check-in --uninstall again when it is online");
-  return told.every((t) => t.ok) && spotlight?.ok !== false && marks?.ok !== false && line?.ok !== false ? 0 : 1;
+  // A launchd job's other failures end in 0 because they were told. This one reached nobody, so agent-health has to see it.
+  if (job && !saveTo && !told.some((t) => t.ok)) throw new Refusal('action-failed', 'open prompts cannot be saved, and no KVM took the check-in that says so');
+  return told.every((t) => t.ok) && saveTo && spotlight?.ok !== false && marks?.ok !== false && line?.ok !== false ? 0 : 1;
 }
 
 // build-sweep's launchd job, which `build-sweep --install` and a check-in both add.
@@ -655,6 +666,12 @@ async function restartCopilot() {
   }
   const promptsPass = async (hold = false) => {
     try {
+      if (!opts.dry_run) {
+        let kvm = null;
+        try { kvm = ownKvm(loadConfig()); } catch { /* an unreadable config also holds the actionable message, the only one that names the KVM */ }
+        startPromptJob(stateDir, { kind: 'heartbeat', hold, kvm });
+        return { action: 'pending', problems: [] };
+      }
       const p = await Prompts.pass({ state: stateDir, hold, dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } });
       for (const why of p.problems) console.error(`housesitter: could not read the windows: ${why}`);
       return p;
