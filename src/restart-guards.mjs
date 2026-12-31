@@ -216,7 +216,7 @@ function toCome(sentence) {
 // anything else settle nothing, and a wait for "you" ends when a person writes.
 const OURS = String.raw`(?:it|this|that|the (?:new )?(?:fix|change|feature|version|build|app|package|update))`;
 const SHIPS = new RegExp([String.raw`\b(?:releas\w*|${OURS}(?:['’]s| is| was| went| has gone)?(?: now| finally)? (?:out|live|available|shipped|published))\b`,
-  String.raw`^(?:shipped|published)(?:$| (?:${OURS}|in|to|on|today|v?\d)\b)`, String.raw`\binstalled (?:v?\d|${OURS})`, String.raw`\b(?:v\d[\d.]*|\d+\.\d+\.\d+)(?: is| was| went| has| shipped)\b`].join('|'), 'i');
+  String.raw`^(?:shipped|published)(?:$| (?:${OURS}|in|to|on|today|v?\d)\b)`, String.raw`\binstalled (?:v?\d|${OURS})`, String.raw`\bv\d+\.\d+\.\d+\b|\b(?:v\d[\d.]*|\d+\.\d+\.\d+)(?: is| was| went| has| shipped)\b`].join('|'), 'i');
 const NEWS = [[/\b(?:releas\w*|ships?|publish\w*|is out)\b/i, SHIPS], [/\b(?:deploy\w*|rollout)\b/i, /\b(?:deploy\w*|roll(?:ed |s |ing )?-?out|live)\b/i]];
 const PARTS = /\brelease (?:notes?|branch\w*|scripts?|workflows?|process|checklists?|jobs?|pages?|tests?)\b|\bdocs (?:page|site)s?\b.*/gi; // work on these is not the release
 const ANSWERS = /^(?:['’]s)? (?:to )?(?:\w+ )?(?:answer|repl|approv|confirm|decid|respond|sign|look)/i;
@@ -279,6 +279,7 @@ export function promiseOf(lines) {
   };
   // A person who names the awaited thing is answered by the last words of that turn, which decide even without naming it.
   const answered = () => { waits = waits.filter((w) => !w.raised || STILL_OPEN.test(plainOf(summary || text))).map((w) => ({ ...w, raised: false })); };
+  const ended = () => !older && (!worked || summary);
   for (const l of lines) {
     if (!l || !/"(?:assistant\.message|session\.task_complete|user\.message|system\.notification|tool\.execution_start)"/.test(l)) continue;
     const e = parse(l);
@@ -288,14 +289,15 @@ export function promiseOf(lines) {
       older = true;
       const asked = waits.length ? clausesOf(String(e.data?.content ?? '')) : [];
       waits = asked.some((c) => CALLED_OFF.test(c)) ? [] : waits.filter((w) => !w.yours).map((w) => (asked.some((c) => w.about.test(c)) ? { ...w, raised: true } : w));
-    } else if (e.type === 'system.notification') { if (!older && !worked) { answered(); keep(); } }
+    } else if (e.type === 'system.notification') { if (ended()) { answered(); keep(); } }
     else if (e.type === 'tool.execution_start' && e.data?.toolName !== 'task_complete') worked = true;
     else if (e.type === 'assistant.message' && String(e.data?.content ?? '').trim()) {
-      if (!older && !worked) keep(); // it ended a turn there, and something other than a person woke it
+      if (ended()) keep(); // it ended a turn there, and something other than a person woke it
       text = String(e.data.content); summary = ''; older = worked = false;
       hear(text);
     } else if (e.type === 'session.task_complete' && String(e.data?.summary ?? '').trim()) {
       summary = String(e.data.summary); if (older) text = '';
+      older = false; // a summary can be all it says in a turn
       hear(summary);
     }
   }

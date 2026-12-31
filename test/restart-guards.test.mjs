@@ -180,7 +180,7 @@ test('promiseOf: a wait for news from outside outlives other work, until newer w
   for (const [wait, other, news] of [
     ['Waiting for the release.', ['Merged the docs fix.', 'Published the docs page.', 'Updated the release notes.', 'Cancelled the stale CI run and fixed the docs.', 'Closed #9 as superseded by #10.', 'Fixed the docs. Nothing else is left on the docs.', 'Fixed the docs. The release is not out yet.',
       'Fixed the docs. Ran npm test: all pass.', 'Bumped lodash to 4.17.21.', 'Installed the linter and fixed the docs.', 'The page scores 99.5 now.', 'The docs site is live.'],
-      ['The release is out and the fix is in it.', 'Released in 1.2.0.', 'Yes, v1.2.0 is available on npm and the fix works.', 'The release finished. The fix works in the installed app.', 'Yes. Installed v1.2.0; the fix works.', 'I am no longer waiting for the release.', 'The release was cancelled.', 'Fixed the docs. Nothing is left.', 'The fix is live.', 'Published to the App Store.', 'All done. The card is closed.']],
+      ['The release is out and the fix is in it.', 'Released in 1.2.0.', 'Yes, v1.2.0 is available on npm and the fix works.', 'The release finished. The fix works in the installed app.', 'Yes. Installed v1.2.0; the fix works.', 'Deployed v1.2.0 on both Macs.', 'The fix is in v1.2.0 and works.', 'I am no longer waiting for the release.', 'The release was cancelled.', 'Fixed the docs. Nothing is left.', 'The fix is live.', 'Published to the App Store.', 'All done. The card is closed.']],
     ["Merged. I'll check it once it ships.", ['Merged the docs fix.'], ['v1.2.0 is out.', "It's live now.", 'Checked it: the fix works.']],
     ["I'll tell you when the release is out.", ['Fixed the docs.'], ['It shipped.']],
     ["Merged #12. I'll check the site once it is released.", ['Checked the links in the docs.'], ['Checked the site. The fix works.']],
@@ -206,6 +206,11 @@ test('promiseOf: a wait for news from outside outlives other work, until newer w
   for (const stop of ['Never mind, stop.', 'close out', 'ok, stop waiting for it']) assert.equal(promiseOf([said('Waiting for the release.'), asked(stop), said('Stopped.')]), null, stop);
   // The clean-up keeps a session whose pull request is open by itself, and these end when it merges, whatever the agent then says.
   for (const wait of ['Opened #12. Waiting for review.', 'Waiting for #12 to merge.', "Opened PR #12. Waiting for Sam's approval of #12.", 'Waiting for the reviewer to approve #12.']) assert.equal(promiseOf([said(wait), asked('Merge it.'), tool, said('Squash-merged and deleted the branch.')]), null, wait);
+  // A task summary can be all the agent says in a turn.
+  const only = [asked('Fix it.'), tool, done('Merged #12. Waiting for the release.')];
+  for (const next of [asked('Also fix the docs.'), woken]) assert.equal(promiseOf([...only, next, tool, said('Fixed the docs.')]), 'Waiting for the release.');
+  assert.equal(promiseOf([...only, asked('Never mind.'), tool, said('Fixed the docs.')]), null);
+  assert.equal(promiseOf([said('Waiting for the release.'), asked('Is the release out?'), tool, done('Yes. The fix works.')]), null);
   for (const [wait, go, words] of [
     ['PR #12 is open. Waiting for your approval before I push.', 'yes, go ahead', 'Pushed to main. All done.'],
     ['Waiting for your approval to delete the old branches.', 'go ahead', 'Deleted the 14 old branches.'],
