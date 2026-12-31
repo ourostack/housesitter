@@ -19,7 +19,8 @@ function waitOf(wait) {
   if (typeof wait.state !== 'string' || !wait.state.trim() || wait.state.length > 64 || typeof wait.reason !== 'string' || !wait.reason.trim() || !(wait.since == null || Number.isSafeInteger(wait.since) && wait.since >= 0)) {
     return undefined;
   }
-  return { state: wait.state, reason: short(wait.reason), since: wait.since ?? null };
+  const reason = short(wait.reason);
+  return reason.trim() ? { state: wait.state, reason, since: wait.since ?? null } : undefined;
 }
 
 /** The one person whose asks these are, by ouro's own rule: the only family member with an account on this Mac. */

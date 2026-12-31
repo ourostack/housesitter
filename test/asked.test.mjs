@@ -75,7 +75,7 @@ test('completed dependencies, unknown records and completed parts are not invent
 
 test('a malformed optional wait does not hide other asks or approvals', () => {
   const ready = { state: 'ready', reason: 'the review finished', since: NOW - MIN };
-  for (const wait of [{}, false, [], { ...ready, reason: '' }, { ...ready, since: 'yesterday' }, { ...ready, since: -1 }]) {
+  for (const wait of [{}, false, [], { ...ready, reason: '' }, { ...ready, reason: ' '.repeat(8000) + 'review' }, { ...ready, since: 'yesterday' }, { ...ready, since: -1 }]) {
     const asks = [ask({ steps: [{ step: 'paint it', wait }] }), ask({ id: 'a2', steps: [{ step: 'check it', wait: ready }] })];
     const leave = [{ id: 'l1', expires_at_ms: NOW + MIN, tool_call: { name: 'shell' } }];
     const report = asked(all({ asks, leave }), { now: NOW }).report;
