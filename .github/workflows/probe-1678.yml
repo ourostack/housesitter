@@ -1,0 +1,92 @@
+name: Probe 1678 recovery terminal
+on:
+  push:
+    branches: ["probe/1678-**"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  placeholder:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get -qq update && sudo apt-get -qq install -y ffmpeg libevent-dev libjpeg-dev libbsd-dev >/dev/null
+      - name: Run µStreamer with no video device and save what it shows
+        run: |
+          mkdir out
+          for v in v5.59 v6.12 v6.36 v6.67; do
+            git clone -q --depth 1 -b $v https://github.com/pikvm/ustreamer us-$v
+            make -s -C us-$v apps WITH_PYTHON=0 >$v.log 2>&1 || make -s -C us-$v >$v.log 2>&1 || { tail -20 $v.log; continue; }
+            b=$(find us-$v -name 'ustreamer*' -type f -perm -u+x | grep -v dump | head -1)
+            $b --device /dev/no-such-video --resolution 2560x1440 --host 127.0.0.1 --port 8080 >run-$v.log 2>&1 &
+            pid=$!
+            for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf -o /dev/null http://127.0.0.1:8080/state && break; sleep 0.3; done
+            curl -sf http://127.0.0.1:8080/snapshot -o out/run-$v-first.jpg || echo "$v: no snapshot"
+            sleep 3
+            curl -sf http://127.0.0.1:8080/snapshot -o out/run-$v.jpg || echo "$v: no snapshot"
+            curl -s http://127.0.0.1:8080/state | head -c 600; echo
+            kill $pid; wait $pid || true
+          done
+      - name: Draw every caption with its own code
+        run: |
+          cd us-v6.67/src
+          gcc -std=gnu17 -D_GNU_SOURCE -I. ../../probe/captions.c ustreamer/blank.c ustreamer/encoders/cpu/encoder.c libs/frametext.c libs/frame.c libs/logging.c libs/tools.c -o /tmp/captions -ljpeg -lpthread -lm || gcc -std=gnu17 -D_GNU_SOURCE -I. ../../probe/captions.c ustreamer/blank.c ustreamer/encoders/cpu/encoder.c $(find libs -maxdepth 1 -name '*.c') -o /tmp/captions -ljpeg -lpthread -lm -lbsd -levent
+          cd "$GITHUB_WORKSPACE/out" && /tmp/captions
+      - if: always()
+        run: ls -la out && python3 probe/classify.py out/*.jpg
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with: { name: placeholder, path: out, retention-days: 7 }
+  recovery:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [sequoia, tahoe]
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      SECS: "1200"
+      KEYS: "400:ret 460:ret 560:meta_l+shift+t 760:meta_l+shift+t"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Can this Mac run a virtual machine?
+        run: |
+          sysctl kern.hv_support machdep.cpu.brand_string hw.memsize hw.ncpu; sysctl -n machdep.cpu.features | tr ' ' '\n' | grep -i vmx || true
+          df -h / | tail -1
+          printf '#include <Hypervisor/hv.h>\n#include <stdio.h>\nint main(){printf("hv_vm_create: %%x\\n", hv_vm_create(HV_VM_DEFAULT));}' > hv.c
+          clang hv.c -framework Hypervisor -o hv
+          printf '<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>' > hv.plist
+          codesign -s - --entitlements hv.plist -f hv && ./hv
+      - run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install -q qemu 2>&1 | tail -5; qemu-system-x86_64 --version; qemu-system-x86_64 -accel help
+      - name: Get Recovery from Apple and a boot loader
+        run: |
+          git clone -q --depth 1 https://github.com/kholia/OSX-KVM k && cd k
+          pip3 install -q --break-system-packages requests tqdm || true
+          python3 fetch-macOS-v2.py -s ${{ matrix.os }} | tail -2
+          ls -la *.dmg && hdiutil convert BaseSystem.dmg -format UDTO -o BaseSystem -quiet && ls -la BaseSystem.cdr && rm BaseSystem.dmg
+          qemu-img convert -O raw OpenCore/OpenCore.qcow2 oc.img
+          d=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount oc.img | awk '/EFI/{print $1; exit}')
+          mkdir oc && sudo mount -t msdos $d oc
+          p=oc/EFI/OC/config.plist
+          sudo /usr/libexec/PlistBuddy -c 'Set :UEFI:Output:Resolution 2560x1440' -c 'Set :UEFI:Output:ForceResolution true' -c 'Set :UEFI:Output:UIScale 1' -c 'Set :Misc:Boot:Timeout 5' $p
+          sudo umount oc; hdiutil detach ${d%s1} || true
+          qemu-img create -q -f qcow2 disk.img 64G
+      - name: Start it and take pictures
+        run: |
+          cd k
+          osk=$(sed -n 's/.*isa-applesmc,osk="\(.*\)"/\1/p' OpenCore-Boot.sh)
+          qemu-system-x86_64 -accel hvf -m 6144 -cpu Skylake-Client,-hle,-rtm,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on -machine q35 -smp 4,cores=2,sockets=1 \
+            -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0 \
+            -device isa-applesmc,osk="$osk" -smbios type=2 \
+            -drive if=pflash,format=raw,readonly=on,file=OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=OVMF_VARS-1920x1080.fd \
+            -device ich9-ahci,id=sata -drive id=oc,if=none,format=raw,file=oc.img -device ide-hd,bus=sata.2,drive=oc,bootindex=0 \
+            -drive id=im,if=none,format=raw,file=BaseSystem.cdr -device ide-hd,bus=sata.3,drive=im \
+            -drive id=hd,if=none,format=qcow2,file=disk.img -device ide-hd,bus=sata.4,drive=hd \
+            -nic none -display none -vga none -device VGA,vgamem_mb=64,edid=on,xres=2560,yres=1440 -qmp unix:qmp.sock,server,nowait >qemu.log 2>&1 &
+          sleep 3; cat qemu.log; python3 ../probe/vm.py; cat qemu.log
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with: { name: "recovery-${{ matrix.os }}", path: k/shots, retention-days: 7, if-no-files-found: ignore }
