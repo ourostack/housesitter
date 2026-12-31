@@ -9,6 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
@@ -2352,16 +2353,16 @@ test('Agency logs: a dry run asks lsof once and changes nothing', () => {
 });
 
 test('Agency logs: a log opened just before its swap keeps what is written to it afterwards', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
-  const q = quietLogs(4), link = fs.linkSync;
+  const q = quietLogs(4), rename = fs.renameSync;
   let fd = null;
-  fs.linkSync = (from, to) => { if (fd === null && to === `${q.files[2]}.gz`) fd = fs.openSync(q.files[2], 'a'); return link(from, to); };
+  fs.renameSync = (from, to) => { if (from === q.files[2]) fd = fs.openSync(from, 'a'); return rename(from, to); };
   syncBuiltinESMExports();
   try {
     assert.match(q.deps.gzipLogs(q.files).get(q.files[2]).error, /open/);
     fs.writeSync(fd, 'late line\n');
     assert.match(fs.readFileSync(q.files[2], 'utf8'), /late line/);
     assert.deepEqual(q.names(), ['000.log.gz', '001.log.gz', '002.log', '003.log.gz']);
-  } finally { fs.linkSync = link; syncBuiltinESMExports(); if (fd !== null) fs.closeSync(fd); q.done(); }
+  } finally { fs.renameSync = rename; syncBuiltinESMExports(); if (fd !== null) fs.closeSync(fd); q.done(); }
 });
 
 test('Agency logs: a log rewritten during the swap by someone who has left again, or replaced by a new one, loses nothing', () => {
@@ -2372,8 +2373,8 @@ test('Agency logs: a log rewritten during the swap by someone who has left again
   q.deps.gzipLogs(q.files);
   assert.match(fs.readFileSync(q.files[0], 'utf8'), /line 0\n[^]*late line/);
   assert.equal(fs.readFileSync(q.files[1], 'utf8'), 'new log\n');
-  assert.match(fs.readFileSync(path.join(q.dir, `001.${process.pid}.log`), 'utf8'), /line 1\n[^]*late line/);
   assert.equal(q.names().length, 3);
+  assert.match(fs.readFileSync(path.join(q.dir, q.names()[1]), 'utf8'), /line 1\n[^]*late line/);
   q.done();
 });
 
@@ -2404,15 +2405,46 @@ test('Agency logs: on a nearly full disk the copies never take the last of it, a
   q.done();
 });
 
-test('Agency logs: what a killed pass left is put right after an hour', () => {
-  const q = quietLogs(1), log = q.files[0], text = fs.readFileSync(log, 'utf8');
-  fs.writeFileSync(path.join(q.dir, 'b.log.gz.123.tmp'), 'x'); fs.writeFileSync(path.join(q.dir, 'mine.tmp'), 'x');
-  fs.renameSync(log, `${log}.123.aside`); fs.writeFileSync(`${log}.gz`, 'the copy');
+test('Agency logs: a pass killed at any step, twice, leaves nothing the next one does not put right', () => {
+  const text = (dir) => fs.readdirSync(dir).map((f) => zlib.gunzipSync(fs.readFileSync(path.join(dir, f))).toString());
+  // The logs of `home`, tidied and compressed by a process that is killed as it starts its nth change to a file.
+  const passKilledAt = (home, n) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import { realDiskDeps } from ${JSON.stringify(new URL('../src/disk-prune.mjs', import.meta.url).href)};
+    let left = ${n};
+    for (const op of ['writeFileSync', 'utimesSync', 'renameSync', 'linkSync', 'unlinkSync']) { const real = fs[op]; fs[op] = (...a) => { if (!--left) process.kill(process.pid, 'SIGKILL'); return real(...a); }; }
+    const d = realDiskDeps({ home: ${JSON.stringify(home)}, openAmong: () => () => false });
+    d.tidyLogs(Date.now() - 3600000); d.gzipLogs(d.agencyLogs(Date.now()).map((f) => f.path));
+  `], { encoding: 'utf8' });
+  let steps = 0;
+  for (let first = 1, killed = true; killed; first++) for (const second of [1, 2, 3, 4, 5]) {
+    const q = quietLogs(1), home = path.resolve(q.dir, '../../../..'), was = fs.readFileSync(q.files[0], 'utf8');
+    const r = passKilledAt(home, first);
+    killed = r.signal === 'SIGKILL';
+    if (killed) { steps = first; passKilledAt(home, second); } else assert.equal(r.status, 0, r.stderr);
+    passKilledAt(home, 0);
+    assert.deepEqual(q.names(), ['000.log.gz'], `killed at ${first}, then at ${second}`);
+    assert.deepEqual(text(q.dir), [was]);
+    q.done();
+    if (!killed) break;
+  }
+  assert.ok(steps >= 6, `${steps} steps`);
+});
+
+test('Agency logs: a log left aside goes back while it is still written to, and a .gz with other text stays', () => {
+  const q = quietLogs(2), [a, b] = q.files, dead = spawnSync(process.execPath, ['-e', '']).pid;
+  const mine = `${b}.${Date.now()}-${process.pid}.aside`;
+  fs.renameSync(a, `${a}.${Date.now()}-${dead}.aside`); fs.renameSync(b, mine);
+  fs.writeFileSync(`${a}.gz`, zlib.gzipSync('a newer log'));
+  fs.appendFileSync(`${q.dir}/${q.names()[0]}`, 'late line\n');
   q.deps.tidyLogs(Date.now() - 3600000);
-  assert.equal(q.names().length, 4, 'a fresh one may belong to a running pass');
+  assert.ok(fs.existsSync(mine), 'a running pass keeps its own');
+  assert.equal(zlib.gunzipSync(fs.readFileSync(`${a}.gz`)).toString(), 'a newer log');
+  const back = q.names().filter((f) => /^000\..*\.log$/.test(f));
+  assert.equal(back.length, 1);
+  assert.match(fs.readFileSync(path.join(q.dir, back[0]), 'utf8'), /line 0\n[^]*late line/);
   q.deps.tidyLogs(Date.now() + 1000);
-  assert.deepEqual(q.names(), ['000.log', 'mine.tmp']);
-  assert.equal(fs.readFileSync(log, 'utf8'), text);
+  assert.ok(fs.existsSync(b) && !fs.existsSync(mine), 'after an hour its number no longer protects it');
   q.done();
 });
 
