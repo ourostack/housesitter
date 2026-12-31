@@ -1,6 +1,6 @@
 // When memory runs out, macOS pauses the largest apps, waits for a person and says so in a box. On a Mac nobody sits at,
 // messages then stop. This tells a paused app to carry on, closes that box and tells the agent, who decides what to do about
-// the memory. Nothing here quits an app.
+// the memory. Nothing here quits an app on purpose; a press through the KVM that lands late can (docs/usage.md).
 //
 // Once a minute it also writes down how full macOS's table of compressed memory is, and tells the agent once as it fills (#2022):
 // a Mac whose table is full can restart from a kernel panic, and the memory level alone can't tell that from a slow Mac.
@@ -51,6 +51,9 @@ export function reading(base64) {
 const running = (apps) => (apps.length ? `${and([...new Set(apps.map((x) => x.app))])} still ran after it` : `None of ${and(APPS)} ran before it`);
 const same = (list, x) => list.find((y) => y.app === x.app && y.pid === x.pid && y.started === x.started);
 const still = (a, b) => !!a && !!b && a.turns === b.turns;
+// A press through the KVM whose outcome is not final: no look has read it yet, or the press can still land (`late`).
+const open = (press) => !!press && (!press.ended || !!press.late);
+const kvmPressed = (st, now) => !!st.kvm && now - Date.parse(st.kvm.at) < 24 * HOUR;
 
 /** The events that the agent has yet to hear of: of each kind and app at most one message an hour. */
 function owed(events, told, now) {
@@ -149,27 +152,50 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
   return end();
 }
 
-/** One look at the login window's own boxes. The memory box is closed. */
-async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null }) {
+/** One look at the login window's own boxes. The memory box is closed. `off`: the job is switched off, so it only sees an earlier press through. */
+export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state), seen = null, off = false }) {
+  if (off && !st.held && !open(st.kvm)) return { tell: false };
   const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') && e.key !== 'table' });
-  // Whether the apps that ran before a press through the KVM still run. st.kvm.ended is missing for as long as that isn't known.
+  // Which of the apps that ran before a press through the KVM have ended. st.kvm.ended is missing for as long as that isn't known.
   const judge = (after) => {
-    if (!after || !st.kvm || st.kvm.ended) return;
-    const ended = [...new Set(st.kvm.before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app))];
-    st.kvm.ended = ended;
-    if (!ended.length) return;
+    if (!after || !open(st.kvm)) return;
+    const known = st.kvm.ended ?? [], fresh = [...new Set(st.kvm.before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app))].filter((app) => !known.includes(app));
+    st.kvm.ended = [...known, ...fresh];
+    if (!fresh.length) return;
+    st.kvm.noticed = iso(now);
+    const ended = st.events.some((e) => e.key === 'ended') ? st.kvm.ended : fresh; // an event not yet told is replaced, so its apps are named again
     event('ended', `${and(ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}. That box ${after.boxes.includes(st.kvm.id) ? 'is still open, and Housesitter will not press it through the KVM again' : 'is gone'}. Please see whether ${ended.length > 1 ? 'they have' : 'it has'} to be started again.`);
+    recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
+  };
+  const closed = (doubt, viaKvm) => {
+    st.closed = iso(now);
+    st.closedWith = viaKvm ? running(st.kvm.before) : null;
+    event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. ${doubt ? `It is gone, and Housesitter may have closed it: ${doubt}.` : 'Housesitter closed it.'}${viaKvm ? ` It used the KVM's mouse. ${running(st.kvm.before)}.` : ''}`);
     recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
   };
   // Before anything else, and also with the box gone or the setting off: a button that is down makes a drag of every later move.
   const stuck = await deps.letGo(kvm).catch((e) => e.message);
   if (stuck) {
-    if (!st.held) event('held', `The left mouse button of this Mac's KVM may be down, or go down late: ${stuck}. Housesitter's press on macOS's memory box is not over, and Housesitter tells the KVM to let go at every look. Until then a move of the pointer can drag. A press that arrives more than 10 minutes after it was sent is no longer watched for, and would keep the button down.`);
+    if (!st.held) event('held', `The left mouse button of this Mac's KVM may be down, or go down late: ${stuck}. Housesitter's press on macOS's memory box is not over${kvm ? ', and Housesitter tells the KVM to let go at every look' : ''}. Until then a move of the pointer can drag. A press that arrives more than 10 minutes after it was sent is no longer watched for, and would keep the button down.`);
     st.held = { at: st.held?.at ?? iso(now), why: stuck };
   } else if (stuck === null && st.held) { delete st.held; st.events = st.events.filter((e) => e.key !== 'held'); }
-  // The outcome of a press that no look has judged: the look after it failed, or this job was started again meanwhile.
-  if (stuck !== undefined && st.kvm && !st.kvm.ended) judge(await deps.look(1).catch(() => null));
-  seen ??= (await deps.look(0)).boxes;
+  // The outcome of a press that is not final: it can land after its own look, that look failed, or this job was started again meanwhile.
+  let after = null;
+  if (stuck !== undefined && open(st.kvm)) {
+    if (stuck === null) await deps.pause(5 * SEC); // it may have landed only now, and an app takes a moment to end
+    after = await deps.look(1).catch(() => null);
+    if (after && stuck) st.kvm.late = true;
+    judge(after);
+    if (after && !stuck) delete st.kvm.late;
+  }
+  if (!off) seen ??= (await deps.look(0)).boxes;
+  if (after && !st.kvm.gone && !(after.boxes.includes(st.kvm.id) && (seen ?? after.boxes).includes(st.kvm.id))) {
+    st.kvm.gone = true;
+    seen = seen?.filter((id) => id !== st.kvm.id);
+    st.boxes = st.boxes.filter((b) => b.id !== st.kvm.id);
+    if (!st.kvm.ended.length) closed(`it had pressed its close button at ${hhmm(Date.parse(st.kvm.at))}`, true);
+  }
+  if (off) return end();
   st.events = st.events.filter((e) => !e.key.startsWith('box ') || seen.includes(Number(e.key.split(' ')[1])));
   const boxes = [];
   for (const id of seen) {
@@ -196,7 +222,7 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
         if (said.no) {
           st.kvm = last;
           if (viaKvm) delete last.ended; // an earlier press of this look, judged again now
-        } else { viaKvm = true; await deps.pause(5 * SEC); } // an app takes a moment to end
+        } else { viaKvm = true; if (said.why) st.kvm.late = true; await deps.pause(5 * SEC); } // an app takes a moment to end
         return said;
       };
       // The login window can take a while to see that the mark is gone, and until then it ignores its close button (#1916).
@@ -207,17 +233,19 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
           r = lost ? { no: 'whether that press arrived is not known, so the KVM was not used' }
             : !kvm ? { no: 'this Mac has no KVM in the config' }
             : st.kvm?.id === id && st.kvm.ended?.length ? { no: `${and(st.kvm.ended)} ended after the last press through the KVM; no KVM input was sent` }
+            : open(st.kvm) ? { no: 'the last press through the KVM is not over; no KVM input was sent' }
             : !before ? { no: 'the apps could not be read first, so whether they still run after it could not be told; no KVM input was sent' }
               : await throughKvm(before);
         }
         // Looked at whatever came back: the press may have worked although its answer was lost.
-        const after = r !== null && await deps.look(1).catch(() => null);
-        gone = !!after && !after.boxes.includes(id);
-        judge(after);
+        const then = r !== null && await deps.look(1).catch(() => null);
+        gone = !!then && !then.boxes.includes(id);
+        judge(then);
         if (gone || (viaKvm && st.kvm.ended?.length !== 0) || r === null || r.no || r.why || deps.clock() - from >= MIN) break;
         if (r.lost) lost = true; else pressed = true;
         if (left > 1) await deps.pause(5 * SEC);
       }
+      if (gone && st.kvm?.id === id) st.kvm.gone = true;
       if (gone && r.no && !pressed && !lost) continue; // somebody else closed it
       if (r === null) box.why = 'Housesitter may not read the screen here (it takes the Accessibility permission)';
       else if (!gone && (pressed || lost) && r.no) box.why = `its close button ${pressed ? 'was' : 'may have been'} pressed, but it was not seen to go. It was not pressed again: ${r.no}`;
@@ -225,11 +253,7 @@ async function lookAtBoxes({ state, kvm, mac, deps, now, log, st, seen = null })
       if (!gone && !cleared) box.why += '. macOS also keeps it while it counts an app as paused, and what clears that is not on this Mac: housesitter fleet check-in --install adds it, with an administrator\'s password';
       if (gone) {
         if (viaKvm && st.kvm.ended.length) continue; // told as that
-        const doubt = r.why ?? (r.no && !pressed ? 'the script that presses its close button gave no answer' : null);
-        st.closed = iso(now);
-        st.closedWith = viaKvm ? running(st.kvm.before) : null;
-        event('closed', `At ${hhmm(now)} macOS's box "Your system has run out of application memory" was on the screen. ${doubt ? `It is gone, and Housesitter may have closed it: ${doubt}.` : 'Housesitter closed it.'}${viaKvm ? ` It used the KVM's mouse. ${running(st.kvm.before)}.` : ''}`);
-        recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
+        closed(r.why ?? (r.no && !pressed ? 'the script that presses its close button gave no answer' : null), viaKvm);
         continue;
       }
     }
@@ -295,10 +319,15 @@ export async function keepWatching({ node, program, state, install = installAgen
   return install(job);
 }
 
-/** Removes the job once neither of the jobs that add it is left. `keepers`: their labels. */
-export async function stopWatching({ keepers, home = os.homedir(), uninstall = uninstallAgent }) {
+const ownKvm = (cfg) => { const own = macName(os.hostname(), cfg); return cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null; };
+
+/** Removes the job once neither of the jobs that add it is left. `keepers`: their labels. An unfinished press through the KVM is let go once more, or said. */
+export async function stopWatching({ keepers, home = os.homedir(), uninstall = uninstallAgent, letGo = async () => letGoWithKvm(ownKvm(loadConfig())), say = console.error }) {
   if (keepers.some((label) => fs.existsSync(agentPath(label, home))) || !fs.existsSync(agentPath(WATCH, home))) return null;
-  return uninstall({ label: WATCH });
+  const r = await uninstall({ label: WATCH });
+  const why = await letGo().catch((e) => e.message);
+  if (why !== null) say(`The left mouse button of this Mac's KVM may be down, or go down late: ${why ?? 'a press on the memory box was going on'}. The job that lets it go is removed. If the pointer drags, one click through the KVM lets go of the button.`);
+  return r;
 }
 
 /** Starts the process that measures the memory and sends the message. */
@@ -313,7 +342,7 @@ export async function tellAgent({ state, name, tell, users = realDeps().users, n
   const most = await users().catch(() => []);
   const { ok } = await tell([`Memory on ${name}:`, ...due.map((e) => `- ${e.line}${e.times > 1 ? ` (The latest of ${e.times} times.)` : ''}`),
     // A press through the KVM can land where the box no longer is, so after one that is more than Housesitter knows.
-    ...(st.kvm && now - Date.parse(st.kvm.at) < 24 * HOUR ? [] : ['Housesitter quit no app.']),
+    ...(kvmPressed(st, now) ? [] : ['Housesitter quit no app.']),
     `Most memory now: ${most.length ? most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ') : 'unavailable; per-program usage could not be read'}.`,
     ...(due.some((e) => e.key !== 'table') ? ["The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures."] : []),
     'Please find out what fills the memory and put that right. Keep every app and chat that has work in it open.'].join('\n'));
@@ -342,20 +371,20 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
       ...(!stuck.length && !unread.length ? [`${apps.length > 1 ? 'they were' : 'it was'} told to carry on`] : [])].join('; '));
     shown.push(...apps.map(([app, p]) => [`woke ${app}`, p.at]));
   }
-  const open = (st.boxes ?? []).filter((b) => b.memory);
-  if (open.length) {
+  const up = (st.boxes ?? []).filter((b) => b.memory);
+  if (up.length) {
     out.push("macOS's box saying that memory ran out is open on its screen");
-    const current = open.some((b) => before.some((was) => was.id === b.id && was.since === b.since));
+    const current = up.some((b) => before.some((was) => was.id === b.id && was.since === b.since));
     out.push(current ? mostNow(most) : 'per-program memory usage could not be read');
-    shown.push(...open.map((b) => [`box ${b.id}`, b.since]));
+    shown.push(...up.map((b) => [`box ${b.id}`, b.since]));
   }
   if (st.held) { out.push(`its KVM's left mouse button may be down, or go down late: ${st.held.why}`); shown.push(['held', st.held.at]); }
-  if (recent(st.kvm?.at) && st.kvm.ended?.length) { out.push(`${and(st.kvm.ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}`); shown.push(['ended', st.kvm.at]); }
-  if (recent(st.kvm?.at) && !st.kvm.ended) out.push(`Housesitter began to press the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}, and whether the apps still run is not known yet`);
-  if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; ${st.closedWith ?? 'no app was quit'}`); shown.push(['closed', st.closed]); }
+  if (st.kvm?.ended?.length && recent(st.kvm.noticed)) { out.push(`${and(st.kvm.ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}`); shown.push(['ended', st.kvm.noticed]); }
+  if (recent(st.kvm?.at) && open(st.kvm) && !st.kvm.ended?.length) out.push(`Housesitter began to press the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}, and whether the apps still run is not known yet`);
+  if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; ${st.closedWith ?? (kvmPressed(st, now) ? "macOS's box about it is gone" : 'no app was quit')}`); shown.push(['closed', st.closed]); }
   if (filling(st)) {
     out.push(`its compressed memory is ${pct(st.table.share)} full (at ${hhmm(Date.parse(st.table.at))}); when it is full, macOS stops programs and the Mac can restart`);
-    if (!open.length) out.push(mostNow(most));
+    if (!up.length) out.push(mostNow(most));
     shown.push(['table', st.table.said]);
   }
   if (!out.length) return out;
@@ -441,9 +470,9 @@ async function watchThisMac(state) {
   const once = (what) => async () => {
     const cfg = loadConfig(), own = macName(os.hostname(), cfg), was = off;
     off = !!cfg.launchd_disabled?.includes?.(WATCH);
-    if (off && !was) log(`${WATCH} is off on purpose (launchd_disabled), so it does nothing`);
-    if (off) return;
-    const { tell } = await what({ state, st, now: Date.now(), deps: realDeps(), log, mac: cfg.macs?.[own], kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null });
+    if (off && !was) log(`${WATCH} is off on purpose (launchd_disabled), so it does nothing but finish an earlier press through the KVM`);
+    if (off && what !== lookAtBoxes) return;
+    const { tell } = await what({ state, st, now: Date.now(), deps: realDeps(), log, off, mac: cfg.macs?.[own], kvm: ownKvm(cfg) });
     if (tell) startTelling({ state, agent: cfg.fleet?.tell || cfg.agent, name: cfg.fleet?.name || os.hostname().replace(/\.local$/, '') });
   };
   await Promise.all([watch({ once: once(lookAtApps) }), watch({ once: once(lookAtBoxes), every: MIN }), watch({ once: once(lookAtTable), every: MIN })]);

@@ -340,11 +340,21 @@ test('a press on file outlives the process, also one that cannot be read', async
   assert.equal(held.read(), null);
   held.write({ at: 5, downs: 40 });
   assert.deepEqual(heldOn(file).read(), { at: 5, downs: 40 });
-  assert.match(await letGoWithKvm(null, held), /no KVM in the config/);
   fs.writeFileSync(file, '{"at');
   assert.ok(Math.abs(held.read().at - Date.now()) < 60000);
   held.clear();
   assert.deepEqual([held.read(), await letGoWithKvm('studio', held)], [null, null]);
+});
+
+test('without a KVM in the config, a press on file ends once the button is up and the press has landed or is too old to', async () => {
+  const held = heldOn(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json')), OLD = Date.now() - 601000;
+  const says = (press, s) => { held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return s; }); };
+  for (const [press, s, why] of [
+    [{ at: Date.now(), downs: 40 }, { down: false, downs: 40 }, /has not reached this Mac, and still can, and this Mac has no KVM in the config/],
+    [{ at: OLD, downs: 40 }, { down: true, downs: 41 }, /macOS says that it is down, and this Mac has no KVM/],
+    [{ at: OLD, downs: 40 }, null, /could not be read, and this Mac has no KVM/],
+  ]) { assert.match(await says(press, s), why); assert.ok(held.read()); }
+  for (const [at, downs] of [[Date.now(), 41], [OLD, 40]]) assert.deepEqual([await says({ at, downs: 40 }, { down: false, downs }), held.read()], [null, null]);
 });
 
 test("the KVM's own picture is live only while video comes in", async () => {

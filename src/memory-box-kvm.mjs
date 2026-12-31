@@ -163,6 +163,10 @@ async function press({ state, kvm, held, clock, pause, log, until, say }) {
   } finally { for (const s of signals) process.off(s, stay); }
 }
 
+// Why the press `was` is not over by this reading of the Mac, or null.
+const notOver = (was, s, now) => (s.down !== false ? 'macOS says that it is down'
+  : s.downs > was.downs || now - was.at >= ON_ITS_WAY ? null : 'the press has not reached this Mac, and still can');
+
 /**
  * Tells the KVM to let go of the mouse button until the press on file is over: macOS has seen it, or it is so old that it must be
  * lost, and then says that the button is up. Returns null, or after `patience` why it isn't over. It never moves the pointer.
@@ -177,9 +181,8 @@ export async function letGo({ state, kvm, held, clock = Date.now, pause = (ms) =
       await kvm.button({ button: 'left', down: false, timeoutMs: UP });
       await pause(200);
       const s = await state(0);
-      if (s.down !== false) why = 'macOS says that it is down';
-      else if (s.downs > was.downs || clock() - was.at >= ON_ITS_WAY) { held.clear(); return null; }
-      else why = 'the press has not reached this Mac, and still can';
+      why = notOver(was, s, clock());
+      if (!why) { held.clear(); return null; }
     } catch (e) { why = `letting go failed: ${e.message}`; }
     if (clock() - from >= patience) return why;
     await pause(UP_AGAIN);
@@ -270,11 +273,16 @@ const ask = async (...args) => {
 };
 /** Asks a process of its own for one press through `mac`'s KVM. */
 export const closeWithKvm = (mac, id) => ask(mac, String(id));
-/** Lets go of the KVM's mouse button if a press is on file. Returns null, or why it may still be down; undefined while an attempt is going on. */
-export async function letGoWithKvm(mac, held = heldOn()) {
+/** Lets go of the KVM's mouse button if a press is on file. Returns null, or why it may still be down; undefined while an attempt is going on. Without a KVM (`mac` null) it only reads whether the press is over. */
+export async function letGoWithKvm(mac, held = heldOn(), state = readState) {
   if (going()) return undefined;
-  if (!held.read()) return null;
-  if (!mac) return 'this Mac has no KVM in the config';
+  const was = held.read();
+  if (!was) return null;
+  if (!mac) {
+    const why = await state(0).then((s) => notOver(was, s, Date.now()), (e) => e.message);
+    if (!why) held.clear();
+    return why && `${why}, and this Mac has no KVM in the config, so Housesitter can't let go of it`;
+  }
   const r = await ask('--let-go', mac);
   return r.busy ? undefined : r.why ?? r.no ?? null;
 }
