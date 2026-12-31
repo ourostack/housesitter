@@ -171,8 +171,7 @@ import XCTest
         // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         if offer.waitForExistence(timeout: 10) {
-            scroll(to: offer)
-            offer.tap()
+            tapAboveTheBox(offer, in: app)
             let allow = springboard.alerts.buttons["Allow"].firstMatch
             XCTAssertTrue(allow.waitForExistence(timeout: 20), "iOS asks")
             allow.tap()
@@ -285,7 +284,7 @@ import XCTest
         _ = see("Studio")
     }
 
-    /// Drags the page up under what isn't on the screen yet. The drag is aimed at the window, because on an open Duo
+    /// Drags a sheet up under what isn't on the screen yet; on the house, use `tapAboveTheBox`. The drag is aimed at the window, because on an open Duo
     /// `app.swipeUp()` moved nothing: XCTest then scrolled the row up itself, and its tap could miss (ouro-ui-apple#486).
     private func scroll(to element: XCUIElement) {
         let window = app.windows.firstMatch
@@ -297,9 +296,7 @@ import XCTest
     }
 
     private func openItsWork() {
-        let note = see("Housesitter is working on")
-        scroll(to: note)
-        note.tap()
+        tapAboveTheBox(see("Housesitter is working on"), in: app)
         _ = see("Setting up the kitchen iMac")
     }
 
@@ -317,9 +314,7 @@ import XCTest
         try look("its own work")
 
         start(hour)
-        let wanted = see("What you asked for")
-        scroll(to: wanted)
-        wanted.tap()
+        tapAboveTheBox(see("What you asked for"), in: app)
         _ = see("Needs you")
         try look("what you asked for")
         let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch

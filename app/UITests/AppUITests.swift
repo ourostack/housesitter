@@ -90,7 +90,7 @@ private extension XCUIElementQuery {
 
     func testAFrozenMacAsksBeforeItRestarts() {
         launch()
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         let restart = app.buttons["Restart Garage mini"].firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 20))
         picture("mac")
@@ -577,7 +577,7 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/macs/unsure")!)
         _ = see("Can’t check who you are", 60)
         picture("no KVM can check who you are")
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         _ = see("Its KVM answers, but can’t check who you are")
         _ = see("Last known: frozen")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
@@ -642,7 +642,7 @@ private extension XCUIElementQuery {
         launch(adding: true, ["-looked", "YES"])
         let note = see("Housesitter is working on")
         XCTAssertTrue(note.label.contains("Making room") && note.label.contains("on hold"))
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        scrollAboveTheBox(note, in: app)
         sleep(1)
         picture("the note on the house")
         note.tap()
@@ -665,7 +665,7 @@ private extension XCUIElementQuery {
         let note = see("What you asked for", 40)
         XCTAssertTrue(note.label.contains("2 things need you"), note.label)
         picture("what you asked for, on the house")
-        note.tap()
+        tapAboveTheBox(note, in: app)
         _ = see("Pick a colour for the garden shed")
         _ = see("Build agent needs your OK to use shell")
         picture("what needs you")
@@ -706,7 +706,7 @@ private extension XCUIElementQuery {
     /// Actual feed records keep wait reasons distinct from missing ownership and completed work.
     func testRecordedWaitsStaySeparateFromWhoHasThePart() {
         launch(adding: true, ["-looked", "YES"])
-        see("What you asked for", 40).tap()
+        tapAboveTheBox(see("What you asked for", 40), in: app)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
         for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.exists && row.isHittable)
@@ -727,8 +727,7 @@ private extension XCUIElementQuery {
     func testWhatYouAskedForAfterDarkInLargeType() {
         launch(adding: true, ["-looked", "YES", "-hour", "23", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
         let note = see("What you asked for", 40)
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
-        note.tap()
+        tapAboveTheBox(note, in: app)
         _ = see("Needs you")
         picture("what needs you, after dark in large type")
     }
@@ -767,8 +766,8 @@ private extension XCUIElementQuery {
         app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
         let mini = app.buttons.firstLabel(containing: "Kitchen iMac")
-        for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
-        mini.tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 20))
+        tapAboveTheBox(mini, in: app)
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()

@@ -25,14 +25,12 @@ import XCTest
         save("The chat")
 
         start()
-        let work = see("Housesitter is working on")
-        for _ in 0..<4 where !work.isHittable { app.swipeUp() }
-        work.tap()
+        tapAboveTheBox(see("Housesitter is working on"), in: app)
         _ = see("Setting up the kitchen iMac")
         save("Its own work")
 
         start()
-        see("What you asked for").tap()
+        tapAboveTheBox(see("What you asked for"), in: app)
         _ = see("Needs you")
         save("What you asked for")
         let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
