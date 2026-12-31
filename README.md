@@ -155,7 +155,7 @@ Ouroboros and Housesitter are buddies: each is the other's way back from silence
 2. **USB-C** from the KVM into a port **on the Mac itself**. The FileVault screen only sees the Mac's own ports.
 3. **Ethernet** for the KVM, with PoE or its own USB-C power. Never power the KVM through the Mac's smart plug; it can have [one of its own](docs/hardware.md#a-plug-on-the-kvm-itself).
 
-Then, on the agent Mac (or any Mac on the same network), use Node 22.18 or later in 22.x, or Node 23.5 or later. On Node 23, running from a checkout needs 23.6 or later. The sitter on the KVM uses Python and does not need Node.
+Then, on the agent Mac (or any Mac on the same network, leaving out `--this-mac`), use Node 22.18 or later in 22.x, or Node 23.5 or later. On Node 23, running from a checkout needs 23.6 or later. The sitter on the KVM uses Python and does not need Node.
 
 ```sh
 npm install -g 'github:ourostack/housesitter#semver:*'
@@ -178,7 +178,7 @@ It reads each screen with macOS's own text recognition, finds its heading in [on
 
 Then teach it your FileVault screen and arm it, once, while you watch (about ten minutes, most of it one restart):
 
-4. **Arm one try and restart.** The restart stops anything running on the Mac, so if you set it up from the Mac itself, first install Housesitter on another Mac and run `housesitter controller add studio <host>` to give that one the KVM's keys. On the other Mac, run `housesitter unlock studio --trial --why "setting it up"`, then `housesitter proof studio --record ./proof`, and leave that window open. Then, on the Mac being set up, Apple menu › Restart.
+4. **Arm one try and restart.** The restart stops anything running on the Mac, so if you set it up from the Mac itself, you need another Mac for this. Install Housesitter there, turn on its Remote Login, and make sure `ssh <host>` from the first Mac reaches it without asking for a password. Then, on the first Mac, run `housesitter controller add studio <host>` to give the other one the KVM's keys. On the other Mac, run `housesitter unlock studio --trial --why "setting it up"`, then `housesitter proof studio --record ./proof`, and leave that window open. Then, on the Mac being set up, Apple menu › Restart.
 5. **At the FileVault screen, teach it once.** The sitter sees a screen it hasn't been taught, so it waits and tells you. In a second window on the other Mac, when `housesitter look studio` shows the password field, run `housesitter learn-prompt studio --i-see-the-field --filevault`. It finds the form by itself and keeps only its text, so the wallpaper, a photo included, isn't part of the lesson. `--filevault` is accepted only within 15 minutes of a boot the sitter saw, never for a screen that matches its lock-screen lesson, and it is the only lesson it types at by itself.
 6. **Watch it type.** Within seconds it types its one armed try at the prompt it now knows.
 
