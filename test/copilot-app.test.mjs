@@ -865,6 +865,21 @@ test('restart: a session something already continued is not messaged twice, and 
   assert.equal(w.app.received.filter((m) => m.id === A && /restarted at/.test(m.prompt)).length, 0);
 });
 
+test('restart: a resumed session that switches branch before the check is a good restart; one with no turn is not (#2032)', { skip }, async (t) => {
+  for (const [mover, ok] of [[A, true], [B, false]]) {
+    const w = await world({ sessions: sessions() });
+    t.after(w.done);
+    const resumed = () => w.app.received.some((m) => m.id === A && /restarted at/.test(m.prompt));
+    w.deps.restartSnapshot = async () => ({ at: new Date().toISOString(), sessions: [{ id: A }, { id: B }], trees: Object.fromEntries([A, B].map((id) => [id, { path: `/${id}`, branch: id === mover && resumed() ? 'moved' : 'main', status: '' }])) });
+    const lines = [];
+    const r = await restart(w.opts, w.deps, (l) => lines.push(l));
+    assert.equal(r.ok, ok, JSON.stringify(r.failed));
+    if (ok) assert.equal(r.failed, undefined);
+    else assert.match(lines.join('\n'), /FAILED at verify: bbbbbbbb: branch main -> moved/);
+    assert.equal(readState(w.state).state, ok ? 'done' : 'failed');
+  }
+});
+
 test('restart: a session another resumer messaged but that never took a turn still gets ours', { skip }, async () => {
   const w = await world({ sessions: sessions() });
   const open = w.deps.open;

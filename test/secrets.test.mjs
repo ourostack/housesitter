@@ -171,3 +171,7 @@ test('CLI rehearsal (--fake): stored and sealed with the value nowhere in the ou
   assert.notEqual(bad.status, 0);
   assert.match(bad.stdout + bad.stderr, /not a secret's name/);
 });
+
+test('another person\'s password has no place in this Mac\'s Keychain', () => {
+  assert.deepEqual(secretTarget('mini', 'second-login'), { ref: null, kvmName: 'second-login', kind: 'kvm-only' });
+});

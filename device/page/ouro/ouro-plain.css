@@ -93,7 +93,6 @@
   font-family: var(--font-heading, inherit);
   font-weight: var(--ouro-heading-weight, 600);
   letter-spacing: -0.02em;
-  text-wrap: balance;
 }
 
 .ouro-site :where(h1) {
@@ -121,10 +120,6 @@
 
 .ouro-site :where(* + h3) {
   margin-top: 2rem;
-}
-
-.ouro-site :where(p, li, dd, td, figcaption, blockquote) {
-  text-wrap: pretty;
 }
 
 .ouro-site :where(ul, ol) {

@@ -131,6 +131,14 @@ test('doctor: a healthy, set-up Mac has nothing to do', () => {
   assert.doesNotMatch(out, /fallback/);
 });
 
+test('doctor says how the second login is, with the next command as a thing to do', () => {
+  const doc = (second_login) => buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status({ second_login }) }, now: NOW });
+  const missing = doc({ state: 'not-ready', text: 'no password for the second login on the KVM', fix: 'housesitter secret mini second-login --kvm' });
+  assert.match(plain(missing), /second login: no password/);
+  assert.ok(missing.todo.some((t) => t.cmd === 'housesitter secret mini second-login --kvm'));
+  assert.doesNotMatch(plain(doc(undefined)), /second login/);
+});
+
 test('doctor: says what is missing, and the command that fixes it', () => {
   const m = buildDoctor({ name: 'mini', mac: { kvm: {} }, kvm: KVM, sit: { status: status({ password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0, match: 0, visible: false } }) }, now: NOW });
   const cmds = m.todo.map((t) => t.cmd);
@@ -434,6 +442,9 @@ test('only confirmed automatic login skips boot advice, without hiding lock poli
     assert.doesNotMatch(text, /--trial|--filevault|secret studio mac-password/);
   }
   assert.match(show(true, { password: 'trial' }), /supervised try is armed/);
+  assert.match(show(true, { lock_policy: false, restart_login: true }), /stays locked unless you ask[\s\S]*after a restart: logs in once/);
+  assert.match(show(true, { lock_policy: false, restart_login: false }), /after a restart: waits for you/);
+  assert.doesNotMatch(show(true, { lock_policy: false }), /after a restart: /, 'an older sitter does not say');
   for (const automatic of [undefined, false]) assert.match(show(automatic), /--trial[\s\S]*--filevault/);
   assert.match(show(true, { state: 'filevault', obs: { screen: 'filevault' } }), /--trial[\s\S]*--filevault/);
 });

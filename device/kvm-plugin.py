@@ -117,7 +117,12 @@ def replace_plugin(root, release, files, local, before):
 
 
 def check(root, release, files):
-    installed = version(regular(root / MANIFEST))
+    try:
+        installed = version(regular(root / MANIFEST))
+    except FileNotFoundError:
+        return {"state": "unknown", "reason": "manifest-missing"}
+    except (ValueError, TypeError, KeyError):
+        return {"state": "unknown", "reason": "manifest-invalid"}
     older = tuple(map(int, installed.split("."))) < tuple(map(int, release.split(".")))
     state = "behind" if older else "current" if installed == release else "newer"
     result = {"state": state, "installed": installed}
@@ -180,13 +185,17 @@ def main(release, files=None, proc="/proc"):
             return print(json.dumps({"state": "missing"}))
         if files:
             lock = os.open(root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return print(json.dumps({"state": "unknown", "reason": "busy"}))
         result = check(root, release, files)
-        old = old_tools(root, Path(proc))
-        if old:
-            result["old_tools"] = old
+        if result["state"] != "unknown":
+            old = old_tools(root, Path(proc))
+            if old:
+                result["old_tools"] = old
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        result = {"state": "unknown"}
+        result = {"state": "unknown", "reason": "plugin-unreadable"}
     finally:
         if lock is not None:
             os.close(lock)

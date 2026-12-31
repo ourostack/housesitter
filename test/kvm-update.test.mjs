@@ -32,7 +32,7 @@ function kvm(t, { looks = 'any', plugin = { state: 'missing' } } = {}) {
   // The version alone can't show this sitter is old: a fix can land without a new one.
   write('sitter.py', 'VERSION = "0.3.33"\n# old\n'); write('page.py', '# page\n'); write('page/app.js', 'old');
   write('config.json', { name: 'studio', interval_sec: 1 }); write('status.json', { at: Date.now(), sitter: '0.3.33' });
-  write('looks.py', `import hashlib, json, os, sys, time
+  write('looks.py', `import fcntl, hashlib, json, os, sys, time
 home, looks = sys.argv[1:]
 n = 0
 initial = open(home + "/sitter.py").read()
@@ -46,12 +46,16 @@ while True:
         look = {"at": int(time.time() * 1000), "sitter": code.split('"')[1]}
         if "sitter_sha256" in code:  # the sitters KVMs run today don't say which source they are
             look["sitter_sha256"] = hashlib.sha256(code.encode()).hexdigest()
+        lock = open(home + "/state.lock", "a")
+        if looks == "taking requests":  # held over both writes, or the update could land between them on a slow machine
+            fcntl.flock(lock, fcntl.LOCK_EX)
         json.dump(look, open(home + "/s", "w"))
         os.replace(home + "/s", home + "/status.json")
         if looks == "taking requests":  # each one starts right after a look, and leaves only its id
             n += 1
             json.dump({"seen_ids": [n]}, open(home + "/s", "w"))
             os.replace(home + "/s", home + "/state.json")
+        lock.close()
     time.sleep(0.3)
 `);
   if (looks !== 'none') sitter = spawn('python3', [path.join(home, 'looks.py'), home, looks], { stdio: 'ignore' });

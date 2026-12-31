@@ -31,6 +31,7 @@ page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
+wait_sample = json.loads(subprocess.check_output(["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True))
 ago = lambda minutes: now - minutes * 60000
 for name, value in {
     "state.json": {"plug_feeds": "studio-plug", "ledger": [
@@ -64,7 +65,7 @@ def tell_asked(now):
         ask("bills", "Tell me when the power bill is in", 6, [part("Look for the bill every morning", job(next=now + 26 * 3600000))]),
         ask("recipes", "Scan grandma's recipe cards so I can search them", 9, [part("Scan the cards", by=ago(4 * 1440)), part("Make them searchable")]),
         ask("boiler", "Book someone to look at the boiler", 1, [part("Book a visit")]),
-    ]
+    ] + wait_sample["asks"]
     there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]
     away = [ask("trip", "Find a train to the coast for the long weekend", 5, [part("Compare the trains", by=ago(3 * 1440)), part("Hold two seats", job(True))])]
     page.check_in({"name": "Studio", "kind": "personal", "agent": "Ada's agent", "takes": True}, "5", now)

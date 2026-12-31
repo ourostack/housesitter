@@ -173,6 +173,7 @@ function validSettings(c) {
   if (!object(c) || (Object.hasOwn(c, 'unlock') && typeof c.unlock !== 'boolean')
       || ![undefined, true, false, 'on_request'].includes(c.unlock_lock_screen)
       || ![undefined, 'home', 'away'].includes(c.location)
+      || (c.second_login != null && !(typeof c.second_login === 'string' && /^[A-Za-z0-9_][\w.-]{0,63}$/.test(c.second_login)))
       || ['health', 'power', 'notify', 'watched_by', 'heartbeat', 'outbox'].some((k) => c[k] != null && !object(c[k]))
       || ['mac_ips', 'mac_macs'].some((k) => c[k] != null && (!Array.isArray(c[k]) || c[k].some((v) => typeof v !== 'string')))
       || ![c.boot, c.rules, c.cycle_guard].every(numericMap)
@@ -449,6 +450,7 @@ export function steps() {
         if (Object.hasOwn(mac, 'user_names')) config.user_names = mac.user_names || [];
         if (Object.hasOwn(mac, 'unlock')) config.unlock = mac.unlock;
         if (Object.hasOwn(mac, 'unlock_lock_screen')) config.unlock_lock_screen = mac.unlock_lock_screen === true || mac.unlock_lock_screen === 'on_request' ? mac.unlock_lock_screen : false;
+        if (Object.hasOwn(mac, 'second_login')) config.second_login = mac.second_login || null;
         if (x.location || mac.location) config.location = x.location || mac.location;
         if (mac.power && !String(mac.power.kind).startsWith('shelly')) config.power = mac.power; // a plug is the KVM's own to remember (housesitter plug <mac> adopt)
         if (Object.hasOwn(mac, 'health')) config.health = mac.health || null;
@@ -501,7 +503,7 @@ export function steps() {
           if (String(m.stdout).includes('npu')) npu = '; reads the Mac\'s clock on the KVM\'s NPU';
         }
         const page = await installPage(x.deps); // last: a page that can't be copied never keeps the sitter from being installed
-        const keptKeys = ['health', 'unlock_lock_screen'].filter((k) => had[k] != null && !Object.hasOwn(mac, k));
+        const keptKeys = ['health', 'unlock_lock_screen', 'second_login'].filter((k) => had[k] != null && !Object.hasOwn(mac, k));
         const kept = keptKeys.length ? `; kept ${keptKeys.join(' and ')} from the KVM` : '';
         return { ok: true, detail: `${keyNote}${init === 'systemd' ? 'systemd unit' : `BusyBox init script${cronNote}`}${npu}${kept}${page.ok ? '' : `; no fleet page: ${page.detail}`}; watching the screen${net.ips.length ? `, ${net.ips.join(', ')}${net.kept ? ' (kept from its config)' : ''}` : ''}${config.power ? ' and the plug' : ''}${net.ips.length ? '' : ' (run adopt on the Mac itself with --this-mac to watch its network too)'}${config.power ? '' : '; no smart plug, so a hang gets a message, not a power cycle'}` };
       },

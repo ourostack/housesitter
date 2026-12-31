@@ -4,7 +4,7 @@ name: Prompts
 on:
   push:
     branches: [main]
-    paths: &paths [src/prompts.mjs, src/prompt-delivery.mjs, src/prompt-job.mjs, test/prompts.test.mjs, test/prompt-delivery.test.mjs, test/no-kvm-prompt.test.mjs, test/fixtures/no-kvm-recipient.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, src/push-line.mjs, src/push_line.py, test/push-line.test.mjs, .github/workflows/prompts.yml]
+    paths: &paths [src/prompts.mjs, src/prompt-delivery.mjs, src/prompt-job.mjs, test/prompts.test.mjs, test/prompt-delivery.test.mjs, test/no-kvm-prompt.test.mjs, test/fixtures/no-kvm-recipient.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-box-kvm.mjs, test/memory-box-kvm.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, src/push-line.mjs, src/push_line.py, test/push-line.test.mjs, .github/workflows/prompts.yml]
   pull_request:
     paths: *paths
 permissions:

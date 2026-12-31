@@ -125,6 +125,39 @@ test('a release that runs out of time is told apart from one that cannot start, 
   assert.match(check("process.kill(process.pid, 'SIGKILL');").detail, /--version was ended by SIGKILL/);
 });
 
+// A git whose `archive` waits first, ahead of the real one on PATH.
+function slowArchive(t, f, seconds) {
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const bin = path.join(f.base, 'slow-git'), PATH = process.env.PATH;
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ntrap '' TERM\n[ "$3" = archive ] && sleep ${seconds}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+}
+const slowInstall = (f, seconds) => {
+  fs.writeFileSync(path.join(f.remote, 'package.json'), `${JSON.stringify({ name: 'fixture', version: '0.10.0', private: true, type: 'module', scripts: { preinstall: `sleep ${seconds}` } })}\n`);
+  git(f.remote, ['-c', 'commit.gpgsign=false', 'commit', '-qam', 'slow install']);
+  git(f.remote, ['tag', 'v0.10.0']);
+};
+
+for (const [what, failed, slow] of [
+  ['git archive', 'build', slowArchive],
+  ['npm install', 'npm install', (t, f, seconds) => slowInstall(f, seconds)],
+]) {
+  test(`a ${what} that never finishes is ended, and the log names it and how long it had`, async (t) => {
+    const f = fixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true, maxRetries: 5 }));
+    slow(t, f, 100);
+    const started = Date.now();
+    const r = await run(f, { stepMs: 15_000 });
+    assert.ok(Date.now() - started < 90_000, 'it was not waited out');
+    assert.equal(r.failed, failed, JSON.stringify(r));
+    const row = JSON.parse(fs.readFileSync(path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8').trim());
+    assert.match(row.detail, new RegExp(`^${what} ran out of time: not finished after 0\\.25 minutes`));
+    assert.deepEqual(folders(f), [], 'the unfinished folder is gone');
+  });
+}
+
 test('a failed check leaves current on the old release, and removes only the folder it just made', async () => {
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
@@ -556,6 +589,79 @@ test('a deploy stopped while it gives keep-awake its new program is finished by 
   assert.ok(!loaded.has(label));
 });
 
+test("an update makes an installed build-sweep's job Interactive once, finishes that after being stopped, and leaves an unloaded one unloaded", async (t) => {
+  const f = fixture(), label = 'bot.ouro.housesitter.build-sweep', other = 'bot.ouro.housesitter.timed', live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const types = () => readPlist(f, label).match(/<key>ProcessType<\/key>\s*<string>\w+</g) || [], old = plist(label, ['/usr/bin/node', live], { interval: 600 });
+  // launchd keeps the class a job was loaded with until it is loaded again.
+  const launchd = (loaded, dies = false) => {
+    const lc = statefulLaunchctl(loaded);
+    return { calls: lc.calls, fn: (a) => {
+      if (dies === a[0]) throw new Error('killed');
+      if (dies === 'lingers' && a[0] === 'bootout') return { code: 0, stdout: '', stderr: '' };
+      if (dies === 'lingers' && a[0] === 'bootstrap') return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5' };
+      const r = lc.fn(a);
+      if (a[0] === 'bootstrap') launchd.type = types().length ? 'interactive (4)' : 'daemon (3)';
+      return a[0] === 'print' && a[1].endsWith(label) ? { ...r, stdout: `${r.stdout.slice(0, -1)}\tspawn type = ${launchd.type}\n}` } : r;
+    } };
+  };
+  launchd.type = 'daemon (3)';
+  const changed = (lc) => lc.calls.filter((c) => /^(bootout|bootstrap|kickstart)/.test(c));
+  writePlist(f, label, old); writePlist(f, other, plist(other, ['/usr/bin/node', live], { interval: 600 }));
+
+  // Nothing new to install, and the deploy is stopped once the file is written.
+  const loaded = new Set([label, other]);
+  await assert.rejects(run(f, { launchctl: launchd(loaded, 'bootout').fn, sleep: () => {} }), /killed/);
+  assert.equal(types().length, 1); assert.equal(launchd.type, 'daemon (3)');
+  assert.ok((await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} })).ok);
+  assert.equal(launchd.type, 'interactive (4)'); assert.ok(loaded.has(label));
+  assert.deepEqual(programArgs(readPlist(f, label)), ['/usr/bin/node', live]); assert.match(readPlist(f, label), /<\/dict>\n<\/plist>\n$/);
+  assert.doesNotMatch(readPlist(f, other), /ProcessType/, 'only the sweep');
+  const again = launchd(loaded);
+  await run(f, { launchctl: again.fn, sleep: () => {} });
+  assert.equal(types().length, 1); assert.deepEqual(changed(again), [], 'the next one has nothing to do');
+
+  // Stopped after it was taken out, or its last run was still ending when it should have gone back: the next deploy puts it back.
+  for (const how of ['bootstrap', 'lingers']) {
+    writePlist(f, label, old); launchd.type = 'daemon (3)'; loaded.add(label);
+    const cut = run(f, { launchctl: launchd(loaded, how).fn, sleep: () => {} });
+    if (how === 'bootstrap') await assert.rejects(cut, /killed/); else assert.equal((await cut).failed, 'reload');
+    loaded.delete(label);
+    assert.ok((await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} })).ok);
+    assert.ok(loaded.has(label), how); assert.equal(launchd.type, 'interactive (4)');
+    assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), [], how);
+  }
+  // One that comes back some other way after a failed reload is done with: nothing starts it again, and unloaded by hand it stays so.
+  writePlist(f, label, old); launchd.type = 'daemon (3)';
+  assert.equal((await run(f, { launchctl: launchd(loaded, 'lingers').fn, sleep: () => {} })).failed, 'reload');
+  launchd.type = 'interactive (4)';
+  await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} });
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), []);
+  const quiet = launchd(loaded); await run(f, { launchctl: quiet.fn, sleep: () => {} }); assert.deepEqual(changed(quiet), []);
+  loaded.delete(label); await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} }); assert.ok(!loaded.has(label));
+  // Taken out by a stopped deploy, then switched off: it goes back only once it is allowed.
+  writePlist(f, label, old); launchd.type = 'daemon (3)'; loaded.add(label);
+  await assert.rejects(run(f, { launchctl: launchd(loaded, 'bootstrap').fn, sleep: () => {} }), /killed/);
+  await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} }); assert.ok(!loaded.has(label));
+  await run(f, { launchctl: launchd(loaded).fn, held: [], sleep: () => {} }); assert.ok(loaded.has(label));
+  // Switched off when its file got the class, and allowed again.
+  writePlist(f, label, old); launchd.type = 'daemon (3)';
+  await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} });
+  assert.equal(launchd.type, 'daemon (3)');
+  await run(f, { launchctl: launchd(loaded).fn, held: [], sleep: () => {} });
+  assert.equal(launchd.type, 'interactive (4)');
+
+  // A class somebody chose stays, and a sweep somebody unloaded is not started again.
+  writePlist(f, label, old.replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
+  await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} });
+  assert.match(types().join(), /Background/);
+  writePlist(f, label, old); loaded.delete(label);
+  const off = launchd(loaded);
+  await run(f, { launchctl: off.fn, sleep: () => {} });
+  assert.match(types().join(), /Interactive/); assert.ok(!loaded.has(label)); assert.deepEqual(changed(off).filter((c) => c.includes('build-sweep')), []);
+});
+
 test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
@@ -620,17 +726,17 @@ test('a moved tag is followed, and a lost source file is noticed though the bin 
   assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'shepherd.mjs')));
 });
 
-test('a half-written release is built again, and what a stopped deploy left behind goes after an hour', async (t) => {
+test('a half-written release is built again, and what a stopped deploy left behind goes after a day', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
   const dir = path.join(f.root, f.publish('0.10.0'));
   fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'half');
-  for (const [n, at] of [['.build-old', 1], ['.build-now', Date.now() / 1000]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
+  for (const [n, at] of [['.build-old', Date.now() / 1000 - 25 * 3600], ['.build-slow', Date.now() / 1000 - 9 * 3600]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
   const r = await run(f);
   assert.ok(r.ok, JSON.stringify(r));
   assert.notEqual(fs.readFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'utf8'), 'half');
-  assert.deepEqual(folders(f), ['.build-now', path.basename(dir)]);
+  assert.deepEqual(folders(f), ['.build-slow', path.basename(dir)]);
   // The live release lost a file after it was checked: deploying it again puts it back.
   fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), "import './gone.mjs';\n");
   const again = await run(f);

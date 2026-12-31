@@ -151,7 +151,7 @@ export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID
 // A KVM refuses a whole check-in over a line break or a line that is too long, and a program, a window or a Mac can have any
 // name. One on an older release also refuses every invisible character, every space but the plain one, and any character
 // newer than its Python (a new emoji), which this Mac can't tell: that one waits until the KVM has updated.
-const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
+export const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
 // The same for a name that a KVM has to know again: one no KVM refuses goes as it is, with any space around it.
 const known = (s, most) => { const p = printable(s ?? '', most); return p === String(s).replace(/^ +| +$/g, '') && [...String(s)].length <= most ? s : p; };
 
@@ -227,8 +227,8 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
     const here = folders.some((f) => f.toLowerCase() === `${agent}.ouro`) && r.error?.code !== 'ENOENT';
     const check = `Check ouro-v2 status --agent ${own} --json.`;
     console.error(here ? `${new Date().toISOString()} Couldn't find out whether ${own} can answer${r.error?.code === 'ETIMEDOUT' ? ': its status took over 10 seconds' : ''}. The Worker is told that, not that it can't. ${check}`
-      : `No matching agent status. A watched copy will count as unavailable. ${check}`);
-    return here ? { agent, ready: null } : null; // absence still counts for a copy the Worker already knows
+      : `No matching agent status, so the Worker isn't told whether ${own} can answer. ${check}`);
+    return here ? { agent, ready: null } : null;
   }
   // Ouroboros says the same `ready: false` for a daemon that is starting, or runs and was too slow to answer it.
   if (['starting', 'not_answering'].includes(data.status)) return { agent, ready: null };
@@ -298,19 +298,21 @@ async function retireCopies(pending, fetchFn) {
  *  from here. It is noted before it is sent, so a Mac that goes down in between still does it. False while some wait. */
 export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
-  const keep = (retiring) => { const now = { on, retiring }; if (JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
+  // With nothing to remember and nothing remembered, there may not even be a folder to write in.
+  const none = !on && !fs.lstatSync(file, { throwIfNoEntry: false });
+  const keep = (retiring) => { const now = { on, retiring }; if (!(none && !retiring.length) && JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
   const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
   const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
-export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
+export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked, wait = 20000 } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
       const started = process.hrtime.bigint();
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(wait) });
       if (r.ok && (rec.house || rec.takes)) {
         const { house, asked } = await r.json();
         if (rec.takes && typeof asked === 'boolean') onAsked?.(kvm, asked, started);
@@ -319,7 +321,8 @@ export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
       if (r.ok) return { kvm, ok: true };
       if (rec.takes && [401, 403].includes(r.status)) onAsked?.(kvm, false, started);
       const why = (await r.json().catch(() => ({})))?.error || `HTTP ${r.status}`;
-      return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || (r.status === 400 && /^name:/.test(why))) ? { unanswered: true } : {}) };
+      const older = r.status === 400 && /^name:/.test(why); // it knows only the full check-in, so asking again is no use
+      return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || older) ? { unanswered: true, older } : {}) };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message, ...(rec.asked_from ? { unanswered: true } : {}) }; }
   }));
 }
@@ -333,6 +336,28 @@ export const takes = (agent, home = os.homedir()) => !!agent && fs.existsSync(pa
 export function hasIt(agent, id, { home = os.homedir(), run = spawnSync } = {}) {
   const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), `select 1 from inbound_journal where idempotency_key = '${id}'`], { encoding: 'utf8', timeout: 5000 });
   return r.status === 0 && String(r.stdout || '').trim() === '1';
+}
+
+/**
+ * How the turn for this message stands, for a caller whose own `run-turn` ended first (a restart, or a pause for approval):
+ * 'answered' (its session's last saved message ends its answer), 'rested' (it chose silence), 'approval', 'refused', 'abandoned', 'stopped', 'running', or null when
+ * that can't be read. The session must hold no other turn.
+ */
+export function turnEnding(agent, id, session, { home = os.homedir(), run = spawnSync } = {}) {
+  const sql = `select case
+    when exists (select 1 from control_flags where name = 'turn-refused:' || t.inbound_key and value = 1) then 'refused'
+    when t.status = 'abandoned' then 'abandoned'
+    when t.status = 'completed' and t.last_error is not null then 'stopped'
+    when exists (select 1 from approvals where session_id = '${session}') then 'approval'
+    when t.status = 'completed' and exists (select 1 from runtime_blobs b where b.key = 'session_history:${session}'
+      and json_extract(b.body, '$[#-1].role') = 'assistant'
+      and not exists (select 1 from json_each(b.body, '$[#-1].content') c where json_extract(c.value, '$.type') = 'tool_use')) then 'answered'
+    when t.status = 'completed' and exists (select 1 from runtime_blobs b, json_each(b.body, '$[#-1].content') r, json_each(b.body, '$[#-2].content') c
+      where b.key = 'session_history:${session}' and json_extract(r.value, '$.type') = 'tool_result' and not coalesce(json_extract(r.value, '$.is_error'), 0)
+      and json_extract(c.value, '$.name') = 'rest' and json_extract(c.value, '$.id') = json_extract(r.value, '$.tool_use_id')) then 'rested'
+    else 'running' end from turn_attempts t where t.inbound_key = '${id}'`;
+  const r = run('/usr/bin/sqlite3', ['-readonly', ouroDb(agent, home), sql], { encoding: 'utf8', timeout: 5000 });
+  return r.status === 0 && String(r.stdout || '').trim() || null;
 }
 
 /** Acceptance order, not turn completion order. An incomplete or unreadable journal gives no ordering. */

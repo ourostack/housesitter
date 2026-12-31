@@ -100,7 +100,7 @@ export function decide({ now, bootAt, marker, explicit = false, state = {}, wind
   return { ok: true, why: `within ${windowMs / 60000} min of a coordinated boot`, reason: `after ${marker.why || 'the coordinated reboot'}` };
 }
 
-export const filledText = ({ at, reason }) => `Housesitter filled the Apple Account password prompt ${reason} (${hhmm(at)}). Tell the owner once, in one line, such as: "filled the Apple Account password prompt ${reason}".`;
+export const filledText = ({ at, reason }) => `Housesitter filled the Apple Account password prompt ${reason} (${hhmm(at)}). Tell the owner once.`;
 export const codeText = ({ at }) => `The Apple Account password prompt was filled at ${hhmm(at)} and Apple then asked for a verification code from another device. I typed nothing more and will not try to get around it. Tell the owner once that the code is needed.`;
 export const rejectedText = ({ at }) => `The Apple Account password prompt was filled at ${hhmm(at)} and the prompt is still asking. I will not retry (a wrong password counts against the account). Tell the owner once: it needs a look, and the stored password may be out of date (housesitter secret <mac> apple-account).`;
 const hackWhy = (v) => `Housesitter's apple-account job, which Ari set up, fills the Apple Account prompt ${v.reason || 'when asked'}`;

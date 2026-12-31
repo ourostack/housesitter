@@ -64,7 +64,10 @@ child.spawnSync = (file, args, opts) => {
   if (!args.includes('StrictHostKeyChecking=yes')) return denied();
   if (process.env.FAKE_NO_ADMIN) return { status: 255, stderr: 'no admin route' };
   if (args.at(-1) === 'true') return { status: 0, stdout: '' };
-  if (args.at(-1) === PLUGIN_COMMAND) return process.env.FAKE_UPDATE_NOTICES ? { status: 0, stdout: '{"state":"missing"}' } : device(opts.input);
+  if (args.at(-1) === PLUGIN_COMMAND) {
+    if (process.env.FAKE_PLUGIN_REPLY) return JSON.parse(process.env.FAKE_PLUGIN_REPLY);
+    return process.env.FAKE_UPDATE_NOTICES ? { status: 0, stdout: '{"state":"missing"}' } : device(opts.input);
+  }
   if (args.at(-1) === UPDATE_COMMAND) return process.env.FAKE_UPDATE_REPLY ? JSON.parse(process.env.FAKE_UPDATE_REPLY) : { status: 0, stdout: '{"state":"current","version":"0.3.33"}' };
   return denied();
 };
@@ -99,7 +102,7 @@ export function realTell(options) {
     fs.appendFileSync(process.env.FAKE_UPDATE_NOTICES, `${JSON.stringify({ recipient, text })}\n`);
     return { ok: true };
   }, { recipient, forRecipient });
-  return forRecipient('caretaker');
+  return forRecipient(options.agent || 'caretaker');
 }
 registerHooks({
   resolve(specifier, context, next) {

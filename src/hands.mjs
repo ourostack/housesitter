@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { absPoint, hasJpegScan, imageSize, keyNames, looksSecret } from './keys.mjs';
-import { connect, httpsRequest, withWarm } from './kvmd.mjs';
+import { connect, hasPicture, httpsRequest, withWarm } from './kvmd.mjs';
 import { macConfig, secretStore } from './config.mjs';
 import * as O from './outbox.mjs';
 import { recordAction } from './screen-clear.mjs';
@@ -75,14 +75,14 @@ export function directTransport(client, { via = `direct ${client.base}`, shrink 
     const source = s?.streamer?.source?.resolution || s?.source?.resolution;
     const width = Number(source?.width), height = Number(source?.height);
     const real = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 ? { width, height } : imageSize(r.body);
-    return { body: r.body, real };
+    return { body: r.body, real, live: hasPicture(s?.streamer?.source || s?.source) };
   };
   return {
     via,
     async screenshot({ maxWidth } = {}) {
-      const { body, real } = await withWarm(client.warm, snapshot);
+      const { body, real, live } = await withWarm(client.warm, snapshot);
       const image = shrink(body, maxWidth);
-      return { image, ...imageSize(image), real };
+      return { image, ...imageSize(image), real, live };
     },
     async click({ x, y, w, h, button = 'left', count = 1 }) {
       const [tx, ty] = absPoint(x, y, w, h);
@@ -90,7 +90,8 @@ export function directTransport(client, { via = `direct ${client.base}`, shrink 
       for (let n = 0; n < count; n++) { await client.button(button, true); await client.button(button, false); }
     },
     async move({ x, y, w, h }) { const [tx, ty] = absPoint(x, y, w, h); await client.moveTo(tx, ty); },
-    async button({ button = 'left', down }) { await client.button(button, down); },
+    async button({ button = 'left', down, timeoutMs, until }) { await client.button(button, down, { timeoutMs, until }); },
+    async mouse() { const h = await client.hid(); return { online: h?.online === false ? false : h?.mouse?.online ?? h?.online, busy: h?.busy }; },
     async type(text) { await client.type(text); },
     async key(names) { if (names.length === 1) await client.sendKey(names[0]); else await client.shortcut(names); },
     async scroll({ x, y, w, h, dx = 0, dy = 0 }) { if (x != null) { const [tx, ty] = absPoint(x, y, w, h); await client.moveTo(tx, ty); } await client.wheel(dx, dy); },
@@ -108,10 +109,11 @@ export function outboxWaitMs(op) {
 
 // A sitter from before 0.6.140 has no observe_screen. Its screenshot reads the same picture, though it may nudge the pointer to
 // wake a still one. Its `look` is never asked for: that ran a whole pass, which can unlock the Mac or cut its power.
-export async function observeScreen(send, name, width) {
+// `passive`: never ask for that one.
+export async function observeScreen(send, name, width, passive = false) {
   const args = { ...(width ? { width } : {}), expected_mac: name };
   const r = await send('observe_screen', args);
-  return r?.code === 'action-unavailable' && /unknown op/.test(String(r.result)) ? { ...await send('screenshot', args), older: true } : r;
+  return !passive && r?.code === 'action-unavailable' && /unknown op/.test(String(r.result)) ? { ...await send('screenshot', args), older: true } : r;
 }
 
 export function passivePicture(r, name) {
@@ -128,7 +130,7 @@ export function passivePicture(r, name) {
   if (!hasJpegScan(image)) throw new Refusal('action-failed', 'the sitter returned an invalid picture; check video and try again');
   const size = imageSize(image);
   if (!size.width || !size.height) throw new Refusal('action-failed', 'the sitter returned a picture without dimensions; check video and try again');
-  return { image, ...size, real: r.result?.real, frame: r.result.frame, ...(r.older ? { older_sitter: true } : {}) };
+  return { image, ...size, real: r.result?.real, live: true, frame: r.result.frame, ...(r.older ? { older_sitter: true } : {}) };
 }
 
 export function outboxTransport(name, { send }) {
@@ -261,14 +263,15 @@ registerTransport('direct', async (mac, deps) => {
   const password = deps.password || (() => store.get(mac.kvm.admin_password) || '');
   const { client, endpoint } = await connect({ endpoints: mac.kvm.endpoints, pin: mac.kvm.tls_sha256, user: mac.kvm.user, password, request: deps.request || httpsRequest, warm: deps.warm });
   const t = directTransport(client, { via: `direct ${endpoint.label || endpoint.url}${endpoint.fallback ? ' (fallback)' : ''}` });
-  // GLKVM encodes video only while a viewer is connected, so a headless snapshot can 503. The sitter on the KVM knows
-  // how to wake the encoder: ask it for the picture instead (deps.sitter is a sitterClient).
+  // GLKVM encodes video only while a viewer is connected, so a headless snapshot can 503, or 500 on a GL-RM1PE at 2560x1440
+  // (device/sitter.py). The sitter on the KVM knows how to wake the encoder: ask it for the picture instead (deps.sitter is a
+  // sitterClient).
   if (deps.sitter) {
     const direct = t.screenshot;
     t.screenshot = async (o = {}) => {
       try { return await direct(o); } catch (e) {
-        if (!/503|not a JPEG/.test(e.message)) throw e;
-        return passivePicture(await observeScreen(deps.sitter.op, mac.name, o.maxWidth || 1920), mac.name);
+        if (!/HTTP 5\d\d|not a JPEG/.test(e.message)) throw e;
+        return passivePicture(await observeScreen(deps.sitter.op, mac.name, o.maxWidth || 1920, o.passive), mac.name);
       }
     };
   }
@@ -283,6 +286,9 @@ registerTransport('outbox', async (mac, deps) => {
   const send = deps.send || ((op, args) => O.send(mac.name, o, gh, op, args, { timeoutMs: outboxWaitMs(op) }));
   return outboxTransport(mac.name, { send });
 });
+
+// One transport itself, for whoever has to check something between moving the pointer and pressing.
+export const transportOf = (kind, mac, deps = {}) => transports.get(kind)(mac, deps);
 
 // Open a Mac by its config name. transport: 'auto' tries direct, then outbox.
 export async function open(name, { transport = 'auto', deps = {} } = {}) {

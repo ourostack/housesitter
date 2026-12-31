@@ -18,7 +18,7 @@ import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
 import { HANDS } from './mac-jobs.mjs';
-import { CLEANERS, KEEP_AWAKE } from './recovery.mjs';
+import { CLEANERS, KEEP_AWAKE, SWEEP } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -37,7 +37,9 @@ export const currentLink = (name, home = os.homedir()) => path.join(releasesRoot
 export const defaultClone = (name, home = os.homedir()) => path.join(home, 'code', name);
 // Written last into a release that passed its checks.
 const MARK = '.housesitter-release.json';
-const STALE_BUILD_MS = 60 * 60000;
+// A Mac with a load in the hundreds needed over 10 minutes for git archive and over 20 for npm install, and lost the update each time. A hung one still ends.
+const BUILD_STEP_MS = 4 * 60 * 60_000;
+const STALE_BUILD_MS = 24 * 60 * 60_000; // longer than the build steps can take together, so no deploy removes a build still under way
 const deployLog = (home) => path.join(home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
 
 function deploySettings(home) {
@@ -111,9 +113,11 @@ const versionOf = (dir) => readJson(path.join(dir, 'package.json'))?.version || 
 // Tags are v-prefixed versions; the newest by its numbers.
 export const newestTag = (tags) => tags.filter((t) => /^v\d/.test(t)).sort((a, b) => (versionLess(a, b) ? -1 : versionLess(b, a) ? 1 : 0)).at(-1) ?? null;
 
-const git = (cwd, args) => {
-  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 10 * 60_000 }); // a hung one would stop the hourly job for good
-  return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: String(r.stderr || r.error?.message || '').trim() };
+const outOfTime = (r, what, ms) => r.error?.code === 'ETIMEDOUT' && `${what} ran out of time: not finished after ${ms / 60_000} minutes. The Mac may be too busy`;
+
+const git = (cwd, args, { timeout = 10 * 60_000, killSignal } = {}) => { // a hung one would stop the hourly job for good
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, killSignal });
+  return { ok: r.status === 0, out: String(r.stdout || '').trim(), err: outOfTime(r, `git ${args[0]}`, timeout) || String(r.stderr || r.error?.message || '').trim() };
 };
 
 export const defaultLaunchctl = (a) => {
@@ -156,16 +160,17 @@ const isWhole = (dir, bin, files) => files.every((f) => fs.lstatSync(path.join(d
 
 // The files of `full`, their dependencies and the checks, in a folder of its own. npm's cache is deploy's own: ~/.npm can
 // hold files only root may write.
-function build({ dir, full, files, cloneDir, home, bin }) {
+function build({ dir, full, files, cloneDir, home, bin, stepMs }) {
+  const limit = { timeout: stepMs, killSignal: 'SIGKILL' }; // the wait has no end if a hung one ignores SIGTERM
   const tar = path.join(dir, '.files.tar');
-  const a = git(cloneDir, ['archive', '--format=tar', `--output=${tar}`, full]);
+  const a = git(cloneDir, ['archive', '--format=tar', `--output=${tar}`, full], limit);
   if (!a.ok) return { failed: 'build', detail: a.err || 'git archive failed' };
   const x = spawnSync('tar', ['-xf', tar, '-C', dir], { encoding: 'utf8' });
   if (x.status !== 0) return { failed: 'build', detail: String(x.error?.message || x.stderr).trim().slice(0, 300) };
   fs.rmSync(tar);
   // Over SSH, npm may only be on PATH beside the running node.
-  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', timeout: 20 * 60_000, env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
-  if (n.status !== 0) return { failed: 'npm install', detail: String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300) };
+  const n = spawnSync('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], { cwd: dir, encoding: 'utf8', ...limit, env: { ...process.env, npm_config_cache: path.join(releasesRoot(home), '.npm-cache'), PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` } });
+  if (n.status !== 0) return { failed: 'npm install', detail: outOfTime(n, 'npm install', stepMs) || String(n.error?.message || n.stderr || n.stdout).trim().slice(0, 300) };
   const c = checkRelease(dir, bin, files.filter((f) => f.endsWith('.mjs')));
   if (!c.ok) return { failed: 'check', detail: c.detail };
   fs.writeFileSync(path.join(dir, MARK), `${full}\n`);
@@ -201,7 +206,7 @@ const forget = (dir) => { if (fs.existsSync(path.join(dir, '.git'))) git(dir, ['
 const releasesIn = (root) => (fs.existsSync(root) ? fs.readdirSync(root) : []).filter((n) => n.length === SHA_LEN && /^[a-f0-9]+$/.test(n))
   .map((sha) => ({ sha, at: fs.statSync(path.join(root, sha), { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.at - a.at).map((x) => x.sha);
 
-// Builds and links a deploy left when it was stopped part way. An hour is longer than any build takes.
+// Builds and links a deploy left when it was stopped part way.
 function sweep(root) {
   for (const n of fs.readdirSync(root).filter((x) => /^(\.build-|\.repair-|current\..*\.tmp$)/.test(x))) {
     const f = path.join(root, n);
@@ -227,7 +232,7 @@ function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
     const next = text.replace(/(<key>ProgramArguments<\/key>\s*<array>)[\s\S]*?(\s*<\/array>)/, (m, open, close) => `${open}${KEEP_AWAKE.program.map((a) => `\n    <string>${esc(a)}</string>`).join('')}${close}`);
     return { label, rewrite: true, next, scripts: [], runsLive: false, keepAlive: true };
   }
-  const next = rewriteArgs(text, pick);
+  let next = rewriteArgs(text, pick);
   const scripts = [];
   let runsLive = args.some((a) => pick(a).startsWith(cur + path.sep));
   const scriptRe = toolPathRe(bin);
@@ -242,6 +247,8 @@ function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
     if (out !== body) scripts.push({ file: a, next: out });
     runsLive ||= out.includes(liveBinPath);
   }
+  // A sweep's job from before it was Interactive gets hardly any time on a busy Mac.
+  if (label === SWEEP && runsLive && !next.includes('<key>ProcessType</key>')) next = next.replace(/\s*<\/dict>\s*<\/plist>\s*$/, '\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n');
   // Keep-awake names no copy of this tool, but a deploy that took it out and was stopped still has to put it back.
   if (next === text && !scripts.length && !runsLive && !(stopped && label === KEEP_AWAKE.label)) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
@@ -263,7 +270,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, held } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -365,7 +372,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     sweep(root);
     const tmp = fs.mkdtempSync(path.join(root, '.build-'));
     try {
-      const b = build({ dir: tmp, full, files, cloneDir, home, bin: t.bin });
+      const b = build({ dir: tmp, full, files, cloneDir, home, bin: t.bin, stepMs });
       if (b.failed) return fail(b.failed, b.detail, true);
       if (linkState(cur).target === dir) noteJobs();
       placed = place(tmp, dir, good, keepAll, step);
@@ -442,30 +449,39 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
       if (loaded) failing.push({ label, why: `it still runs what it ran before: ${e.message}` });
       continue;
     }
+    // The note of one that a stopped deploy took out stays while it is off, so it goes back once it is allowed.
+    const cutOut = Boolean(readText(note)?.startsWith(RELOADING));
     if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) {
-      if (!dry) fs.rmSync(note, { force: true });
+      if (!dry && (loaded || !cutOut)) fs.rmSync(note, { force: true });
       jobs.push({ label, action: 'off', detail: 'switched off on purpose, so it is left alone; the live release runs when it is switched on' });
       continue;
     }
     // An older deploy may have accepted the previous exit while this run was starting and already cleared its note.
     if (!dry && live && loaded && plan.runsLive && !plan.keepAlive && readText(note) === null
       && judgeAgent({ label, a: readAgent(launchctl, uid, label) }).bad_run) noteJob(label);
+    // It was switched off when its file got the new class, or loaded by hand from an old copy.
+    const old = loaded && !typeLive(launchctl, uid, label, plan);
+    if (old && !dry && readText(note) === null) noteJob(label);
     // Noted: it has not run on this release yet. Not loaded as well means a deploy was stopped between taking it out and putting
     // it back.
+    if (!dry && loaded && cutOut) fs.writeFileSync(note, readText(note).replace(RELOADING, '')); // it is back, however that came
     const noteText = readText(note);
     // Somebody may have unloaded a cleaner to keep files, so a deploy never loads one again. If a stopped deploy left it out,
-    // the Mac's page and doctor say that nothing cleans the disk.
-    const out = !loaded && CLEANERS.includes(label);
+    // the Mac's page and doctor say that nothing cleans the disk. One that this very step took out goes back.
+    const out = !loaded && CLEANERS.includes(label) && !cutOut;
     if (out && !dry) fs.rmSync(note, { force: true });
     const noted = !out && (noteText !== null || mine.has(label));
-    const reload = (loaded && plan.rewrite) || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));
+    const reload = (loaded && plan.rewrite) || old || (noted && (!loaded || !argsLive(launchctl, uid, label, liveBinPath, plan)));
     const kick = !reload && loaded && (plan.scripts.length > 0 || (plan.keepAlive && plan.runsLive && noted));
-    if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive, noteText });
+    if (noted && !dry) toRun.push({ label, keepAlive: plan.keepAlive, noteText: noteText?.replace(RELOADING, '') });
     if (reload) {
-      if (dry) jobs.push({ label, action: 'would-reload', detail: 'its bin path is rewritten, then it is reloaded' });
+      if (dry) jobs.push({ label, action: 'would-reload', detail: 'its launchd job is rewritten, then it is reloaded' });
       else {
+        const plain = (noteText ?? stampText).replace(RELOADING, '');
+        fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(note, RELOADING + plain);
         const r = reloadJob({ label, file, uid, launchctl, sleep });
-        if (r.ok) jobs.push({ label, action: 'reloaded', detail: `its bin path now runs the live release (${r.attempts} bootstrap ${r.attempts === 1 ? 'try' : 'tries'})` });
+        if (r.ok) fs.writeFileSync(note, plain);
+        if (r.ok) jobs.push({ label, action: 'reloaded', detail: `its launchd job was rewritten, and now runs the live release (${r.attempts} bootstrap ${r.attempts === 1 ? 'try' : 'tries'})` });
         else { unloaded.push({ label, command: `launchctl bootstrap gui/${uid} ${file}` }); jobs.push({ label, action: 'reload-failed', detail: r.error }); }
       }
     } else if (kick) {
@@ -546,6 +562,16 @@ function argsLive(launchctl, uid, label, liveBinPath, plan) {
   return !m || m[1].includes(liveBinPath) || !programArgs(plan.next).includes(liveBinPath);
 }
 
+// Starts the note of a job that is out only while it is reloaded, so that a deploy stopped there has the next one put it back.
+const RELOADING = 'reloading ';
+
+// Whether launchd loaded the job as Interactive when its plist says so: a deploy stopped before the reload leaves the old one loaded.
+function typeLive(launchctl, uid, label, plan) {
+  if (!/<key>ProcessType<\/key>\s*<string>Interactive</.test(plan.next)) return true;
+  const type = String(launchctl(['print', `gui/${uid}/${label}`]).stdout || '').match(/^\tspawn type = (\w+)/m)?.[1];
+  return !type || type === 'interactive';
+}
+
 // A job that always runs must still be the same process a few seconds later: one that cannot start is running for a moment too.
 // It gets three looks, since launchd takes a moment to start it and another deploy may have just restarted it.
 function stays({ label, uid, launchctl, sleep }) {
@@ -560,14 +586,15 @@ function stays({ label, uid, launchctl, sleep }) {
 }
 
 // bootout, wait until launchd has let the label go (up to 10 s), then bootstrap; a bootstrap that fails is retried after a
-// pause, up to three tries. The job counts as reloaded only when launchctl print finds it.
+// pause, up to three tries. The job counts as reloaded only when a bootstrap worked and launchctl print finds it: the old one, still
+// ending, is found too.
 function reloadJob({ label, file, uid, launchctl, sleep }) {
   launchctl(['bootout', `gui/${uid}/${label}`]);
-  for (let i = 0; i < 20 && isLoaded(launchctl, uid, label); i++) sleep(500);
   let error = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let i = 0; i < 20 && isLoaded(launchctl, uid, label); i++) sleep(500);
     const r = launchctl(['bootstrap', `gui/${uid}`, file]);
-    if (isLoaded(launchctl, uid, label)) return { ok: true, attempts: attempt };
+    if (r.code === 0 && isLoaded(launchctl, uid, label)) return { ok: true, attempts: attempt };
     error = r.stderr.trim() || `launchctl bootstrap exited ${r.code}, and launchctl print does not find it`;
     if (attempt < 3) sleep(2000);
   }

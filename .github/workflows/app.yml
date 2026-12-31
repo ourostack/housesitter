@@ -1,17 +1,36 @@
 name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
-  push:
-    branches: [main]
-    paths: &paths [app/**, device/page.py, scripts/page-sample.py, .github/workflows/app.yml]
-  pull_request:
-    paths: *paths
+  # Required CI calls the whole workflow for app-affecting PRs, main pushes and merge groups.
+  workflow_call:
+    outputs:
+      ui:
+        description: "The native app, Duo and Feel jobs all passed"
+        value: ${{ jobs.evidence.outputs.passed }}
 permissions:
   contents: read
 concurrency:
-  group: app-${{ github.ref }}
+  group: app-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  evidence:
+    if: always()
+    needs: [app, duo, feel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      passed: ${{ steps.evidence.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - id: evidence
+        env:
+          UI_APP_RESULT: ${{ needs.app.result }}
+          UI_DUO_RESULT: ${{ needs.duo.result }}
+          UI_FEEL_RESULT: ${{ needs.feel.result }}
+          UI_FEEL_EVIDENCE: ${{ needs.feel.outputs.passed }}
+        run: node scripts/app-ci.mjs ui
   app:
     runs-on: macos-26
     timeout-minutes: 60

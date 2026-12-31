@@ -1027,6 +1027,45 @@ class Asked(ServerCase):
         with patch.object(page, "may_control", lambda *a, **k: False):
             self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
 
+    def test_recorded_waits_cross_the_real_feed_allowlist_store_and_owner_read(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        report = json.loads(subprocess.check_output(["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True))
+        self.assertEqual(self.tell_asked(**report)[0], 200)
+        [said] = self.asked_for()[0]["asks"]
+        parts = said["parts"]
+        self.assertEqual(parts[0]["wait"]["state"], "waiting")
+        self.assertIsNone(parts[0]["who"], "a known wait does not assign anyone")
+        self.assertEqual(parts[1]["wait"]["since"], None, "no fabricated start time")
+        self.assertEqual(parts[2]["wait"]["state"], "ready")
+        self.assertFalse(parts[2]["done"], "completed dependencies do not tick the part")
+        self.assertFalse(parts[2]["who"]["now"])
+        self.assertIsNone(parts[3]["wait"], "none is recorded")
+        self.assertNotIn("wait", parts[4], "finished parts ignore obsolete waits")
+        self.assertGreater(self.asked_for()[0]["at"] - parts[0]["wait"]["since"], 119 * 60000)
+        self.assertEqual(self.tell_asked(**report)[0], 200)
+        self.assertEqual(self.asked_for()[0]["asks"][0]["parts"][0]["wait"], parts[0]["wait"], "check-in cannot reset a wait")
+        self.assertNotIn("for", self.asked_for()[0])
+        with patch.object(page, "may_control", lambda *a, **k: False):
+            self.assertEqual(self.ask("GET", "/api/asked")[0], 403)
+        self.put("config.json", {"owner": "new@example.com"})
+        self.assertEqual(page.asked_for(), {"macs": []}, "wait words obey the existing owner boundary")
+
+    def test_wait_allowlist_keeps_unknown_states_and_leaves_out_only_a_malformed_one(self):
+        report = json.loads(json.dumps(self.ASKED))
+        part = report["asks"][0]["parts"][1]
+        part["wait"] = {"state": "future-state", "reason": "not checked", "since": None, "private": "must not leave"}
+        self.assertEqual(page.of_asked(report)["asks"][0]["parts"][1]["wait"], {"state": "future-state", "reason": "not checked", "since": None})
+        for wait in [{}, [], False, {"state": "waiting", "reason": "", "since": 1}, {"state": "waiting", "reason": "review", "since": True}, {"state": "waiting", "reason": "review", "since": -1}, {"state": "waiting", "reason": "review", "since": 9007199254740992}, {"state": "waiting", "reason": "\u001f"}, {"state": "\ud83d", "reason": "review"}, {"state": "waiting", "reason": "\ud83d"}]:
+            part["wait"] = wait
+            said = page.of_asked(report)
+            self.assertNotIn("wait", said["asks"][0]["parts"][1], wait)
+            self.assertEqual(said["leave"], self.ASKED["leave"])
+        part["wait"] = None
+        self.assertIsNone(page.of_asked(report)["asks"][0]["parts"][1]["wait"], "none is recorded, unlike an older Mac that can't say")
+        del part["wait"]
+        self.assertNotIn("wait", page.of_asked(report)["asks"][0]["parts"][1])
+
     def test_a_mac_that_joined_tailscale_again_is_not_two_macs_but_two_of_one_name_are(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         for device in (self.MAC, self.OTHER):
@@ -1058,6 +1097,49 @@ class Asked(ServerCase):
         self.assertEqual([m["at"] for m in self.asked_for()], [None], "last heard before the KVM kept whose it is")
         self.post("/api/check-in", self.MAC, name="Studio")
         self.assertEqual(self.asked_for(), [], "no agent lives there")
+
+    def elsewhere(self, ago=60000, id="m2", **who):
+        return {"id": id, "name": "laptop", "ago": ago, "parts": [{"ask": "a1", "part": 2, "now": who.get("now", False), "next": who.get("next")}]}
+
+    def test_a_machine_no_kvm_hears_is_told_of_by_the_mac_that_does(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        self.assertEqual(self.tell_asked(machine="m1", others=[self.elsewhere(next=9)])[0], 200)
+        studio, laptop = self.asked_for()
+        self.assertEqual(set(studio), {"agent", "asks", "leave", "mac", "id", "at", "quiet"})
+        self.assertEqual({k: laptop[k] for k in ("agent", "mac", "id", "quiet", "leave")}, {"agent": "Ada’s agent", "mac": "laptop", "id": "m2", "quiet": False, "leave": []})
+        self.assertEqual(laptop["at"], studio["at"] - 60000)
+        self.assertEqual([p["who"] for p in laptop["asks"][0]["parts"]], [None, {"now": False, "next": 9}])
+        self.assertEqual([p["text"] for p in laptop["asks"][0]["parts"]], [p["text"] for p in studio["asks"][0]["parts"]], "the app joins them by these")
+        kept = page.load("asked.json", {})
+        self.tell_asked(machine="m1", others=[self.elsewhere(ago=page.QUIET_MS + 60000, next=9)])
+        self.assertEqual(page.load("asked.json", {}), kept, "only when it was heard has changed")
+        self.assertEqual([m["quiet"] for m in self.asked_for()], [False, True], "a machine gone quiet while the Mac that tells of it hasn't")
+        self.tell_asked(machine="m1")
+        self.assertEqual([m["mac"] for m in self.asked_for()], ["Studio"])
+        self.assertEqual(list(page.load("asked-at.json", {})), [self.MAC])
+        [ask], wait = self.ASKED["asks"], {"state": "waiting", "reason": "a review", "since": 1}
+        self.tell_asked(machine="m1", others=[self.elsewhere()], asks=[dict(ask, parts=[ask["parts"][0], dict(ask["parts"][1], wait=wait)])])
+        self.assertEqual([m["asks"][0]["parts"][1].get("wait", "can't say") for m in self.asked_for()], [wait, "can't say"], "what a part waits for is its keeper's to say")
+        for wrong in ({"ago": -1}, {"ago": None}, {"name": "two\nlines"}, {"parts": [{"ask": "a1", "part": "2", "now": True, "next": None}]}):
+            self.assertEqual(self.tell_asked(others=[dict(self.elsewhere(), **wrong), self.elsewhere(id="m9")])[0], 200)
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, "m9"], "it costs neither the Mac's own list nor another machine's")
+
+    def test_a_machine_that_speaks_for_itself_or_through_two_macs_comes_once(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        self.check_in(self.OTHER, "Laptop")
+        self.tell_asked(machine="m1", others=[self.elsewhere(now=True)])
+        self.tell_asked(self.OTHER, machine="m2", asks=[])
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER])
+        at = page.load("asked-at.json", {})
+        self.put("asked-at.json", dict(at, **{self.OTHER: at[self.OTHER] - page.QUIET_MS - 1000}))
+        self.assertEqual([(m["mac"], m["id"], m["quiet"]) for m in self.asked_for()], [("Studio", self.MAC, False), ("Laptop", self.OTHER, True), ("Laptop", "m2", False)], "off Tailscale but still heard by its agent")
+        self.tell_asked(self.OTHER, machine="m3", others=[self.elsewhere(ago=0)])
+        [once] = [m for m in self.asked_for() if m["id"] == "m2"]
+        self.assertEqual(once["asks"][0]["parts"][1]["who"], {"now": False, "next": None}, "the newer of the two words")
+        self.tell_asked(self.OTHER, machine="m3", others=[dict(self.elsewhere(ago=0), parts=[])])
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "also when that is that it has nothing now")
 
     def test_a_new_owner_never_reads_what_the_last_one_asked(self):
         new = "new@example.com"
