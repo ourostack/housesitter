@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(ROOT, "device"))
 import sitter  # noqa: E402
@@ -68,6 +69,51 @@ class Together(unittest.TestCase):
         self.assertEqual(most, 1)
         for asked, picture in got:
             self.assertGreaterEqual(int(picture.split()[1]), asked, "a picture from before it asked")
+
+    def test_eight_at_once_with_a_slow_decoder_still_take_turns(self):
+        _got, taken, most = self.at_once([{"takes": 5, "patience": 20}] * 8)
+        self.assertEqual(most, 1)
+        self.assertLessEqual(taken, 3)
+
+    def test_pictures_do_not_pile_up_while_looks_overlap(self):
+        most = [0]
+
+        def look_again(n):
+            for _ in range(12):
+                sitter.taken_together("raw", lambda: time.sleep(0.05) or b"x", folder=self.looks, running=runs)
+        ps = [fork.Process(target=look_again, args=(n,)) for n in range(3)]
+        for p in ps:
+            p.start()
+        while any(p.is_alive() for p in ps):
+            try:
+                most[0] = max(most[0], len([n for n in os.listdir(self.looks) if ".pic" in n]))
+            except FileNotFoundError:
+                pass
+            time.sleep(0.01)
+        self.assertLessEqual(most[0], 2)
+
+    def test_a_full_disk_costs_nobody_the_picture_they_took(self):
+        os.makedirs(self.looks)
+        with open(os.path.join(self.looks, "99999999999999999999-%d.ask" % os.getppid()), "w"):
+            pass  # somebody waits
+        with patch.object(sitter.os, "replace", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(sitter.taken_together("raw", lambda: b"x", folder=self.looks, running=runs), b"x")
+        self.assertEqual([n for n in os.listdir(self.looks) if ".pic" in n], [])
+
+    def test_one_that_gave_up_is_waited_for_by_nobody(self):
+        out, together = fork.Queue(), fork.Barrier(1)
+        first = fork.Process(target=self.look, args=(out, together), kwargs={"takes": 4, "patience": 0})
+        first.start()
+        time.sleep(1)
+        start = time.monotonic()
+        self.look(out, fork.Barrier(1), takes=0)
+        self.assertLess(time.monotonic() - start, 3)
+        first.join()
+
+    def test_the_resident_sitter_waits_for_nobody(self):
+        with patch.object(sitter, "WAITS_FOR_NOBODY", True), patch.object(sitter.sys, "platform", "linux"), patch.object(sitter, "taken_together", side_effect=AssertionError), \
+                patch.object(sitter, "StreamWarm"), patch.object(sitter, "picture_bytes", return_value=b"x"):
+            self.assertEqual(sitter._dump_frame(None, subprocess.run), b"x")
 
     def test_one_alone_waits_for_nobody(self):
         start = time.monotonic()

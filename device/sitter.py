@@ -2512,6 +2512,7 @@ def longer(cmd):
     return cmd.replace("--count %d " % KEY_DUMP, "--count %d " % LONG_DUMP)
 
 
+WAITS_FOR_NOBODY = False  # True in the resident sitter
 LOOKS = "/run/housesitter-looks"  # in memory, for root only, and empty once everybody has their picture
 
 
@@ -2519,11 +2520,12 @@ def alive(pid, proc="/proc"):
     return os.path.exists(os.path.join(proc, str(pid)))
 
 
-def taken_together(what, take, folder=LOOKS, patience=8, running=alive):
+def taken_together(what, take, folder=LOOKS, patience=20, running=alive):
     """One decode for everybody who asked before it began. Each look is a process of its own and its decoder holds 65 MB, so eight at
     once ran a KVM out of memory (2026-12-31, 02:22Z). Nobody holds anything here: each asker leaves a note, the one that has waited
     longest and still runs takes the picture, and the others use it if it began after they asked, so nobody gets a screen from before
-    their own click. One that has died is passed over. After `patience` seconds a look is taken alone, as before."""
+    their own click. One that has died is passed over. After `patience` seconds a look is taken alone, as before. The resident sitter
+    never comes here (WAITS_FOR_NOBODY): what it does after a restart has seconds to spare, not turns to wait."""
     asked = time.monotonic_ns()
     mine = os.path.join(folder, "%020d-%d.ask" % (asked, os.getpid()))
     kind = hashlib.sha256(what.encode("utf-8")).hexdigest()[:8]
@@ -2569,26 +2571,33 @@ def taken_together(what, take, folder=LOOKS, patience=8, running=alive):
                     began, got = time.monotonic_ns(), take()
                     if got and going("ask"):
                         path = os.path.join(folder, "%020d-%s.pic" % (began, kind))
-                        with os.fdopen(os.open(path + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
-                            f.write(got)
-                        os.replace(path + ".part", path)
+                        try:
+                            with os.fdopen(os.open(path + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                                f.write(got)
+                            os.replace(path + ".part", path)
+                        except OSError:
+                            pass  # no room to share it: the others take their own, in turn
                     return got
                 finally:
                     remove(now)
             time.sleep(0.1)
+        remove(mine)  # it serves nobody any more, so nobody waits for it
         return take()
     finally:
         remove(mine)
-        if not going("ask"):
-            for _began, _of, path in notes("pic"):
-                remove(path)
+        # A picture begun before the oldest of those still asking is no use to anybody. Each is 5 MB of memory.
+        oldest = min((when for when, _pid, _path in going("ask")), default=None)
+        for ending in ("pic", r"pic\.part"):
+            for began, _of, path in notes(ending):
+                if oldest is None or began < oldest:
+                    remove(path)
 
 
 def _dump_frame(kvmd, run, cmd=FRAME_RAW, **how):
     def take():
         with StreamWarm(kvmd):
             return picture_bytes(run, ["sh", "-c", cmd], **how)
-    return taken_together(cmd, take) if run is subprocess.run and sys.platform == "linux" else take()
+    return taken_together(cmd, take) if run is subprocess.run and sys.platform == "linux" and not WAITS_FOR_NOBODY else take()
 
 
 def frame_raw(kvmd, run=subprocess.run, nudge=True):
@@ -6537,6 +6546,8 @@ def main(argv):
         # second sitter watching the same Mac (2026-12-22).
         print("housesitter: %s is not a sitter command, so nothing was started. To read the sitter's status: sitter.py do status" % json.dumps(" ".join(argv)), file=sys.stderr)
         return 2
+    global WAITS_FOR_NOBODY
+    WAITS_FOR_NOBODY = True
     bs = record_boot_start()
     boot_note = "; boot +%ds%s" % (int(bs["uptime_sec"]), " via %s" % bs["via"] if bs.get("via") else "") if bs else ""
     log("start: sitter %s watching %s every %ss; unlock %s; outbox %s%s" % (VERSION, cfg.get("name"), cfg.get("interval_sec", 60), "ready" if has_secret("mac") else "NOT provisioned", "on" if gh else "off", boot_note))
