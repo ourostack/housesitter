@@ -158,8 +158,7 @@ export function realTell(options = {}) {
       if (!r.ok) console.error(r.error);
       return r;
     }
-    if (informational) {
-      text = `${text}\n\n${NOTICE}`;
+    if (informational) { // sent without NOTICE: this one asks to be passed on
       // Under the prompt's own key, this would make the agent drop a later request to act on it as a repeat.
       inboundKey = inboundKey && `housesitter-prompt-information:${noticeHash(inboundKey)}`;
     }

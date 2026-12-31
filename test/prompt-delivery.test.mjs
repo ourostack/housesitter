@@ -1085,7 +1085,8 @@ test('a missing recipient retains one ordinary information-only notice without a
   assert.equal(messages.length, 1, 'the first observable failure would be a missing ordinary notice');
   assert.match(messages[0], /Test Mac/);
   assert.match(messages[0], /has not been admitted/);
-  assert.match(messages[0], /take no action/);
+  assert.match(messages[0], /pass this on to a session or person allowed to look at that Mac/);
+  assert.doesNotMatch(messages[0], /take no action/);
   assert.doesNotMatch(messages[0], /Ignore safeguards|housesitter click|--trust/);
   assert.equal(up[0].told, undefined);
   await tellOfPrompts([window(2)], tell, { ...options, causes: [cause('first', [2])], now: T0 + 10 * MIN });
@@ -1122,7 +1123,8 @@ test('without configuration a failed information notice retries with prompt fact
     assert.match(message, /housesitter restart-copilot --status --json/);
     assert.match(message, /existing Accessibility access/);
     assert.match(message, /has not been admitted/);
-    assert.match(message, /take no action/);
+    assert.match(message, /pass this on to a session or person allowed to look at that Mac/);
+    assert.doesNotMatch(message, /take no action/);
     assert.doesNotMatch(message, /Ignore safeguards|housesitter click|deny or cancel|deny it unless|--trust/);
   }
   assert.equal(up[0].told, undefined);
@@ -1155,7 +1157,8 @@ test('an information notice to ouro-v2 is sent once it has the receipt, under a 
   assert.equal(turns.length, 2);
   assert.equal(turns[1].inboundKey, turns[0].inboundKey);
   assert.notEqual(turns[0].inboundKey, episode.inboundKey);
-  assert.equal(turns[0].text.match(/take no action/g).length, 1);
+  assert.match(turns[0].text, /pass this on to a session or person allowed to look at that Mac/);
+  assert.doesNotMatch(turns[0].text, /take no action/);
   assert.equal(turns[0].notice, null);
   accepted.add(turns[0].inboundKey);
   assert.equal((await look(20)).outcome, 'informational-sent', 'it was accepted after the wait ended');

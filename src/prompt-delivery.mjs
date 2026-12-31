@@ -22,6 +22,8 @@ const sqlite = () => {
   try { return require('node:sqlite'); }
   finally { process.emitWarning = emitWarning; }
 };
+// The ordinary notice usually reaches a turn that may not look at the screen, so the prompt is seen only if that turn asks somebody.
+export const PASS_ON = 'Before this turn ends, pass this on to a session or person allowed to look at that Mac, and ask them to look: name the Mac, the kind of prompt and since when it has been open. Then reply in one line with who has it, or that you could not reach anybody.';
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const identifier = (v) => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
 const learnedFields = ['notice', 'known', 'said_at', 'read_at', 'tried_at'];
@@ -297,7 +299,8 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
       if (!attempt) return { ok: false };
       const { inboundKey, informational } = attempt;
       const sendInformation = async (result) => {
-        const information = options?.informationalText ?? 'A system prompt needs authorized review. No authorized prompt recipient is configured; this episode has not been admitted. Keep this information for an authorized turn.';
+        const information = options?.informationalText ?? 'A system prompt needs authorized review. No authorized prompt recipient is configured; this episode has not been admitted. '
+          + PASS_ON;
         const notice = await tell(information, { informational: true, quiet: true, logged: 'Prompt episode information only (content not kept)', inboundKey });
         locked((ledger) => {
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
