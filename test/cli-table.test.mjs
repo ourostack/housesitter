@@ -284,6 +284,7 @@ const VERBS = [
   ['watch-kvm mini --install --silent-min 20', 'watch-kvm', { mac: 'mini', install: true, 'silent-min': '20' }],
   [`alert-test mini ${WHY.join(' ')}`, 'alert-test', { mac: 'mini' }],
   ['learn-prompt mini --i-see-the-field --grid 0.48 0.87', 'learn-prompt', { mac: 'mini', 'i-see-the-field': true, grid: true, x: '0.48', y: '0.87' }],
+  ['learn-prompt mini --i-see-the-field --switch-to second 0.9 0.01 0.9 0.08', 'learn-prompt', { mac: 'mini', 'switch-to': 'second', x: '0.9', y: '0.01', 'person-x': '0.9', 'person-y': '0.08' }],
   ['forget mini --yes', 'forget', { mac: 'mini', yes: true }],
   ['ls mini', 'ls', { mac: 'mini' }],
   [`do mini press_key {"key":"a"} ${WHY.join(' ')}`, 'do', { mac: 'mini', action: 'press_key', input: '{"key":"a"}' }],

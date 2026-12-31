@@ -3,7 +3,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { askRoutes, fresh, outboxAsk, plist, sendNtfy, stableNode, watchOnce } from '../src/watch.mjs';
+import { askRoutes, fresh, outboxAsk, plist, sendNtfy, sessionReport, stableNode, watchOnce } from '../src/watch.mjs';
 
 const T0 = Date.UTC(2026, 10, 9, 9, 0);
 const MIN = 60000;
@@ -50,6 +50,31 @@ test('a sitter that answers SSH but has stopped looking is silent too (a stale s
   const { said } = await run(w, 12, { each: (x, i) => { x.frozen = i >= 2; } });
   assert.equal(fresh({ status: { at: T0, interval_sec: 60 } }, T0 + 4 * MIN).ok, false);
   assert.deepEqual(said, [[9, 'silent']], 'first stale at minute 4; alerted 5 minutes later');
+});
+
+test('the check-in says how the logins are once the sitter names a second one, and a failed read never stops it', async () => {
+  const asked = [];
+  let second = 'ada', read = (user) => ({ front: user });
+  const ask = async (a) => { asked.push(a.session); return { status: { at: T0, interval_sec: 60 }, emails_today: 0, second_login: second }; };
+  let state = {};
+  const check = async () => { ({ state } = await watchOnce({ name: 'mini', by: 'm', notify, ask, send: async () => ({}), state, now: T0, session: (u) => read(u) })); };
+  await check(); await check();
+  read = () => { throw new Error('ioreg failed'); };
+  await check();
+  assert.equal(state.session_error, 'ioreg failed');
+  second = undefined;
+  await check(); await check();
+  assert.deepEqual(asked, [undefined, { front: 'ada' }, undefined, undefined, undefined]);
+  assert.equal(state.session_error, undefined);
+});
+
+test('which login is in front, from what macOS lists', () => {
+  const login = (name, front, done = true) => ({ kCGSSessionUserNameKey: name, kCGSSessionOnConsoleKey: front, kCGSessionLoginDoneKey: done });
+  const report = (logins) => sessionReport('ada', { me: 'agent', run: (cmd, args) => (cmd.endsWith('plutil') ? JSON.stringify(logins) : cmd.endsWith('sysctl') ? 'BOOT-1\n' : args.includes('HIDIdleTime') ? '  "HIDIdleTime" = 61900000000' : '<plist/>') });
+  assert.deepEqual(report([login('agent', true), login('ada', false)]), { boot: 'BOOT-1', front: 'agent', open: true, idle: 61 });
+  assert.deepEqual([report([login('agent', false), login('ada', true)]).front, report([login('agent', false), login('sam', true)]).front], ['second', 'other']);
+  const starting = report([login('agent', false), login('ada', true, false)]);
+  assert.deepEqual([starting.front, starting.open], ['login', false], 'a login that has not finished is not open yet');
 });
 
 test('--test marks both messages TEST in their first words', async () => {

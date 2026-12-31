@@ -477,6 +477,14 @@ test('explicit settings replace whole values, including false and clearing a pro
   assert.equal(fresh.unlock, true);
 });
 
+test('a second login is off until the Mac\'s entry names one, stays through a re-adopt, and null turns it off', async () => {
+  const set = (before, over) => adoptWith((g) => { if (before) g.s.files[configPath] = JSON.stringify(before); }, before ? {} : undefined, over).then(({ f }) => sitterConfig(f).second_login);
+  assert.equal(await set(null, {}), undefined);
+  assert.equal(await set(null, { second_login: 'ada' }), 'ada');
+  assert.equal(await set({ second_login: 'ada' }, {}), 'ada');
+  assert.equal(await set({ second_login: 'ada' }, { second_login: null }), null);
+});
+
 test('re-adopt keeps device-only settings without treating them as local credentials or authorization', async () => {
   const previous = {
     location: 'away', interval_sec: 30, kvmd_user: 'stale', power: { kind: 'fingerbot' },
