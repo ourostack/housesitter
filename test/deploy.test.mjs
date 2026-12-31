@@ -8,11 +8,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { KEEP_AWAKE } from '../src/recovery.mjs';
 import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
 import { EVERY_MS, judgeAgent, pass } from '../src/agent-health.mjs';
-import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel, reloadUpdaters } from '../src/deploy.mjs';
+import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, reloadUpdaters, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -720,7 +720,9 @@ test('an update makes the hourly job that runs it Interactive once its run has e
   // One that never stops is left for the next hour, and a class somebody chose stays.
   writePlist(f, HOUSE, oldUpdater(HOUSE));
   const busy = classedLaunchctl(f, [HOUSE], () => true);
-  reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl: busy.fn, sleep: () => {}, wait: 10000 });
+  let slept = 0;
+  reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl: busy.fn, sleep: (ms) => { slept += ms; }, wait: 10000 });
+  assert.equal(slept, 10000);
   assert.deepEqual(busy.changed(), []);
   asked.length = 0;
   writePlist(f, HOUSE, oldUpdater(HOUSE).replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
@@ -771,6 +773,72 @@ test("the next deploy of either tool puts back an updater that a stopped reload 
     await go();
     assert.ok(!lc.loaded.has(cut), 'unloaded by hand');
   }
+});
+
+const asReady = (l) => oldUpdater(l).replace('</dict>', '<key>ProcessType</key><string>Interactive</string></dict>');
+
+test('an updater launchd will not load again is in the deploy log with the command that loads it, unless it loads in the end', (t) => {
+  for (const refusals of [Infinity, 4]) {
+    const f = fixture(), log = path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    fs.mkdirSync(releasesRoot(f.home), { recursive: true }); writePlist(f, HOUSE, asReady(HOUSE));
+    const lc = classedLaunchctl(f, [HOUSE]);
+    let tries = 0, slept = 0;
+    reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], sleep: (ms) => { slept += ms; }, launchctl: (a) => (a[0] === 'bootstrap' && ++tries <= refusals ? { code: 5, stdout: '', stderr: 'Input/output error' } : lc.fn(a)) });
+    assert.ok(slept <= 62 * 60_000, `${slept}`);
+    assert.equal(lc.loaded.has(HOUSE), refusals === 4); assert.equal(fs.existsSync(log), refusals === Infinity);
+    if (refusals === 4) continue;
+    const row = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.match(row.error, /Input\/output error/); assert.match(row.unloaded[0].command, /^launchctl bootstrap gui\/\d+ .*deploy-housesitter\.plist$/);
+  }
+});
+
+test('two reloads at once take an updater out once', (t) => {
+  const f = fixture(), note = path.join(releasesRoot(f.home), `.reloading-${HOUSE}`);
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  fs.mkdirSync(releasesRoot(f.home), { recursive: true }); writePlist(f, HOUSE, asReady(HOUSE));
+  const lc = classedLaunchctl(f, [HOUSE]), go = (o) => reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], sleep: () => {}, launchctl: lc.fn, ...o });
+  // The other one's note, by a process that is alive.
+  fs.writeFileSync(note, String(process.ppid));
+  go({ wait: 10000 });
+  assert.deepEqual(lc.changed(), []); assert.ok(fs.existsSync(note));
+  // It finishes between this one's look and its own note.
+  fs.rmSync(note);
+  let looks = 0;
+  go({ launchctl: (a) => { if (a[0] === 'print' && fs.existsSync(note) && !looks++) lc.type[HOUSE] = 'interactive (4)'; return lc.fn(a); } });
+  assert.equal(looks, 1); assert.deepEqual(lc.changed(), []); assert.ok(!fs.existsSync(note));
+  // It was stopped long ago, and its pid is somebody else's now.
+  lc.loaded.delete(HOUSE); fs.writeFileSync(note, String(process.ppid)); fs.utimesSync(note, 1, 1);
+  go();
+  assert.ok(lc.loaded.has(HOUSE)); assert.ok(!fs.existsSync(note));
+});
+
+test('the reload a deploy starts is a process of its own that waits for that deploy to end', async (t) => {
+  const f = fixture(), calls = path.join(f.base, 'calls'), stand = path.join(f.base, 'launchctl.mjs'), parent = path.join(f.base, 'parent.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  fs.mkdirSync(releasesRoot(f.home), { recursive: true }); writePlist(f, HOUSE, asReady(HOUSE)); fs.writeFileSync(calls, '');
+  fs.writeFileSync(stand, `import cp from 'node:child_process'; import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (cmd, args, o) => {
+  if (cmd !== '/bin/launchctl') return real(cmd, args, o);
+  const last = fs.readFileSync(${JSON.stringify(calls)}, 'utf8').trim().split('\\n').at(-1);
+  if (/^boot/.test(args[0])) fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');
+  if (args[0] === 'print' && last.startsWith('bootout')) return { status: 113, stdout: '', stderr: '' };
+  return { status: 0, stderr: '', stdout: args[0] === 'print' ? args[1] + ' = {\\n\\tstate = not running\\n\\tspawn type = ' + (last ? 'interactive (4)' : 'daemon (3)') + '\\n}' : '' };
+};
+syncBuiltinESMExports();`);
+  fs.writeFileSync(parent, `import { startReload } from ${JSON.stringify(new URL('../src/deploy.mjs', import.meta.url).href)};
+startReload({ home: ${JSON.stringify(f.home)}, uid: ${UID}, labels: [${JSON.stringify(HOUSE)}] });
+console.log('started'); setInterval(() => {}, 1000);`);
+  const p = spawn(process.execPath, [parent], { env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(stand).href}` }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => p.kill('SIGKILL'));
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), said = () => fs.readFileSync(calls, 'utf8');
+  await new Promise((ok) => p.stdout.once('data', ok));
+  await wait(4000);
+  assert.equal(said(), '', 'the deploy is still running');
+  p.kill('SIGKILL');
+  for (let i = 0; i < 300 && !said().includes('bootstrap'); i++) await wait(100);
+  assert.deepEqual(said().trim().split('\n'), [`bootout gui/${UID}/${HOUSE}`, `bootstrap gui/${UID} ${path.join(f.agents, `${HOUSE}.plist`)}`]);
 });
 
 test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {

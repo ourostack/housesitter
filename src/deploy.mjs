@@ -29,7 +29,7 @@ export const TARGETS = {
   shepherd: { repo: 'https://github.com/ourostack/shepherd.git', bin: 'bin/shepherd.mjs', owns: (label) => label === 'bot.ouro.shepherd' },
 };
 
-// The job `deploy <name> --install` loads. A deploy never starts or rewrites one: it would deploy the newest release again.
+// The job `deploy <name> --install` loads. A deploy never starts one, which would deploy the newest release again; it only has an old one reloaded as Interactive.
 export const updaterLabel = (name) => `bot.ouro.housesitter.deploy-${name}`;
 const UPDATERS = Object.keys(TARGETS).map(updaterLabel);
 
@@ -511,7 +511,7 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) continue;
     const next = asInteractive(text), loaded = isLoaded(launchctl, uid, label);
     try { if (next !== text) writeAtomic(file, next, dry); } catch (e) { jobs.push({ label, action: 'left', detail: `could not make it Interactive: ${e.message}` }); continue; }
-    if (loaded && !dry) fs.rmSync(note, { force: true });
+    if (loaded && !dry && !reloading(note)) fs.rmSync(note, { force: true });
     if (loaded ? typeLive(launchctl, uid, label, { next }) : !fs.existsSync(note)) continue;
     later.push(label);
     jobs.push({ label, action: dry ? 'would-reload' : 'reload-later', detail: 'it is reloaded as Interactive once no run of it is under way, so a busy Mac gives it time' });
@@ -562,36 +562,54 @@ const isLoaded = (launchctl, uid, label) => launchctl(['print', `gui/${uid}/${la
 
 const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gui/${uid}/${label}`]); return r.code === 0 ? parseAgent(r.stdout) : { loaded: false }; };
 
-// Says that a reload took an updater out, so the next deploy of either tool puts it back if that reload was stopped.
+// Written by the process that reloads an updater, with its pid, while the updater may be out: another one leaves it alone
+// meanwhile, and if that process was stopped the next deploy of either tool puts the updater back.
 const reloadNote = (home, label) => path.join(releasesRoot(home), `.reloading-${label}`);
 
+// Whether another process is reloading it now. A reload takes under a minute, so an older note's pid is somebody else's by now.
+function reloading(note) {
+  const pid = Number(readText(note)), at = fs.statSync(note, { throwIfNoEntry: false })?.mtimeMs;
+  if (!pid || pid === process.pid || !at || Date.now() - at > 5 * 60_000) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
 // Its own session, so that neither the end of the job it reloads nor a closed terminal ends it.
-const startReload = ({ home, uid, labels }) => spawn(process.execPath, [fileURLToPath(new URL('updater-reload.mjs', import.meta.url)), home, String(uid), String(process.pid), ...labels], { detached: true, stdio: 'ignore' })
+export const startReload = ({ home, uid, labels }) => spawn(process.execPath, [fileURLToPath(new URL('updater-reload.mjs', import.meta.url)), home, String(uid), String(process.pid), ...labels], { detached: true, stdio: 'ignore' })
   .on('error', (e) => console.error(`Could not start the reload of ${labels.join(' and ')}: ${e.message}. The next deploy tries again.`)).unref();
 
 /** Reloads each updater as Interactive once `parent` has ended and no run of it is under way. What a person did to one meanwhile
- * holds, so everything is read again at each look. One still busy after `wait` ms is left for the next hour's deploy. */
+ * holds, so everything is read again at each look. One still busy after `wait` ms is left for the next hour's deploy, and one
+ * that launchd would not load again is written to the deploy log. */
 export function reloadUpdaters({ home, uid, labels, parentAlive = () => false, launchctl = defaultLaunchctl, sleep = sleepSync, wait = 60 * 60_000 }) {
-  let left = labels;
-  for (let ms = 0; left.length && ms < wait; ms += 2000) {
-    if (!parentAlive()) left = left.filter((label) => !settled({ home, uid, label, launchctl, sleep }));
-    if (left.length) sleep(2000);
+  let left = labels, slept = 0;
+  const nap = (ms) => { slept += ms; sleep(ms); }, errors = new Map();
+  while (left.length && slept < wait) {
+    if (!parentAlive()) left = left.filter((label) => { errors.delete(label); return !settled({ home, uid, label, launchctl, sleep: nap, failed: (e) => errors.set(label, e) }); });
+    if (left.length) nap(errors.size ? 60_000 : 2000);
   }
+  for (const [label, error] of errors) appendLog(home, { at: new Date().toISOString(), ok: false, failed: 'reload', unloaded: [{ label, command: `launchctl bootstrap gui/${uid} ${path.join(home, 'Library', 'LaunchAgents', `${label}.plist`)}` }], error });
 }
 
 // One look at an updater: true when nothing is left to do for it.
-function settled({ home, uid, label, launchctl, sleep }) {
+function settled({ home, uid, label, launchctl, sleep, failed }) {
   const file = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`), note = reloadNote(home, label);
+  if (reloading(note)) return false;
   const { held, unreadable } = deploySettings(home), next = readText(file);
   if (next === null) { fs.rmSync(note, { force: true }); return true; }
   const off = launchctl(['print-disabled', `gui/${uid}`]);
   if (unreadable || held?.includes?.(label) || off.code !== 0 || String(off.stdout).includes(`"${label}" => disabled`)) return true;
-  const a = readAgent(launchctl, uid, label);
+  const look = () => { const a = readAgent(launchctl, uid, label); return { ...a, busy: a.running || a.starting, fine: a.loaded && typeLive(launchctl, uid, label, { next }) }; };
+  const a = look(), out = !a.loaded && fs.existsSync(note);
   if (a.loaded) fs.rmSync(note, { force: true });
-  if (a.loaded ? typeLive(launchctl, uid, label, { next }) : !fs.existsSync(note)) return true;
-  if (a.running || a.starting) return false;
-  fs.writeFileSync(note, '');
-  if (!reloadJob({ label, file, uid, launchctl, sleep }).ok) return false;
+  if (a.fine || (!a.loaded && !out)) return true;
+  if (a.busy) return false;
+  fs.rmSync(note, { force: true });
+  try { fs.writeFileSync(note, String(process.pid), { flag: 'wx' }); } catch (e) { if (e.code === 'EEXIST') return false; throw e; }
+  // Another reload may have finished between the look and the note, or a person may have unloaded it.
+  const b = look();
+  if (b.fine || b.busy || b.loaded !== a.loaded) { fs.rmSync(note, { force: true }); return false; }
+  const r = reloadJob({ label, file, uid, launchctl, sleep });
+  if (!r.ok) { failed(r.error); return false; }
   fs.rmSync(note, { force: true });
   return true;
 }
