@@ -18,9 +18,9 @@ const loader = `
   import { Worker, isMainThread } from 'node:worker_threads';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
   const sent = () => fs.readFileSync(process.env.SEEN, 'utf8').split('"listAt"').length - 1;
-  const waitFor = async (event) => {
-    const limit = Date.now() + 5000;
-    while (!fs.readFileSync(process.env.SEEN, 'utf8').includes(event) && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
+  const waitFor = async (event, times = 1) => {
+    const limit = Date.now() + 15000;
+    while (fs.readFileSync(process.env.SEEN, 'utf8').split(event).length <= times && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
   };
   let block;
   if (made.refuseFull) {
@@ -48,8 +48,23 @@ const loader = `
   if (made.slowWindows || made.nextTick) {
     for (const timer of ['setInterval', 'setTimeout']) {
       const start = globalThis[timer];
-      globalThis[timer] = (fn, ms, ...args) => start(fn, ms === 60000 ? 150 : ms, ...args);
+      globalThis[timer] = (fn, ms, ...args) => start(fn, ms === 60000 ? 150 : ms === 5000 ? 50 : ms, ...args);
     }
+  }
+  // A made-up second takes 20 ms, so minutes of slow answers fit in a test.
+  const pace = made.pace && ((start) => {
+    const real = (seconds, signal) => new Promise((resolve, reject) => {
+      const t = start(resolve, seconds * 20);
+      signal?.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); });
+    });
+    globalThis.setTimeout = (fn, ms, ...args) => start(fn, ms >= 1000 ? ms / 50 : ms, ...args);
+    AbortSignal.timeout = (ms) => { const c = new AbortController(); start(() => c.abort(new Error('timed out')), ms / 50).unref(); return c.signal; };
+    return real;
+  })(globalThis.setTimeout);
+  const tries = {};
+  if (pace && isMainThread) {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (value, ...rest) { if (value === null) note({ stopping: true }); return post.call(this, value, ...rest); };
   }
   const mkdir = fs.mkdirSync, write = fs.writeFileSync;
   fs.mkdirSync = (p, opts) => {
@@ -105,11 +120,6 @@ const loader = `
     }
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
-    if (file === '/usr/bin/sqlite3' && args.at(-1).includes('from obligations')) {
-      note({ readList: true });
-      if (made.badRead) return { status: 1, stderr: 'records unavailable' };
-      return { status: 0, stdout: JSON.stringify({ t: 'ask', b: { id: 'one', words: 'paint ' + (sent() + 1), origin: { friendId: 'owner' }, steps: [] } }) };
-    }
     if (file.endsWith('/tailscale')) {
       if (made.tailnetBug) throw new Error('unknown check-in fault');
       if (made.peers) return { status: 0, stdout: JSON.stringify({ Peer: made.peers.map((k) => ({ DNSName: k + '.example.ts.net.', Tags: ['tag:kvm'], Online: true })) }) };
@@ -126,10 +136,17 @@ const loader = `
   const exec = child.execFile;
   child.execFile = (file, args, opts, done) => {
     if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
+    if (file === '/usr/bin/sqlite3' && args.at(-1).includes('from obligations')) {
+      note({ readList: true });
+      if (made.badRead) return done(Object.assign(new Error('failed'), { code: 1 }), '', 'records unavailable');
+      const list = JSON.stringify({ t: 'ask', b: { id: 'one', words: 'paint ' + (sent() + 1), origin: { friendId: 'owner' }, steps: [] } });
+      if (pace) return pace(made.pace.read ?? 0, AbortSignal.timeout(opts.timeout)).then(() => done(null, list, ''), (e) => done(Object.assign(e, { killed: true }), '', ''));
+      return done(null, list, '');
+    }
     if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
-    if (file === '/usr/bin/osascript' && made.slowWindows && !args.some((a) => a.includes('proc_pidinfo'))) {
-      const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
-      while (sent() < 2 && Date.now() < limit) Atomics.wait(wait, 0, 0, 20);
+    if (file === '/usr/bin/osascript' && (made.slowWindows || made.pace?.hold) && !args.some((a) => a.includes('proc_pidinfo'))) {
+      const limit = Date.now() + (pace ? 12000 : 5000), wait = new Int32Array(new SharedArrayBuffer(4));
+      while (sent() < (made.pace?.hold ?? 2) && Date.now() < limit) Atomics.wait(wait, 0, 0, 20);
       note({ listsBeforeWindows: sent() });
     }
     if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : JSON.stringify(made.windows ?? []), '');
@@ -144,7 +161,23 @@ const loader = `
   globalThis.fetch = async (url, opts) => {
     if (made.kvmDown) throw new Error('no route');
     const host = new URL(url).hostname.split('.')[0];
+    if (pace && url.endsWith(':8443/api/check-in')) {
+      if (!JSON.parse(opts.body).asked_from) {
+        if (made.pace.hangs) await waitFor('"probe"', made.peers.length); // so the first try is always under way when the check-in ends
+        throw new Error('health timed out');
+      }
+      const n = tries[host] = (tries[host] ?? 0) + 1;
+      note({ probe: host, at: Date.now() });
+      if (made.pace.hangs === host && n === 1) { await waitFor('stopping'); throw new Error('no answer'); }
+      await pace(made.pace.answer?.[host] ?? 0, opts.signal);
+      if (n <= (made.pace.fails?.[host] ?? 0)) throw new Error('no route');
+      return Response.json({ ok: true, asked: true });
+    }
     if (url.endsWith(':8443/api/asked')) {
+      if (pace) {
+        await pace(made.pace.send ?? 0, opts.signal);
+        note({ arrived: host, at: Date.now() });
+      }
       note({ listAt: host, report: JSON.parse(opts.body), redirect: opts.redirect });
       return Response.json({ ok: true });
     }
@@ -260,6 +293,36 @@ test('the minute job refreshes requested work while windows are stuck and the fu
   assert.deepEqual([probe.name, probe.agent, probe.full], ['The Studio', 'Ferry', { name: 'The\u00a0Studio', agent: 'Ferry\u200e' }]);
   assert.ok(r.all.filter((x) => x.probe || x.listAt).every((x) => x.redirect === 'error'));
   assert.ok(r.all.filter((x) => x.probe === 'desk').length >= sent.length);
+});
+
+test('a list still arrives when each step is slow, and soon after tries that failed', (t) => {
+  const run = (peers, pace) => {
+    const r = reportingMac(t).job({ peers, pace: { ...pace, hold: peers.length } }), all = r.all.filter((x) => x.probe || x.arrived);
+    const first = all.filter((x) => x.arrived).slice(0, peers.length);
+    assert.deepEqual(first.map((x) => x.arrived).sort(), peers, r.stderr);
+    return { tries: all.slice(0, all.indexOf(first.at(-1))).filter((x) => x.probe).length, seconds: (first.at(-1).at - all[0].at) / 20, at: all.filter((x) => x.probe).map((x) => x.at / 20) };
+  };
+  assert.equal(run(['den', 'desk'], { answer: { desk: 25, den: 30 }, read: 25, send: 25 }).tries, 2, 'one try for each KVM');
+  assert.equal(run(['den', 'desk'], { answer: { desk: 8, den: 12 }, read: 35 }).tries, 2, "an answer that comes while another KVM's list is read is not lost");
+  assert.equal(run(['den', 'desk'], { fails: { desk: 1 } }).tries, 3, 'a KVM that has the list is not asked again with one that does not');
+  const { tries, seconds } = run(['desk'], { fails: { desk: 3 } });
+  assert.equal(tries, 4);
+  assert.ok(seconds < 120, `three failed tries held the list back ${seconds} seconds`);
+  const { at } = run(['desk'], { answer: { desk: 39 }, fails: { desk: 5 } }), waits = at.slice(1).map((x, i) => x - at[i]);
+  assert.ok(Math.max(...waits) < 90, `slow failed tries grew further apart than a minute: ${waits.map(Math.round)}`);
+});
+
+test('a check-in that ends with no list anywhere tries once more, and waits no longer when one KVM has it', (t) => {
+  const run = (peers, pace) => {
+    const r = reportingMac(t).job({ peers, pace }), after = r.all.slice(r.all.findIndex((x) => x.stopping));
+    return { arrived: r.all.filter((x) => x.arrived).map((x) => x.arrived), after: after.filter((x) => x.probe).map((x) => x.probe), err: r.stderr };
+  };
+  const once = run(['desk'], { hangs: 'desk' });
+  assert.deepEqual([once.arrived, once.after], [['desk'], ['desk']], once.err);
+  const down = run(['desk'], { hangs: 'desk', fails: { desk: 99 } });
+  assert.deepEqual([down.arrived, down.after], [[], ['desk']], down.err);
+  const other = run(['den', 'desk'], { hangs: 'den' });
+  assert.deepEqual([other.arrived, other.after], [['desk'], []], other.err);
 });
 
 test('a delayed grant cannot override a refusal on either check-in, even across minutes', (t) => {
