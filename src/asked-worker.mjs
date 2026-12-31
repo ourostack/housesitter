@@ -77,6 +77,7 @@ async function refresh(only) {
 }
 
 const full = new Set();
+const fullDone = async () => { while (full.size) await Promise.all(full); }; // more can start during the wait
 const stopped = Promise.withResolvers();
 let ended = false;
 stopped.promise.then(() => { ended = true; });
@@ -103,21 +104,21 @@ for (let misses = 0, last = false; ;) {
   const everyone = !minute || minute.over || owed.has(EVERY);
   if (everyone) minute = after(MINUTE);
   await refresh(everyone ? null : new Set(owed));
-  await Promise.all(full);
+  await fullDone();
   misses = owed.size ? misses + 1 : 0;
-  const rest = after(misses ? Math.min(MINUTE, AGAIN_MS * 2 ** (misses - 1)) : minute.over ? AGAIN_MS : 0);
-  const rested = () => rest.over && (owed.size > 0 || minute.over);
+  const least = after(AGAIN_MS), again = after(AGAIN_MS * 2 ** Math.min(misses - 1, 4));
+  const rested = () => least.over && (minute.over || (owed.size > 0 && again.over));
   while (!ended && !rested()) {
-    await Promise.race([rest.over ? minute.done : rest.done, stopped.promise]);
-    await Promise.all(full); // the full check-in can let a KVM have the list meanwhile
+    await Promise.race([stopped.promise, ...[least, again, minute].filter((x) => !x.over).map((x) => x.done)]);
+    await fullDone(); // the full check-in can let a KVM have the list meanwhile
   }
   if (ended) {
     // launchd's next check-in can take minutes to get this far, so a list nobody has gets one more try.
     if (last || delivered || !owed.size) break;
     last = true;
-    await Promise.race([rest.done, over]);
+    await Promise.race([least.done, over]);
     if (late) break;
   }
 }
-await Promise.all(full);
+await fullDone();
 parentPort.close();
