@@ -426,6 +426,9 @@ import Testing
             #expect(Wanted([fresh, try report(mac, at: at, ask("x", changed: 3000, older))]).things[0].parts[0].wait?.state == "ready", "an older Mac or KVM can't say, which takes nothing back")
         }
         #expect(Wanted([fresh, try report("one", at: 4001, ask("x", changed: 3000, over))]).things[0].parts[0].wait == nil, "one that can say has said it is over")
+        for at in [4000.0, 4001] {
+            #expect(Wanted([fresh, try report("two", at: at, ask("x", changed: 3000, over))]).things[0].parts[0].wait?.state == "ready", "one Mac with none recorded takes nothing back from another")
+        }
         let staleDuplicate = try report("one", at: 4000, quiet: true, ask("x", changed: 9000, waiting))
         for reports in [[staleDuplicate, fresh], [fresh, staleDuplicate]] {
             #expect(Wanted(reports).things[0].parts[0].wait?.state == "ready")

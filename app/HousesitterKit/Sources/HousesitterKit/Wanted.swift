@@ -157,13 +157,15 @@ public struct Wanted: Equatable, Sendable {
                     // Only a Mac that was looking then knows when, so another may.
                     if part.at == nil, let at = all.compactMap({ $0.1.parts.first { $0.text == part.text }?.at }).min() { out.finished = Finish(at: Self.date(at), seen: true) }
                 } else {
-                    // The latest word on this version of the ask from any sender that can say.
-                    let waits: [(heard: Double, wait: Report.Part.Wait?)] = waitReports.compactMap { report in
+                    // Each Mac's latest word on this version of the ask, from any sender that can say. One Mac's "none" takes nothing
+                    // back from another: it says the same when its agent is too old to record any.
+                    let said: [(mac: String, heard: Double, wait: Report.Part.Wait?)] = waitReports.compactMap { report in
                         guard word[0].0.quiet || !report.quiet,
                               let ask = report.asks.first(where: { $0.id == id }), ask.changed == newest.changed,
                               ask.parts.indices.contains(i), ask.parts[i].text == part.text, ask.parts[i].tellsWait else { return nil }
-                        return (report.at ?? 0, ask.parts[i].wait)
+                        return (report.key, report.at ?? 0, ask.parts[i].wait)
                     }
+                    let waits = said.filter { one in one.wait != nil && !said.contains { $0.mac == one.mac && $0.heard > one.heard } }
                     if let last = waits.max(by: { $0.heard < $1.heard }) {
                         if waits.contains(where: { $0.heard == last.heard && $0.wait != last.wait }) {
                             out.wait = Wait(state: "unknown", reason: "reports disagree about this wait", since: nil)
