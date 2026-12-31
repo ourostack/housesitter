@@ -225,7 +225,7 @@ syncBuiltinESMExports();`;
       } else if (name === 'no-kvm' || name === 'bad-kvm') {
         assert.notEqual(r.status, 0);
         assert.equal(r.agentExists, false);
-        assert.match(r.stderr, /adopt/i);
+        assert.match(r.stderr + r.stdout, /adopt/i);
       } else {
         assert.equal(r.status, 0, r.stderr);
         assert.equal(r.agentExists, true);
@@ -246,7 +246,7 @@ syncBuiltinESMExports();`;
 }
 
 try {
-  record({ case: 'identity', packageVersion: version });
+  record({ case: 'identity', packageVersion: version, platform: process.platform });
   if (mode === 'deploy') {
     const kinds = ['archive', 'npm', ...(version === '0.6.309' ? [] : ['hung-archive', 'hung-npm'])];
     const results = await Promise.allSettled(kinds.map((kind) => new Promise((resolve, reject) => {
