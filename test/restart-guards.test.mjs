@@ -412,17 +412,25 @@ test('a command or shell under way at the quit can explain a change even if its 
 
 test('a command that outlasted its wait is still under way until the history says it ended (#2032)', async (t) => {
   const call = (time, id, toolName, args, result) => [['tool.execution_start', time, { toolCallId: id, toolName, arguments: args }], ['tool.execution_complete', time, { toolCallId: id, success: true, result: { content: result } }]];
-  const begun = [['user.message', '00:50', { content: 'go' }], ...call('00:51', 'c1', 'bash', { command: 'make', mode: 'sync' }, '<command with shellId: 5 is still running after 30 seconds. It goes on.>'), ['assistant.message', '00:52', { content: 'Started.' }], ['assistant.turn_end', '00:52']];
-  const ended = [
-    call('00:55', 'c2', 'read_bash', { shellId: '5' }, 'ok\n<shellId: 5 completed with exit code 0>'),
-    call('00:55', 'c2', 'stop_bash', { shellId: '5' }, 'stopped'),
-    [['system.notification', '00:55', { kind: { type: 'shell_completed', shellId: '5' } }]],
+  const begun = (mode, said) => [['user.message', '00:50', { content: 'go' }], ...call('00:51', 'c1', 'bash', { command: 'make', mode }, said), ['assistant.message', '00:52', { content: 'Started.' }], ['assistant.turn_end', '00:52']];
+  const running = '<command with shellId: 5 is still running after 30 seconds. It goes on.>';
+  const read = (result) => call('00:55', 'c2', 'read_bash', { shellId: '5' }, result);
+  const cases = [
+    ['sync', running, [], true],
+    ['sync', '<command with shellId: 5 moved to background for a new user message. It is still running.>', [], true],
+    ['sync', `Step 1 has completed\n${running}`, [], true],
+    ['sync', running, read(`module not found\n${running}`), true],
+    ['async', '<command started in background with shellId: 5>', read(`module not found\n${running}`), true],
+    ['sync', running, read('ok\n<shellId: 5 completed with exit code 0>'), false],
+    ['sync', running, call('00:55', 'c2', 'stop_bash', { shellId: '5' }, '<command with id: 5 stopped>'), false],
+    ['sync', running, [['system.notification', '00:55', { kind: { type: 'shell_completed', shellId: '5' } }]], false],
+    ['sync', `shellId: 5 is still running\n<shellId: 5 completed with exit code 0>`, [], false],
   ];
-  for (const [end, ok] of [[[], true], ...ended.map((e) => [e, false])]) {
+  for (const [mode, said, later, ok] of cases) {
     const w = made(t, { trees: { [SID]: tree('main') } });
-    w.turns[SID] = [...begun, ...end];
+    w.turns[SID] = [...begun(mode, said), ...later];
     const v = await w.check(() => { w.trees[SID] = tree('other'); });
-    assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify(end));
+    assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify([mode, said, later]));
   }
 });
 

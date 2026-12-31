@@ -388,14 +388,21 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
 const TREE = new Set(['branch-changed', 'files-changed', 'worktree-missing']);
 const SCHEDULE = new Set(['schedule-missing', 'schedule-paused', 'schedule-unarmed']);
 const DID = /"type":"(?:assistant\.turn_start|tool\.execution_(?:start|complete))"/;
-// Shepherd counts a shell as running on its own only when it was started so. One that outlasted its wait does the same.
-function outlasted(lines) {
-  const ids = new Set(lines.filter((l) => l && /shellId: \S+ is still running/.test(l)).map(parse).filter((e) => e?.type === 'tool.execution_complete').map((e) => e.data?.toolCallId));
-  if (!ids.size) return lines;
-  return lines.map((l) => {
-    const e = l && l.includes('"tool.execution_start"') ? parse(l) : null;
-    return e?.data?.toolName === 'bash' && ids.has(e.data.toolCallId) ? JSON.stringify({ ...e, data: { ...e.data, arguments: { ...e.data.arguments, mode: 'async' } } }) : l;
+// Shepherd looks for a shell's end in everything the command printed, and counts one as running on its own only when it was started
+// so. The tool's own word is its last line, and by that a command that outlasted its wait runs on its own too.
+function toolsOwnWord(lines) {
+  const out = [...lines], calls = new Map();
+  lines.forEach((l, i) => {
+    const e = l && l.includes('"tool.execution_') ? parse(l) : null, d = e?.data;
+    if (e?.type === 'tool.execution_start' && ['bash', 'read_bash'].includes(d?.toolName)) calls.set(d.toolCallId, { e, i });
+    const call = e?.type === 'tool.execution_complete' && calls.get(d?.toolCallId);
+    if (!call) return;
+    const last = String(d.result?.content ?? d.result ?? '').trimEnd().split('\n').at(-1).trim();
+    const word = /^(?:<|shellId: |(?:no (?:such )?)?shell\b)/i.test(last) ? last : '';
+    out[i] = JSON.stringify({ ...e, data: { ...d, result: word } });
+    if (call.e.data.toolName === 'bash' && /shellId: /.test(word)) out[call.i] = JSON.stringify({ ...call.e, data: { ...call.e.data, arguments: { ...call.e.data.arguments, mode: 'async' } } });
   });
+  return out;
 }
 
 // At work after `since`, or with a command, shell or background agent under way then: the app closing can cut off its last word.
@@ -405,7 +412,7 @@ function workedSince(lines, since, appStarted) {
   const time = (l) => Date.parse(parse(l)?.timestamp || '');
   const upTo = lines.slice(0, lines.findLastIndex((l) => l && time(l) <= since) + 1);
   const then = appStarted ? upTo.slice(upTo.findLastIndex((l) => l && time(l) < appStarted) + 1) : upTo;
-  return openRequests(then).tools.length > 0 || backgroundOf(outlasted(then)).length > 0;
+  return openRequests(then).tools.length > 0 || backgroundOf(toolsOwnWord(then)).length > 0;
 }
 
 // Compare a snapshot with the one at the quit. Sessions switch branches, edit files and change their schedules, so each such
