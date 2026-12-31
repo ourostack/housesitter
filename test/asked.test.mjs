@@ -49,7 +49,22 @@ test('each part says whether it is being done now, later or by no one listed', (
   const later = task({ status: 'active', next_run_ms: NOW + MIN });
   assert.deepEqual(parts(all({ tasks: [later] }))[1].who, { now: false, next: NOW + MIN });
   assert.deepEqual(parts(all({ tasks: [task({ ...later, next_run_ms: NOW + 9 * MIN }), later, task()] }))[1].who, { now: true, next: NOW + MIN });
-  assert.equal(parts(all({ tasks: [task({ machine_id: 'm2' })] }))[1].who, undefined, "another Mac's job is that Mac's to say");
+  assert.equal(parts(all({ tasks: [task({ ...later, machine_id: 'm2' })] }))[1].who, undefined, "another Mac's job is that Mac's to say");
+});
+
+test('a part another machine has is told with how long ago that machine was heard', () => {
+  const part = (step, o = {}) => ({ step, now: false, next_ms: null, ...o });
+  const others = [
+    { id: 'm2', name: 'studio.local', heard_ms: NOW - MIN, parts: [part('a1#2', { next_ms: NOW + 2 * MIN }), part('a1#2', { now: true }), part('odd')] },
+    { id: 'm3', name: '\n'.repeat(70), heard_ms: NOW, parts: [] },
+    { id: 'm4', name: 'never heard', parts: [] },
+    { id: 'm1', name: 'here', heard_ms: NOW, parts: [part('a1#2')] },
+  ];
+  const { report } = asked(all({ others }), { now: NOW });
+  assert.equal(report.machine, 'm1');
+  assert.deepEqual(report.others, [{ id: 'm2', name: 'studio', ago: MIN, parts: [{ ask: 'a1', part: 2, now: true, next: NOW + 2 * MIN }] }, { id: 'm3', name: 'A Mac with no name', ago: 0, parts: [] }], 'one that has nothing says so, and no name can cost the list');
+  assert.equal(report.asks[0].parts[1].who, undefined, 'it is not this one that has it');
+  assert.deepEqual(parts(all({ tasks: [task({ machine_id: 'm2' })] }))[1].who, { now: true, next: null }, 'it runs here since that one went quiet');
 });
 
 test('a recorded wait is independent of ownership and keeps its original start across check-ins', () => {
@@ -120,11 +135,12 @@ test("it is read from ouro's own database and the newest card of the agent's des
   const sql = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'`;
   const made = spawnSync('/usr/bin/sqlite3', [path.join(bundle, 'state', 'ouro.db'), `create table obligations (body); create table scheduled_tasks (id, body); create table arc_records (kind, id, body); create table approvals (body); create table runtime_blobs (key, body); create table control_flags (name, value, changed_at_ms);
 insert into obligations values (${sql(ask({ keptBy: 'garden/shed', words: "it's\ntwo lines" }))}), (${sql(ask({ id: 'old', status: 'done' }))});
-insert into scheduled_tasks values ('j1', ${sql(task({ status: 'watching', machine_id: 'm1' }))}), ('j2', ${sql(task({ machine_id: 'm2' }))});
-insert into arc_records values ('job_monitors', 'j1', '{"wakes":0,"max_wakes":2}');
+insert into scheduled_tasks values ('j1', ${sql(task({ status: 'watching', machine_id: 'm1' }))}), ('j2', ${sql(task({ status: 'active', next_run_ms: NOW + MIN, machine_id: 'm2' }))});
+insert into arc_records values ('job_monitors', 'j1', '{"wakes":0,"max_wakes":2}'), ('copies_parts', 'm2', '{"name":"studio","heard_ms":${NOW - MIN},"parts":[{"step":"a1#2","now":true,"next_ms":null}]}');
 insert into runtime_blobs values ('machine', '"m1"');`], { encoding: 'utf8' });
   assert.equal(made.stderr, '');
-  const { asks } = await askedOf('ada', file, { home, now: NOW });
+  const { asks, others } = await askedOf('ada', file, { home, now: NOW });
+  assert.deepEqual(others, [{ id: 'm2', name: 'studio', ago: MIN, parts: [{ ask: 'a1', part: 2, now: true, next: null }] }]);
   assert.deepEqual(asks.map((a) => [a.id, a.words, a.waits, a.parts[1].who]), [['a1', "it's\ntwo lines", true, { now: false, next: null }]]);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).looked, NOW);
   put(path.join(bundle, 'state', 'pause.json'), '{"paused":true,"at_ms":1}');

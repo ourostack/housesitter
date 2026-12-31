@@ -151,7 +151,7 @@ export const ownerOf = (status) => { const u = status.User?.[status.Self?.UserID
 // A KVM refuses a whole check-in over a line break or a line that is too long, and a program, a window or a Mac can have any
 // name. One on an older release also refuses every invisible character, every space but the plain one, and any character
 // newer than its Python (a new emoji), which this Mac can't tell: that one waits until the KVM has updated.
-const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
+export const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?! )[\p{C}\p{Z}]+/gu, ' ')].slice(0, most).join('').trim();
 // The same for a name that a KVM has to know again: one no KVM refuses goes as it is, with any space around it.
 const known = (s, most) => { const p = printable(s ?? '', most); return p === String(s).replace(/^ +| +$/g, '') && [...String(s)].length <= most ? s : p; };
 
