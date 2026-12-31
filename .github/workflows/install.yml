@@ -24,10 +24,6 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Check the website setup against the README
-        run: |
-          curl --fail --silent --show-error --location https://raw.githubusercontent.com/ourostack/ouroboros-website/main/src/pages/housesitter.astro -o "$RUNNER_TEMP/housesitter-page.astro"
-          WEBSITE_PAGE="$RUNNER_TEMP/housesitter-page.astro" node --test --test-name-pattern='the website setup' test/install-release.test.mjs
       - name: Install with the README's command and adopt over an older plugin
         run: |
           set -o pipefail
@@ -48,3 +44,7 @@ jobs:
           echo "The README installed $got. Newest release: $before before, $after after."
           test "$got" = "$before" || test "$got" = "$after"
           RELEASE_PACKAGE="$prefix/lib/node_modules/@ouro.bot/housesitter" node --test test/install-release.test.mjs
+      - name: Check the website setup against the README
+        run: |
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/ourostack/ouroboros-website/main/src/pages/housesitter.astro -o "$RUNNER_TEMP/housesitter-page.astro"
+          WEBSITE_PAGE="$RUNNER_TEMP/housesitter-page.astro" node --test --test-name-pattern='the website setup' test/install-release.test.mjs
