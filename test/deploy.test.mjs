@@ -669,7 +669,7 @@ function classedLaunchctl(f, labels, running = () => false) {
   return { calls: lc.calls, loaded: lc.loaded, type, changed: () => lc.calls.filter((c) => /^(bootout|bootstrap|kickstart)/.test(c)), fn: (a) => {
     const r = lc.fn(a), label = labels.find((l) => a.some((x) => x.endsWith(l) || x.endsWith(`${l}.plist`)));
     if (a[0] === 'bootstrap' && r.code === 0 && label) type[label] = /<string>Interactive</.test(readPlist(f, label)) ? 'interactive (4)' : 'daemon (3)';
-    if (a[0] !== 'print' || !label) return r;
+    if (a[0] !== 'print' || !label || r.code !== 0) return r;
     return { ...r, stdout: `${r.stdout.replace(/state = .*/, `state = ${running(label) ? 'running' : 'not running'}`).slice(0, -1)}\tspawn type = ${type[label]}\n}` };
   } };
 }
@@ -823,6 +823,26 @@ test('two reloads at once take an updater out once', (t) => {
   // It was stopped long ago, and its pid is somebody else's now.
   lc.loaded.delete(HOUSE); fs.writeFileSync(note, String(process.ppid)); fs.utimesSync(note, 1, 1);
   go();
+  assert.ok(lc.loaded.has(HOUSE)); assert.ok(!fs.existsSync(note));
+});
+
+test('a deploy keeps the note of a reload that was stopped while the deploy looked', async (t) => {
+  const f = fixture(), note = path.join(releasesRoot(f.home), `.reloading-${HOUSE}`), pid = 2 ** 30;
+  let alive = true;
+  const kill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (p, sig) => { if (p !== pid) return kill(p, sig); if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); return true; });
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  writePlist(f, HOUSE, asReady(HOUSE)); fs.writeFileSync(note, String(pid));
+  const lc = classedLaunchctl(f, [HOUSE]);
+  let looks = 0;
+  await run(f, { launchctl: (a) => {
+    const seen = lc.fn(a);
+    if (a[0] === 'print' && a[1].endsWith(HOUSE) && !looks++) { lc.loaded.delete(HOUSE); alive = false; }
+    return seen;
+  } });
+  assert.ok(looks); assert.ok(fs.existsSync(note));
+  await run(f, { launchctl: lc.fn, afterwards: (x) => reloadUpdaters({ ...x, launchctl: lc.fn, sleep: () => {} }) });
   assert.ok(lc.loaded.has(HOUSE)); assert.ok(!fs.existsSync(note));
 });
 

@@ -509,10 +509,10 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     if (text === null) { if (!dry) fs.rmSync(note, { force: true }); continue; }
     if ((picked && label === updaterLabel(name)) || (label !== updaterLabel(name) && !fs.existsSync(note))) continue;
     if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) continue;
-    const next = asInteractive(text), noted = readText(note), loaded = isLoaded(launchctl, uid, label);
+    const next = asInteractive(text), noted = reloading(note) ? null : readText(note), seen = launchctl(['print', `gui/${uid}/${label}`]), loaded = seen.code === 0;
     try { if (next !== text) writeAtomic(file, next, dry); } catch (e) { jobs.push({ label, action: 'left', detail: `could not make it Interactive: ${e.message}` }); continue; }
-    if (loaded && !dry && !reloading(note)) forgetNote(note, noted);
-    if (loaded ? typeLive(launchctl, uid, label, { next }) : !fs.existsSync(note)) continue;
+    if (loaded && !dry) forgetNote(note, noted);
+    if (loaded ? typeIn(seen.stdout, next) : !fs.existsSync(note)) continue;
     later.push(label);
     jobs.push({ label, action: dry ? 'would-reload' : 'reload-later', detail: 'it is reloaded as Interactive once no run of it is under way, so a busy Mac gives it time' });
   }
@@ -602,7 +602,7 @@ function settled({ home, uid, label, launchctl, sleep, pid, failed }) {
   if (next === null) { fs.rmSync(note, { force: true }); return true; }
   const off = launchctl(['print-disabled', `gui/${uid}`]);
   if (unreadable || held?.includes?.(label) || off.code !== 0 || String(off.stdout).includes(`"${label}" => disabled`)) return true;
-  const look = () => { const a = readAgent(launchctl, uid, label); return { ...a, busy: a.running || a.starting, fine: a.loaded && typeLive(launchctl, uid, label, { next }) }; };
+  const look = () => { const p = launchctl(['print', `gui/${uid}/${label}`]), a = p.code === 0 ? parseAgent(p.stdout) : { loaded: false }; return { ...a, busy: a.running || a.starting, fine: a.loaded && typeIn(p.stdout, next) }; };
   const a = look();
   if (reloading(note, pid)) return false;
   if (a.loaded) forgetNote(note, noted);
@@ -647,9 +647,10 @@ function argsLive(launchctl, uid, label, liveBinPath, plan) {
 const RELOADING = 'reloading ';
 
 // Whether launchd loaded the job as Interactive when its plist says so: a deploy stopped before the reload leaves the old one loaded.
-function typeLive(launchctl, uid, label, plan) {
-  if (!/<key>ProcessType<\/key>\s*<string>Interactive</.test(plan.next)) return true;
-  const type = String(launchctl(['print', `gui/${uid}/${label}`]).stdout || '').match(/^\tspawn type = (\w+)/m)?.[1];
+const typeLive = (launchctl, uid, label, plan) => typeIn(launchctl(['print', `gui/${uid}/${label}`]).stdout, plan.next);
+function typeIn(printed, plist) {
+  if (!/<key>ProcessType<\/key>\s*<string>Interactive</.test(plist)) return true;
+  const type = String(printed || '').match(/^\tspawn type = (\w+)/m)?.[1];
   return !type || type === 'interactive';
 }
 
