@@ -69,6 +69,8 @@ const loader = `
   const lstat = fs.lstatSync;
   fs.lstatSync = (p, opts) => {
     if (['/private/tmp', '/opt', '/Applications', process.env.TMPDIR].includes(p)) return undefined;
+    if (String(p).startsWith('/Library/LaunchDaemons/bot.ouro.')) return made.rootJob ? {} : undefined;
+    if (made.shutSettings && p === process.env.HOME + '/.config/housesitter') throw Object.assign(new Error('settings cannot be read'), { code: 'EACCES' });
     if (made.unreadable && p === process.env.HOME + '/code') throw Object.assign(new Error('unreadable'), { code: 'EIO' });
     return lstat(p, opts);
   };
@@ -132,6 +134,7 @@ const loader = `
     }
     if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : JSON.stringify(made.windows ?? []), '');
     note({ launchctl: args[0], what: args.at(-1) });
+    if (args[0] === 'print' && made.loaded) return done(null, 'state = waiting', '');
     if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
     done(null, args[0] === 'print-disabled' ? 'disabled services = {\\n' + (made.off ? '"${LABEL}" => disabled\\n' : '') + '}\\n' : '', '');
@@ -314,6 +317,45 @@ test('a first manual check-in creates private state without installing anything'
     assert.ok(!fs.existsSync(m.config));
     assert.ok(!fs.existsSync(path.join(m.dir, 'Library', 'LaunchAgents')));
   }
+});
+
+test('on a new Mac, --uninstall as the first command says there is nothing to uninstall', (t) => {
+  const m = mac(t);
+  // Tailscale needn't be there either: nothing is sent.
+  for (const made of [{}, { offline: true }]) {
+    const r = m.run(['--uninstall'], made);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout, "Nothing to uninstall: this Mac doesn't check in\n");
+    assert.equal(r.stderr, '');
+    assert.deepEqual(r.all.filter((x) => x.launchctl !== 'print'), []);
+  }
+  assert.deepEqual(JSON.parse(m.run(['--uninstall', '--json']).stdout), { told: [] });
+  assert.ok(!fs.existsSync(path.join(m.dir, '.config')) && !fs.existsSync(path.join(m.dir, 'Library')), 'and it leaves nothing behind');
+});
+
+test('on a new Mac, --uninstall does not mistake an unreadable folder or a job left behind for nothing', (t) => {
+  const shut = mac(t).run(['--uninstall'], { shutSettings: true });
+  assert.equal(shut.status, 1);
+  assert.match(shut.stderr, /settings cannot be read/);
+  assert.deepEqual(shut.all, []);
+
+  for (const made of [{ loaded: true }, { rootJob: true }]) {
+    const r = mac(t).run(['--uninstall'], made);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.all.some((x) => x.launchctl === 'bootout'));
+    assert.ok(r.all.some((x) => x.page === 'gone'));
+  }
+
+  const m = mac(t);
+  assert.equal(m.run(['--install']).status, 0);
+  fs.rmSync(path.dirname(m.config), { recursive: true });
+  const r = m.run(['--uninstall']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(!fs.existsSync(m.plist));
+  assert.ok(r.all.some((x) => x.page === 'gone'));
+
+  assert.equal(m.run([]).status, 0);
+  assert.ok(m.run(['--uninstall']).all.some((x) => x.page === 'gone'), 'a check-in by hand is taken off the page');
 });
 
 test('a manual check-in does not hide a refused directory or unrelated prompt write failure', (t) => {
