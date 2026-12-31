@@ -353,7 +353,7 @@ test('schedules that catch up after the check are never a problem; one that miss
 
 test('every problem is in what a restart reports, not only the first (#2032)', async (t) => {
   const w = made(t, { trees: { [SID]: tree('main'), [P]: tree('main', 'clean', '/y') }, automations: [{ id: 'gone', session_id: SID, paused: false, next_run_at: null }] });
-  await w.check(() => { w.trees = { [SID]: tree('other'), [P]: tree('main', 'dirty', '/y') }; w.automations = []; });
+  await w.check(() => { w.trees = { [SID]: tree('other', 'dirty'), [P]: tree('main', 'dirty', '/y') }; w.automations = []; });
   const { why } = readState(w.deps.restartDir, w.clock, 0).failed;
   assert.match(why, /^4 problems: .*branch main -> other; .*uncommitted files changed in \/x; .*uncommitted files changed in \/y; schedule gone is gone$/);
 });
