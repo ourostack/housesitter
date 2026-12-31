@@ -227,8 +227,8 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
     const here = folders.some((f) => f.toLowerCase() === `${agent}.ouro`) && r.error?.code !== 'ENOENT';
     const check = `Check ouro-v2 status --agent ${own} --json.`;
     console.error(here ? `${new Date().toISOString()} Couldn't find out whether ${own} can answer${r.error?.code === 'ETIMEDOUT' ? ': its status took over 10 seconds' : ''}. The Worker is told that, not that it can't. ${check}`
-      : `No matching agent status. A watched copy will count as unavailable. ${check}`);
-    return here ? { agent, ready: null } : null; // absence still counts for a copy the Worker already knows
+      : `No matching agent status, so the Worker isn't told whether ${own} can answer. ${check}`);
+    return here ? { agent, ready: null } : null;
   }
   // Ouroboros says the same `ready: false` for a daemon that is starting, or runs and was too slow to answer it.
   if (['starting', 'not_answering'].includes(data.status)) return { agent, ready: null };
