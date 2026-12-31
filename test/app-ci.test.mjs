@@ -3,7 +3,7 @@ import { sandbox } from './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { affectsApp, affectsBrowserCopies, affectsCheckIn, appChanged, changedPaths, requireAppEvidence, requireCheckInEvidence, requireUIEvidence } from '../scripts/app-ci.mjs';
@@ -66,6 +66,39 @@ test('complete PR, main and queue diffs notice app changes, including deleted an
   assert.throws(() => appChanged('merge_group', queue('', head), cwd), /endpoint/);
   assert.throws(() => appChanged('push', { after: head }, cwd), /endpoint/);
   assert.equal(appChanged('workflow_dispatch', {}, cwd), true);
+});
+
+test('main tests an app change again when the run that should have tested it failed or was cancelled', () => {
+  const cwd = join(sandbox, 'app-ci-main'), bin = join(sandbox, 'app-ci-main-bin');
+  for (const folder of [cwd, bin]) mkdirSync(folder);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Synthetic builder', '-c', 'user.email=builder@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' }).trim();
+  const commit = (path) => {
+    writeFileSync(join(cwd, path), path);
+    git('add', '.');
+    git('commit', '-qm', 'Synthetic change');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  const passed = commit('README.md');
+  mkdirSync(join(cwd, 'app'));
+  const app = commit('app/Screen.swift'), docs = commit('NOTES.md');
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\n[ -n "$PASSED" ] || exit 1\nprintf "%s\\n" $PASSED\n');
+  chmodSync(join(bin, 'gh'), 0o755);
+  const required = (event, green) => {
+    const [eventFile, output] = ['event.json', 'output'].map((name) => join(bin, name));
+    writeFileSync(eventFile, JSON.stringify(event));
+    writeFileSync(output, '');
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/app-ci.mjs', import.meta.url)), 'changes'], { cwd, encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PASSED: green.join(' '), GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: eventFile, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'org/housesitter' } });
+    assert.equal(run.status, 0, run.stderr);
+    return readFileSync(output, 'utf8').match(/^required=(.+)$/m)[1];
+  };
+  const push = { ref: 'refs/heads/main', before: app, after: docs };
+  assert.equal(required(push, [passed]), 'true', 'the app change never passed');
+  assert.equal(required(push, [app, passed]), 'false', 'the app change passed');
+  assert.equal(required(push, [docs, passed]), 'true', "a re-run doesn't count its own earlier pass");
+  assert.equal(required(push, ['f'.repeat(40), app]), 'false', "a commit that isn't on this branch is passed over");
+  assert.equal(required(push, []), 'true', 'GitHub did not answer');
 });
 
 test('the executable required gate rejects cancelled, failed, skipped and missing UI evidence', () => {
