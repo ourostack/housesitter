@@ -10,6 +10,10 @@ const { fleet, dir } = workerData;
 // No `name`: older KVMs must reject this rather than overwrite a full check-in with an empty one.
 const { name, agent, full: original } = checkInNames(fleet);
 const MINUTE = 60000, AGAIN_MS = 5000;
+// Once the check-in is over, no step begins after this long: launchd starts the next one only when this process ends, and the
+// page calls a Mac quiet after five minutes without one.
+const AFTER_MS = 2 * STEP_MS;
+const EVERY = 'every KVM';
 const probe = { asked_from: name, kind: fleet.kind, agent, full: original, takes: true };
 let offer;
 
@@ -17,7 +21,7 @@ let offer;
 const refused = new Map();
 // Who should have the list and doesn't yet, since the last pass began. A refusal ends that too.
 const owed = new Set();
-let delivered = false;
+let delivered = false, late = false;
 function refuse(kvm, at) {
   owed.delete(kvm);
   if (!refused.has(kvm) || at > refused.get(kvm)) refused.set(kvm, at);
@@ -26,14 +30,14 @@ function allowed(kvm, started) {
   // The full check-in may have refused while this thread was blocked reading records.
   let pending;
   while ((pending = receiveMessageOnPort(parentPort))) receive(pending.message);
-  return !refused.has(kvm) || started > refused.get(kvm);
+  return !late && (!refused.has(kvm) || started > refused.get(kvm));
 }
 
 function round() {
   const checked = new Map(), send = shareAsked(fleet.tell, agent, dir);
-  const share = async (kvm, net, started) => {
+  const share = async (kvm, net, started, retry = true) => {
     for (const { ok } of await send([{ kvm, ok: true, asked: true }], net, () => allowed(kvm, started))) {
-      if (ok) { owed.delete(kvm); delivered = true; } else owed.add(kvm);
+      if (ok) { owed.delete(kvm); delivered = true; } else if (retry) owed.add(kvm);
     }
   };
   return async (kvm, net, fullStart) => {
@@ -49,11 +53,11 @@ function round() {
     }
     const { started, result } = checked.get(kvm), answer = await result;
     if (answer.asked) return share(kvm, net, started);
-    if (answer.unanswered && fullStart != null) return share(kvm, net, fullStart);
+    if (answer.unanswered && fullStart != null) return share(kvm, net, fullStart, !answer.older); // only a full check-in can ask an older one again
   };
 }
 
-async function refresh() {
+async function refresh(only) {
   try {
     offer = null;
     owed.clear();
@@ -68,14 +72,15 @@ async function refresh() {
       if (!net) throw e;
     }
     const kvms = net.kvms ?? kvmsOf(net.status);
-    await Promise.all(kvms.filter((k) => k.online).map(({ kvm }) => offer(kvm, net)));
-  } catch (e) { owed.add('every KVM'); console.error(`Could not check in for what the owner asked for: ${e.message}`); }
+    await Promise.all(kvms.filter((k) => k.online && (!only || only.has(k.kvm))).map(({ kvm }) => offer(kvm, net)));
+  } catch (e) { owed.add(EVERY); console.error(`Could not check in for what the owner asked for: ${e.message}`); }
 }
 
 const full = new Set();
 const stopped = Promise.withResolvers();
 let ended = false;
 stopped.promise.then(() => { ended = true; });
+const over = stopped.promise.then(() => after(AFTER_MS).done).then(() => { late = true; });
 function receive(admission) {
   if (!admission) { stopped.resolve(); return; }
   if (!admission.asked) { refuse(admission.kvm, admission.at); return; }
@@ -86,21 +91,33 @@ function receive(admission) {
   }
 }
 parentPort.on('message', receive);
-// Each minute, and sooner after a try that failed: on an overloaded Mac a few lost minutes in a row make the list five minutes old.
+function after(ms) {
+  const wait = { over: false };
+  wait.done = new Promise((resolve) => { setTimeout(() => { wait.over = true; resolve(); }, ms).unref(); });
+  return wait;
+}
+// Every KVM each minute, and sooner those a try failed for: on an overloaded Mac a few lost minutes in a row make the list five
+// minutes old. A pass can take longer than a minute there, so there is always a rest after one.
+let minute;
 for (let misses = 0, last = false; ;) {
-  const minute = Promise.withResolvers(), again = Promise.withResolvers();
-  const timers = [setTimeout(minute.resolve, MINUTE)];
-  await refresh();
+  const everyone = !minute || minute.over || owed.has(EVERY);
+  if (everyone) minute = after(MINUTE);
+  await refresh(everyone ? null : new Set(owed));
   await Promise.all(full);
   misses = owed.size ? misses + 1 : 0;
-  if (misses) timers.push(setTimeout(again.resolve, Math.min(MINUTE, AGAIN_MS * 2 ** (misses - 1))));
-  await Promise.race([minute.promise, again.promise, stopped.promise]);
-  // The check-in is over. launchd's next one can take minutes to get this far, so a list nobody has gets one more try.
-  const once = ended && !last && !delivered && owed.size > 0;
-  if (once) await Promise.race([minute.promise, again.promise]);
-  timers.forEach(clearTimeout);
-  if (ended && !once) break;
-  last = once;
+  const rest = after(misses ? Math.min(MINUTE, AGAIN_MS * 2 ** (misses - 1)) : minute.over ? AGAIN_MS : 0);
+  const rested = () => rest.over && (owed.size > 0 || minute.over);
+  while (!ended && !rested()) {
+    await Promise.race([rest.over ? minute.done : rest.done, stopped.promise]);
+    await Promise.all(full); // the full check-in can let a KVM have the list meanwhile
+  }
+  if (ended) {
+    // launchd's next check-in can take minutes to get this far, so a list nobody has gets one more try.
+    if (last || delivered || !owed.size) break;
+    last = true;
+    await Promise.race([rest.done, over]);
+    if (late) break;
+  }
 }
 await Promise.all(full);
 parentPort.close();
