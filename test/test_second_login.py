@@ -304,7 +304,7 @@ class WhenItGoesWrong(Base):
             self.tick()
         self.assertEqual(self.mac.typed, THERE_AND_BACK[:1])
         self.assertEqual(len(self.said), 1)
-        self.assertIn("the second login's desktop is in front", self.said[0][1])
+        self.assertIn("In front now: the second login's desktop", self.said[0][1])
         self.assertIn("by hand", self.said[0][1])
 
     def test_a_refusal_that_ends_on_the_list_of_users_is_still_a_refusal(self):
@@ -315,7 +315,7 @@ class WhenItGoesWrong(Base):
         self.assertIn("refused its password", self.said[0][1])
         self.mac.open.add("second")  # they log in themselves, with the new one
         self.tick()
-        self.assertEqual(self.status()["state"], "open")
+        self.assertEqual(self.status()["state"], "not-ready", "it's open, but the next restart couldn't open it")
         self.mac.restart("boot-3")
         self.tick()
         self.assertEqual(self.mac.typed, [], "somebody else opening it says nothing about this password")
