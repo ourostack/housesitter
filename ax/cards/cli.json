@@ -354,6 +354,7 @@
       "id": "cli:watch-kvm", "group": "sitter-control", "effect": "write",
       "when": "To have the Mac check the KVM each minute and hear when either side stops reporting.",
       "errors": [
+        { "code": "action-unavailable", "means": "--install found no KVM address or outbox recorded for this Mac.", "fix": "Run housesitter adopt <mac> to record one, then --install again." },
         { "code": "action-failed", "means": "The job could not start or the KVM could not confirm it stopped.", "fix": "Retry --install if the job could not start. Retry --uninstall when the KVM answers if it missed the stop." }
       ]
     },

@@ -113,12 +113,12 @@ test('install refuses without a KVM route and tells the truth about notification
     };
     syncBuiltinESMExports();
     globalThis.fetch = () => { throw new Error('unexpected network request'); };`;
-  const cli = (mac) => {
+  const cli = (mac, ...more) => {
     const home = fs.mkdtempSync(path.join(root, 'home-'));
     const config = path.join(home, 'config.json');
     fs.writeFileSync(config, JSON.stringify({ macs: { studio: mac } }));
     const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`,
-      fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'watch-kvm', 'studio', '--install'], {
+      fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'watch-kvm', 'studio', '--install', ...more], {
       encoding: 'utf8', env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config, NO_COLOR: '1' },
     });
     return { ...result, agent: path.join(home, 'Library', 'LaunchAgents', 'bot.ouro.housesitter.watch-kvm.studio.plist') };
@@ -140,12 +140,15 @@ test('install refuses without a KVM route and tells the truth about notification
     assert.equal(fs.existsSync(r.agent), true);
     assert.match(r.stdout, /(?:no|without).*ntfy/i);
     assert.doesNotMatch(r.stdout, /one message if/);
+    const said = JSON.parse(cli(mac, '--json').stdout);
+    assert.deepEqual([said.tells, said.fix], [false, 'housesitter adopt studio --notify ntfy']);
   }
   for (const mac of [{ kvm, notify }, { outbox: { gist: 'fixture' }, notify }]) {
     const r = cli(mac);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.existsSync(r.agent), true);
     assert.match(r.stdout, /silent for 5 min/);
+    assert.equal(JSON.parse(cli(mac, '--json').stdout).tells, true);
     assert.doesNotMatch(r.stdout, /(?:no|without).*ntfy/i);
   }
 });
