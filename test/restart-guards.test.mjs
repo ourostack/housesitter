@@ -280,7 +280,7 @@ const P = 'cccccccc-0000-4000-8000-000000000003';
 function made(t, { trees, automations = [], sessions = [SID, P] }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-verify-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const w = { trees, automations, turns: {}, clock: at('01:00'), told: [], answers: [] };
+  const w = { trees, automations, turns: {}, app: null, clock: at('01:00'), told: [], answers: [] };
   const deps = {
     restartDir: dir, now: () => w.clock, tell: async (text) => { w.told.push(text); const a = w.answers.shift(); if (a instanceof Error) throw a; return a ?? { ok: true }; },
     history: (id) => ({ lines: (w.turns[id] || []).map((x) => (typeof x === 'string' ? ['assistant.turn_start', x] : x)).map(([type, time, data = {}]) => JSON.stringify({ type, data, timestamp: new Date(at(time)).toISOString() })) }),
@@ -292,7 +292,7 @@ function made(t, { trees, automations = [], sessions = [SID, P] }) {
   w.saved = () => JSON.parse(fs.readFileSync(path.join(dir, 'restart-verified.json'))).verified;
   // `back`: what is so once the app is back. `then`: what happens after the resumes.
   w.check = async (back = () => {}, then = () => {}, { blind = false } = {}) => {
-    fs.writeFileSync(path.join(dir, 'restart-quit-state.json'), JSON.stringify({ ...await deps.restartSnapshot(), started: 'one' }));
+    fs.writeFileSync(path.join(dir, 'restart-quit-state.json'), JSON.stringify({ ...await deps.restartSnapshot(), started: 'one', app_started: w.app }));
     back(); w.clock = at('01:02');
     const early = blind ? null : await beforeResumes(deps, 'one', restarted_at);
     then(); w.clock = at('01:07');
@@ -406,6 +406,35 @@ test('a command or shell under way at the quit can explain a change even if its 
       w.turns[SID] = history;
       const v = await w.check(() => { w.trees[SID] = tree('other'); }, () => { w.turns[SID] = [...history, ...later]; });
       assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify([history.at(-1), later]));
+    }
+  }
+});
+
+test('a command that outlasted its wait is still under way until the history says it ended (#2032)', async (t) => {
+  const call = (time, id, toolName, args, result) => [['tool.execution_start', time, { toolCallId: id, toolName, arguments: args }], ['tool.execution_complete', time, { toolCallId: id, success: true, result: { content: result } }]];
+  const begun = [['user.message', '00:50', { content: 'go' }], ...call('00:51', 'c1', 'bash', { command: 'make', mode: 'sync' }, '<command with shellId: 5 is still running after 30 seconds. It goes on.>'), ['assistant.message', '00:52', { content: 'Started.' }], ['assistant.turn_end', '00:52']];
+  const ended = [
+    call('00:55', 'c2', 'read_bash', { shellId: '5' }, 'ok\n<shellId: 5 completed with exit code 0>'),
+    call('00:55', 'c2', 'stop_bash', { shellId: '5' }, 'stopped'),
+    [['system.notification', '00:55', { kind: { type: 'shell_completed', shellId: '5' } }]],
+  ];
+  for (const [end, ok] of [[[], true], ...ended.map((e) => [e, false])]) {
+    const w = made(t, { trees: { [SID]: tree('main') } });
+    w.turns[SID] = [...begun, ...end];
+    const v = await w.check(() => { w.trees[SID] = tree('other'); });
+    assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify(end));
+  }
+});
+
+test('what an earlier run of the app left open explains nothing (#2032)', async (t) => {
+  const tool = (time) => [['tool.execution_start', time, { toolCallId: 'c1', toolName: 'bash', arguments: { command: 'make' } }]];
+  const shell = (time) => [['tool.execution_start', time, { toolCallId: 'c1', toolName: 'bash', arguments: { command: 'make', mode: 'async' } }], ['tool.execution_complete', time, { toolCallId: 'c1', success: true, result: 'shellId: s1' }], ['assistant.turn_end', time]];
+  for (const left of [tool, shell]) {
+    for (const [time, ok] of [['00:10', false], ['00:40', true]]) {
+      const w = made(t, { trees: { [SID]: tree('main') } });
+      w.app = at('00:30');
+      w.turns[SID] = left(time);
+      assert.equal((await w.check(() => { w.trees[SID] = tree('other'); })).ok, ok, `${left.name} at ${time}`);
     }
   }
 });

@@ -716,7 +716,7 @@ async function restartSteps(opts, deps, log) {
   };
   // The state to verify against is the one right before the quit, not the one from when the restart was scheduled.
   if (deps.restartSnapshot) {
-    try { writeJson(path.join(deps.restartDir, 'restart-quit-state.json'), { ...await deps.restartSnapshot(), started: opts.run.started }); } catch { /* reported at verification */ }
+    try { writeJson(path.join(deps.restartDir, 'restart-quit-state.json'), { ...await deps.restartSnapshot(), started: opts.run.started, app_started: oldStart || null }); } catch { /* reported at verification */ }
   }
   if (asked.length && (exited || await opts.run.sameApp() === false)) {
     if (opts.run.stopped) return fail('stopped', 'restart cancelled');

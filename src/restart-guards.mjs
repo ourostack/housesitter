@@ -388,11 +388,24 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
 const TREE = new Set(['branch-changed', 'files-changed', 'worktree-missing']);
 const SCHEDULE = new Set(['schedule-missing', 'schedule-paused', 'schedule-unarmed']);
 const DID = /"type":"(?:assistant\.turn_start|tool\.execution_(?:start|complete))"/;
+// Shepherd counts a shell as running on its own only when it was started so. One that outlasted its wait does the same.
+function outlasted(lines) {
+  const ids = new Set(lines.filter((l) => l && /shellId: \S+ is still running/.test(l)).map(parse).filter((e) => e?.type === 'tool.execution_complete').map((e) => e.data?.toolCallId));
+  if (!ids.size) return lines;
+  return lines.map((l) => {
+    const e = l && l.includes('"tool.execution_start"') ? parse(l) : null;
+    return e?.data?.toolName === 'bash' && ids.has(e.data.toolCallId) ? JSON.stringify({ ...e, data: { ...e.data, arguments: { ...e.data.arguments, mode: 'async' } } }) : l;
+  });
+}
+
 // At work after `since`, or with a command, shell or background agent under way then: the app closing can cut off its last word.
-function workedSince(lines, since) {
+// What was left open before `appStarted` died with an earlier run of the app.
+function workedSince(lines, since, appStarted) {
   if (lines.some((l) => l && DID.test(l.slice(0, 80)) && Date.parse(parse(l)?.timestamp || '') > since)) return true;
-  const then = lines.slice(0, lines.findLastIndex((l) => l && Date.parse(parse(l)?.timestamp || '') <= since) + 1);
-  return openRequests(then).tools.length > 0 || backgroundOf(then).length > 0;
+  const time = (l) => Date.parse(parse(l)?.timestamp || '');
+  const upTo = lines.slice(0, lines.findLastIndex((l) => l && time(l) <= since) + 1);
+  const then = appStarted ? upTo.slice(upTo.findLastIndex((l) => l && time(l) < appStarted) + 1) : upTo;
+  return openRequests(then).tools.length > 0 || backgroundOf(outlasted(then)).length > 0;
 }
 
 // Compare a snapshot with the one at the quit. Sessions switch branches, edit files and change their schedules, so each such
@@ -400,7 +413,7 @@ function workedSince(lines, since) {
 // right after the snapshot, so no work behind a change is missed.
 function look(deps, before, after, restartedAt) {
   const since = Date.parse(before.at), seen = new Map();
-  const did = (id) => { if (!seen.has(id)) seen.set(id, workedSince(deps.history(id).lines, since)); return seen.get(id); };
+  const did = (id) => { if (!seen.has(id)) seen.set(id, workedSince(deps.history(id).lines, since, before.app_started)); return seen.get(id); };
   const owners = new Map((before.automations || []).map((a) => [a.id, [a.session_id, a.owner_session_id].filter(Boolean)]));
   const inFolder = (dir) => [before, after].flatMap((s) => Object.entries(s.trees || {})).filter(([, t]) => t.path === dir).map(([id]) => id);
   const worked = (p) => (p.schedule ? owners.get(p.schedule) : [p.session, ...inFolder(before.trees[p.session].path)]).some(did);
