@@ -8,7 +8,7 @@
 //   2. finished worktrees: a linked worktree of any primary clone (~/code/*, the desk, the CIT workspace), wherever it lives,
 //      that is not locked, held (AgentBundles, a vault), a Housesitter release, a keeper or prewarm, in the app's reusable
 //      pool, run from by launchd, or used by an unarchived app session; quiet for `quietMs`; open in no process (and no
-//      process's cwd, checked fresh right before removal); clean; saved (no commit on no remote, or its PR's head is HEAD);
+//      process's cwd, checked fresh right before removal); clean; saved (no commit on no remote, or GitHub keeps its PR at or after HEAD);
 //      and finished (its work is on the default branch, or its branch's PR is merged or closed at or after HEAD, or it is a
 //      detached checkout of commits a remote has). Removed with `git worktree remove`, never --force.
 //   3. merged branches: a local branch no worktree has checked out and no unarchived session names, unmoved for `quietMs`,
@@ -104,7 +104,7 @@ export const HYGIENE = {
   usesMaxAge: 5 * 60000, // how old the lists of open files, app sessions and the app's worktree pool may get within a pass
   restingBudgetMs: 15 * 60000, // ... or after this in a pass that does nothing else; sessions still get half of `budgetMs`
 };
-const LOOKUPS_AT_ONCE = 40; // branches one request asks about: 40 take about as long as one
+const LOOKUPS_AT_ONCE = 40; // branches or commits one request asks about
 
 // `disk_prune.hygiene` in the host config: { enabled, quiet_hours, session_idle_hours, gh_lookups, branch_gh_lookups,
 // worktrees_per_pass, branches_per_pass, archives_per_pass, flag_only, budget_minutes, resting_budget_minutes }. Anything missing or not a positive number keeps its default.
@@ -132,13 +132,14 @@ export const RESERVED_NAME = /^(keeper-|copilot-prewarm-)/;
 const hours = (ms) => `${Math.round((ms / H) * 10) / 10} h`;
 const val = (x) => (typeof x === 'function' ? x() : x);
 
-// What a repository's PRs say about one tip. `prs`: [{ number, state, headRefName, headRefOid }] or null when gh did not
+// What a repository's PRs say about one tip. `prs`: [{ number, state, headRefName, headRefOid, commitOid? }] or null when gh did not
 // answer; `isAncestor(a, b)`: true when a is in b's history. { known, open: '#N' | null, done: why | null, savedBy: why | null }.
+// `commitOid` comes only from GitHub's lookup of that commit's PRs, not the repository's branch list.
 // `done`: a merged or closed PR whose head is the tip or comes after it. `savedBy`: GitHub keeps that PR's head (refs/pull/N/head),
 // so the tip is on GitHub even when no branch has it.
 export function prFacts(prs, branch, sha, isAncestor = () => false) {
   if (!Array.isArray(prs)) return { known: false, open: null, done: null, savedBy: null };
-  const mine = prs.filter((p) => (branch && p.headRefName === branch) || (sha && p.headRefOid === sha));
+  const mine = prs.filter((p) => (branch && p.headRefName === branch) || (sha && (p.headRefOid === sha || p.commitOid === sha)));
   const open = mine.find((p) => p.state === 'OPEN');
   const ended = mine.filter((p) => p.state === 'MERGED' || p.state === 'CLOSED');
   const at = ended.find((p) => p.headRefOid === sha);
@@ -332,6 +333,7 @@ export async function hygiene(t, deps, ctx) {
     const doWorktrees = async () => {
       const unsure = unsureCut(), mine = goThrough(list.filter((x) => !x.main), `worktrees ${repo}`, (x) => x.dir, goesOn);
       deps.lookAhead?.(repo, mine.filter((w) => w.branch && !w.locked && usedBy(w.dir) === false).map((w) => w.branch));
+      deps.lookAheadCommits?.(repo, mine.filter((w) => w.detached && !w.branch && !w.locked && usedBy(w.dir) === false).map((w) => w.head));
       for (const [i, w] of mine.entries()) {
         if (over()) { res.waiting += mine.length - i; return timeOut(`worktrees ${repo}`, w.dir); }
         judged = true;
@@ -420,9 +422,10 @@ const sh = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: 'utf8', maxBu
 // lsof snapshot, taken again after `reopen()`), `quietSince(d, ms)`, `dirty(d)`, `protectedDirect(d)`, `size(d)`, `removalLog(r)`, `archiveSession(id)`, `drains()`.
 export function realHygieneDeps(x) {
   const { home, copilotHome, state, git, remove, hung, gitCommon, fetch, ghBin, canon, q, open, reopen, quietSince, dirty, protectedDirect, size, removalLog, archiveSession, drains, prListLimit = PR_LIST_LIMIT } = x;
+  const runGh = x.runGh || ((args, options) => sh(ghBin, args, options));
   const ok = (r) => r.status === 0;
   let ghCalls = 0, branchGhCalls = 0, share = Infinity;
-  const prCache = new Map(), branchPrCache = new Map(), ahead = new Map();
+  const prCache = new Map(), branchPrCache = new Map(), ahead = new Map(), aheadCommits = new Map();
   let oneByOne = false;
   const cacheFile = path.join(state, 'hygiene-prs.json'), placesFile = path.join(state, 'hygiene-places.json');
   let disk = null;
@@ -483,7 +486,7 @@ export function realHygieneDeps(x) {
     const remotes = git(repo, ['remote', '-v']), urls = ok(remotes) ? remotes.stdout.split('\n').filter(Boolean).map((l) => l.split('\t')[1] || '') : [];
     if (!urls.length || !urls.every((u) => /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[:/]/i.test(u))) return undefined;
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${names.map((n, i) => `b${i}: pullRequests(headRefName: ${JSON.stringify(n)}, first: 100, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { number state headRefName headRefOid } }`).join(' ')} } }`;
-    const r = sh(ghBin, ['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', `query=${query}`], { cwd: repo, timeout: 60000 });
+    const r = runGh(['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', `query=${query}`], { cwd: repo, timeout: 60000 });
     try {
       const j = r.status === 0 ? JSON.parse(r.stdout) : null, found = new Map();
       if (!j?.data?.repository || j.errors) return null;
@@ -496,6 +499,38 @@ export function realHygieneDeps(x) {
     } catch { return null; }
   };
 
+  // Association proves the commit is on GitHub; search also finds closed PRs and open PRs from forks.
+  // A full connection or a partial answer proves nothing, so it keeps every affected checkout.
+  const lookUpCommits = (repo, names) => {
+    const remotes = git(repo, ['remote', '-v']);
+    const urls = ok(remotes) ? remotes.stdout.split('\n').filter(Boolean).map((l) => l.split('\t')[1]?.replace(/ \((?:fetch|push)\)$/, '')) : [];
+    if (!urls.length || !urls.every((u) => /^(?:https:\/\/(?:[^@/]+@)?|ssh:\/\/git@|git@)github\.com[:/]/i.test(u))) return null;
+    const fields = 'number state headRefName headRefOid';
+    const connection = `nodes { ${fields} } pageInfo { hasNextPage }`;
+    const query = `query($owner: String!, $name: String!${names.map((_, i) => `, $q${i}: String!`).join('')}) {
+      repository(owner: $owner, name: $name) { nameWithOwner ${names.map((sha, i) => `c${i}: object(oid: ${JSON.stringify(sha)}) { ... on Commit { oid associatedPullRequests(first: 100) { ${connection} } } }`).join(' ')} }
+      ${names.map((_, i) => `s${i}: search(query: $q${i}, type: ISSUE, first: 100) { nodes { ... on PullRequest { ${fields} repository { nameWithOwner } } } pageInfo { hasNextPage } }`).join(' ')}
+    }`;
+    const r = runGh(['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', ...names.flatMap((sha, i) => ['-F', `q${i}=repo:{owner}/{repo} is:pr ${sha}`]), '-f', `query=${query}`], { cwd: repo, timeout: 60000 });
+    try {
+      const j = r.status === 0 ? JSON.parse(r.stdout) : null, found = new Map();
+      const owner = j?.data?.repository?.nameWithOwner;
+      if (!owner || j.errors || !urls.some((u) => u.replace(/^.*github\.com[:/]/i, '').replace(/\.git$/, '').toLowerCase() === owner.toLowerCase())) return null;
+      const complete = (c) => Array.isArray(c?.nodes) && c.pageInfo?.hasNextPage === false;
+      for (const [i, sha] of names.entries()) {
+        const commit = j.data.repository[`c${i}`], search = j.data[`s${i}`];
+        if (!complete(search) || (commit && (commit.oid !== sha || !complete(commit.associatedPullRequests)))) return null;
+        if (search.nodes.some((p) => p?.repository?.nameWithOwner !== owner)) return null;
+        const prs = [...(commit?.associatedPullRequests.nodes || []), ...search.nodes];
+        if (prs.some((p) => !Number.isInteger(p?.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(p.state) || !/^[a-f0-9]{40}$/.test(p.headRefOid))) return null;
+        found.set(sha, commit ? prs.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid, commitOid: sha })) : []);
+      }
+      const heads = [...new Set([...found].flatMap(([sha, prs]) => prs.filter((p) => p.state !== 'OPEN' && p.headRefOid !== sha && !isAncestor(repo, sha, p.headRefOid)).map((p) => `refs/pull/${p.number}/head`)))];
+      if (heads.length) git(repo, ['fetch', '--no-tags', `https://github.com/${owner}.git`, ...heads], { timeout: 60000 });
+      return found;
+    } catch { return null; }
+  };
+
   const lookUp = (repo, kind, name, by, t) => {
     const key = kind === 'branches' ? `${repo}\0${name}` : `${repo}\0${kind}\0${name}`;
     if (branchPrCache.has(key)) return branchPrCache.get(key);
@@ -503,6 +538,14 @@ export function realHygieneDeps(x) {
     if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
     if (branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
     branchGhCalls++;
+    if (kind === 'commits') {
+      const list = aheadCommits.get(repo) || [], at = list.indexOf(name);
+      const fresh = (n) => { const c = readCache()[repo]?.commits?.[n]; return branchPrCache.has(`${repo}\0commits\0${n}`) || (c && Date.now() - c.at < t.prCacheMs); };
+      const names = at < 0 ? [name] : [name, ...new Set(list.slice(at + 1).filter((n) => n !== name && !fresh(n)))].slice(0, LOOKUPS_AT_ONCE);
+      const found = lookUpCommits(repo, names);
+      remember(repo, kind, found || new Map(names.map((n) => [n, null])));
+      return found?.get(name) ?? null;
+    }
     if (kind === 'branches' && !oneByOne) {
       const list = ahead.get(repo) || [], at = list.indexOf(name);
       const fresh = (n) => { const x = readCache()[repo]?.branches?.[n]; return branchPrCache.has(`${repo}\0${n}`) || (x && Date.now() - x.at < t.prCacheMs); };
@@ -516,14 +559,14 @@ export function realHygieneDeps(x) {
         if (found === null) oneByOne = true; // GitHub didn't answer for them together, so each is asked about by itself for the rest of the pass
       }
     }
-    const r = sh(ghBin, ['pr', 'list', by, name, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
+    const r = runGh(['pr', 'list', by, name, '--state', 'all', '--limit', '100', '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 30000 });
     let prs = null;
     try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
     remember(repo, kind, new Map([[name, prs]]));
     return prs;
   };
   const branchPrs = (repo, branch, t = HYGIENE) => lookUp(repo, 'branches', branch, '--head', t);
-  // A search, because GitHub's own list of a commit's PRs leaves out open ones from forks.
+  // Commit lookups include a search, because association alone leaves out open PRs from forks.
   const commitPrs = (repo, sha, t = HYGIENE) => lookUp(repo, 'commits', sha, '--search', t);
   // What a branch's PRs say. A list at its limit can miss an open one, also when it shows an ended one, so unless it shows an open
   // PR the branch is looked up on its own. No answer leaves it unsure.
@@ -538,7 +581,7 @@ export function realHygieneDeps(x) {
   const detachedPr = (repo, sha, list) => {
     const say = (l) => prFacts(l, null, sha, (a, b) => isAncestor(repo, a, b));
     const pr = say(list);
-    if (pr.open || (Array.isArray(list) && list.length < prListLimit)) return pr;
+    if (pr.open) return pr;
     const extra = commitPrs(repo, sha, settings);
     return extra ? say([...(list || []), ...extra]) : { ...pr, known: false, unsure: true };
   };
@@ -569,7 +612,7 @@ export function realHygieneDeps(x) {
       if (c && Date.now() - c.at < t.prCacheMs) { prCache.set(repo, c.prs); return c.prs; }
       if (ghCalls >= t.ghLookups) return null;
       ghCalls++;
-      const r = sh(ghBin, ['pr', 'list', '--state', 'all', '--limit', String(prListLimit), '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 60000 });
+      const r = runGh(['pr', 'list', '--state', 'all', '--limit', String(prListLimit), '--json', 'number,state,headRefName,headRefOid'], { cwd: repo, timeout: 60000 });
       let prs = null;
       try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
       prCache.set(repo, prs);
@@ -579,6 +622,7 @@ export function realHygieneDeps(x) {
     branchPrs,
     ownPr,
     lookAhead: (repo, names) => { ahead.set(repo, names); }, // the branches that may be looked up next, in that order
+    lookAheadCommits: (repo, names) => { aheadCommits.set(repo, names); },
     branchLookupsLeft: (t = HYGIENE) => Math.max(0, Math.min(share, t.branchGhLookups) - branchGhCalls),
     shareLookups: (t = HYGIENE) => { share = branchGhCalls + Math.ceil(Math.max(0, t.branchGhLookups - branchGhCalls) / 2); },
     worktrees: (repo) => { const r = git(repo, ['worktree', 'list', '--porcelain']); return ok(r) && !hung.has(repo) ? parseWorktrees(r.stdout).filter((w) => w.main || fs.existsSync(w.dir)) : null; },
@@ -601,8 +645,8 @@ export function realHygieneDeps(x) {
       facts.landedBy = landed(repo, sha);
       const list = typeof prs === 'function' ? prs() : prs;
       facts.pr = ownPr(repo, branch, sha, list);
-      // No lookup for a commit no remote has (it is kept anyway) or one on the default branch (git's proof is enough, also without gh).
-      if (detached && !branch && !(facts.unpushed && !facts.pr.savedBy) && !facts.landedBy?.startsWith('in ')) facts.pr = detachedPr(repo, sha, list);
+      // Git's default-branch ancestry proof needs no GitHub lookup.
+      if (detached && !branch && !facts.landedBy?.startsWith('in ')) facts.pr = detachedPr(repo, sha, list);
       facts.hung = hung.has(where) || hung.has(repo);
       return facts;
     },

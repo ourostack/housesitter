@@ -356,7 +356,22 @@ test('sessions: one whose branch is gone here stays while the branch may have an
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('hygiene: a detached worktree stays while its commit may be the head of an open PR, with a full list and with none', async () => {
+function commitAnswer(args, prsFor, mode = '') {
+  const query = args.find((a) => a.startsWith('query='));
+  const names = [...query.matchAll(/c(\d+): object\(oid: "([a-f0-9]{40})"\)/g)];
+  const connection = (nodes) => ({ nodes, pageInfo: { hasNextPage: mode === 'full' } });
+  const repository = { nameWithOwner: 'o/r' }, data = { repository };
+  for (const [, i, sha] of names) {
+    const prs = prsFor(sha);
+    repository[`c${i}`] = prs === null ? null : { oid: sha, associatedPullRequests: connection(prs.filter((p) => !p.fork)) };
+    data[`s${i}`] = connection((prs || []).map((p) => ({ ...p, repository: { nameWithOwner: mode === 'other' ? 'o/other' : 'o/r' } })));
+  }
+  if (mode === 'missing') delete data.s0;
+  if (mode === 'wrong') repository.c0.oid = 'f'.repeat(40);
+  return { status: mode === 'down' ? 1 : 0, stdout: JSON.stringify({ data, ...(mode === 'errors' ? { errors: [{}] } : {}) }) };
+}
+
+test('hygiene: a detached worktree checks its commit even with a short PR list; open, unpublished and unanswered commits stay', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-detached-')));
   try {
     const repo = path.join(root, 'code', 'r'), D = 'd'.repeat(40), at = (n) => path.join(root, 'wt', n), heads = { open: A, free: B, landed: C, local: D };
@@ -364,31 +379,116 @@ test('hygiene: a detached worktree stays while its commit may be the head of an 
     const listing = [`worktree ${repo}\nHEAD ${'e'.repeat(40)}\nbranch refs/heads/main`, ...Object.entries(heads).map(([n, sha]) => `worktree ${at(n)}\nHEAD ${sha}\ndetached`)].join('\n\n');
     const git = (_, args) => {
       if (args[0] === 'merge-base') return { status: args[1] === '--is-ancestor' && args[2] === C ? 0 : 1, stdout: '' };
-      return { status: 0, stdout: { worktree: listing, 'symbolic-ref': 'refs/remotes/origin/main', 'rev-list': args.includes(D) ? D : '' }[args[0]] || '' };
+      return { status: 0, stdout: { remote: 'origin\thttps://github.com/o/r.git (fetch)', worktree: listing, 'symbolic-ref': 'refs/remotes/origin/main', 'rev-list': args.includes(D) ? D : '' }[args[0]] || '' };
     };
-    const gh = path.join(root, 'gh'), calls = path.join(root, 'calls'), all = path.join(root, 'all'), down = path.join(root, 'down');
-    fs.writeFileSync(path.join(root, A), JSON.stringify([{ number: 3, state: 'OPEN', headRefName: 'f', headRefOid: A }]));
-    fs.writeFileSync(path.join(root, B), JSON.stringify([{ number: 4, state: 'MERGED', headRefName: 'g', headRefOid: B }]));
-    fs.writeFileSync(gh, `#!/bin/sh\n[ "$3" = --search ] || exec cat "${all}"\necho "$4" >> "${calls}"\n[ -f "${down}" ] && exit 1\nexec cat "${root}/$4"\n`, { mode: 0o755 });
-    const run = async (list) => {
-      fs.rmSync(all, { force: true }); fs.rmSync(calls, { force: true });
-      if (list) fs.writeFileSync(all, JSON.stringify(list));
+    const run = async (list, mode = '') => {
+      const looked = [];
+      const runGh = (args) => {
+        if (args[0] === 'pr') return { status: list ? 0 : 1, stdout: JSON.stringify(list) };
+        looked.push(...[...args.find((a) => a.startsWith('query=')).matchAll(/object\(oid: "([a-f0-9]{40})"\)/g)].map((m) => m[1]));
+        return commitAnswer(args, (sha) => sha === D ? null : [{ number: sha === A ? 3 : 4, state: sha === A ? 'OPEN' : 'MERGED', headRefName: 'f', headRefOid: sha }], mode);
+      };
       for (const n of Object.keys(heads)) fs.mkdirSync(at(n), { recursive: true });
       const removed = [];
       const d = realHygieneDeps({
-        home: root, copilotHome: path.join(root, '.copilot'), state: fs.mkdtempSync(path.join(root, 'state-')), git, hung: new Set(), gitCommon: (p) => path.join(p, '.git'), fetch: () => {}, ghBin: gh, prListLimit: 2, canon: (p) => p,
+        home: root, copilotHome: path.join(root, '.copilot'), state: fs.mkdtempSync(path.join(root, 'state-')), git, hung: new Set(), gitCommon: (p) => path.join(p, '.git'), fetch: () => {}, runGh, prListLimit: 2, canon: (p) => p,
         q: async () => [], open: () => false, quietSince: () => true, dirty: () => false, protectedDirect: () => null, size: () => 0, removalLog: () => {}, drains: () => new Set(),
         remove: (_, dir) => { removed.push(path.basename(dir)); return true; },
       });
       Object.assign(d, { cwdHeld: () => false });
       await hygiene(HYGIENE, d, { now: NOW, dry: false });
-      return { removed: removed.sort(), looked: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').sort() : [] };
+      return { removed: removed.sort(), looked: looked.sort() };
     };
     const other = (number, headRefOid = 'f'.repeat(40)) => ({ number, state: 'MERGED', headRefName: `o${number}`, headRefOid });
-    assert.deepEqual(await run([other(8)]), { removed: ['free', 'landed', 'open'], looked: [] }, 'a complete list with no open PR is enough');
-    for (const list of [[other(8), other(9)], null]) assert.deepEqual(await run(list), { removed: ['free', 'landed'], looked: [A, B] });
-    fs.writeFileSync(down, '');
-    for (const list of [[other(8), other(9)], null]) assert.deepEqual((await run(list)).removed, ['landed'], 'no answer keeps it');
+    for (const list of [[other(8)], [other(8), other(9)], null]) {
+      assert.deepEqual(await run(list), { removed: ['free', 'landed'], looked: [A, B, C, D] });
+      assert.deepEqual((await run(list, 'down')).removed, ['landed'], 'no answer keeps it');
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hygiene: older detached PR commits are removed with real git, but open, diverged, dirty and used checkouts stay', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-older-pr-')));
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  try {
+    const origin = path.join(root, 'origin.git'), repo = path.join(root, 'code', 'r');
+    g(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    g(root, 'clone', '-q', origin, repo);
+    fs.writeFileSync(path.join(repo, 'a'), 'main'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'main'); g(repo, 'push', '-q', 'origin', 'main');
+    g(repo, 'remote', 'set-head', 'origin', 'main');
+    const main = g(repo, 'rev-parse', 'HEAD');
+    g(repo, 'checkout', '-qb', 'review');
+    fs.writeFileSync(path.join(repo, 'a'), 'review'); g(repo, 'commit', '-qam', 'review');
+    const older = g(repo, 'rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(repo, 'a'), 'newer'); g(repo, 'commit', '-qam', 'newer');
+    const head = g(repo, 'rev-parse', 'HEAD');
+    g(repo, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head');
+    g(repo, 'checkout', '-q', 'main'); g(repo, 'branch', '-D', 'review');
+    assert.equal(g(repo, 'rev-list', '-n', '1', older, '--not', '--remotes'), older);
+    const git = (dir, args, options = {}) => {
+      if (args[0] === 'remote') return { status: 0, stdout: 'origin\thttps://github.com/o/r.git (fetch)' };
+      const actual = args[0] === 'fetch' ? args.map((a) => a === 'https://github.com/o/r.git' ? origin : a) : args;
+      try { return { status: 0, stdout: execFileSync('git', ['-C', dir, ...actual], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }) }; }
+      catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; }
+    };
+    for (const scenario of ['MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong']) {
+      const dir = path.join(root, scenario);
+      g(repo, 'worktree', 'add', '-q', '--detach', dir, older);
+      if (scenario === 'dirty') fs.writeFileSync(path.join(dir, 'unsaved'), 'keep');
+      const logs = [];
+      const runGh = (args) => args[0] === 'pr' ? { status: 0, stdout: JSON.stringify(scenario === 'fork-open' ? [{ number: 7, state: 'CLOSED', headRefName: 'review', headRefOid: older }] : []) } : commitAnswer(args, () => [
+        { number: 7, state: scenario === 'OPEN' ? 'OPEN' : scenario === 'CLOSED' ? 'CLOSED' : 'MERGED', headRefName: 'review', headRefOid: scenario === 'diverged' ? main : head },
+        ...(scenario === 'fork-open' ? [{ number: 8, state: 'OPEN', headRefName: 'fork', headRefOid: head, fork: true }] : []),
+      ], scenario);
+      const d = realHygieneDeps({
+        home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, `state-${scenario}`), git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
+        canon: (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p),
+        q: async (sql) => sql.includes('JOIN workspaces') && scenario === 'used' ? [{ p: dir, sid: 'active' }] : [],
+        open: () => false, quietSince: () => true, dirty: (p) => Boolean(g(p, 'status', '--porcelain')), protectedDirect: () => null, size: () => 0, drains: () => new Set(),
+        remove: (r, p) => git(r, ['worktree', 'remove', p]).status === 0,
+      });
+      Object.assign(d, { cwdHeld: () => false, log: (entry) => logs.push(entry) });
+      const result = await hygiene(HYGIENE, d, { now: NOW, dry: false });
+      const removed = scenario === 'MERGED' || scenario === 'CLOSED';
+      assert.equal(fs.existsSync(dir), !removed, scenario);
+      assert.equal(result.worktrees.length, removed ? 1 : 0, scenario);
+      if (removed) {
+        assert.match(logs[0].why, /PR #7 (merged|closed) after its tip/);
+        assert.equal(logs[0].sha, older);
+        assert.ok(logs[0].restore.endsWith(older));
+      } else g(repo, 'worktree', 'remove', '--force', dir);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hygiene: many older PR commits share bounded requests and cached answers', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-commit-batch-')));
+  try {
+    const repo = path.join(root, 'code', 'r'), shas = Array.from({ length: 45 }, (_, i) => i.toString(16).padStart(40, '0'));
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const wts = shas.map((sha, i) => ({ dir: path.join(root, `wt-${i}`), head: sha, detached: true }));
+    for (const w of wts) fs.mkdirSync(w.dir);
+    const listing = [`worktree ${repo}\nHEAD ${C}\nbranch refs/heads/main`, ...wts.map((w) => `worktree ${w.dir}\nHEAD ${w.head}\ndetached`)].join('\n\n');
+    const calls = [];
+    const runGh = (args) => {
+      if (args[0] === 'pr') return { status: 0, stdout: '[]' };
+      calls.push(args.filter((a) => /^q\d+=/.test(a)).length);
+      return commitAnswer(args, () => [{ number: 7, state: 'MERGED', headRefName: 'review', headRefOid: B }]);
+    };
+    const git = (_, args) => ({ status: args[0] === 'merge-base' ? (args.at(-1) === B ? 0 : 1) : 0, stdout: {
+      remote: 'origin\thttps://github.com/o/r.git (fetch)', worktree: listing, 'symbolic-ref': 'refs/remotes/origin/main', 'rev-list': args[3] || '',
+    }[args[0]] || '' });
+    const options = {
+      home: root, copilotHome: root, state: path.join(root, 'state'), git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh, canon: (p) => p,
+      q: async () => [], open: () => false, quietSince: () => true, dirty: () => false, protectedDirect: () => null, size: () => 0, drains: () => new Set(),
+    };
+    for (let i = 0; i < 2; i++) {
+      const d = realHygieneDeps(options);
+      Object.assign(d, { cwdHeld: () => false });
+      const result = await hygiene({ ...HYGIENE, branchGhLookups: 4 }, d, { now: NOW, dry: true });
+      assert.equal(result.worktrees.length, 45);
+    }
+    assert.deepEqual(calls, [40, 5], '45 checkouts need two requests; the next pass reuses them');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
