@@ -77,6 +77,9 @@ test('the sample says how long ago the app asked for its Macs, for a UI test tha
 });
 
 test('the sample houses and the other KVM answer the app', async (t) => {
+  const memoryPage = http.createServer();
+  await new Promise((done) => memoryPage.listen(4188, '127.0.0.1', done));
+  t.after(() => memoryPage.close());
   const port = http.createServer();
   await new Promise((done) => port.listen(0, '127.0.0.1', done));
   const number = port.address().port;
@@ -98,6 +101,8 @@ test('the sample houses and the other KVM answer the app', async (t) => {
   assert.ok('action' in other.macs[0]);
   const guest = await read('http://127.0.0.1:4187/api/macs');
   assert.ok(!('action' in guest.macs[0]));
+  const emptyHouse = await read('http://127.0.0.1:4193/api/macs');
+  assert.equal(emptyHouse.macs.filter((m) => m.word === 'No Mac yet').length, 1);
   const main = await read(`${url}/api/macs`);
   const garage = main.macs.find((m) => m.name === 'Garage mini');
   const seen = await read(new URL('/api/macs', garage.page));

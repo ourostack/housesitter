@@ -81,7 +81,7 @@ import XCTest
         // Somebody new: a phone without Tailscale on, then the house with its hint still showing.
         app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "()"]
         app.launch()
-        _ = see("Tailscale is off on this phone")
+        _ = see("Tailscale isn’t on this phone")
         save("First run 1: Tailscale is off")
         start(looked: "NO")
         save("First run 2: The house")

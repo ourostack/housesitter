@@ -289,6 +289,8 @@ if not config and args[:1] != ["0"]:  # on any free port others may run beside i
           mac("Attic Mac", "Ada", kvm="gone"), mac("Kitchen iMac", "Grace"), dict(LAPTOP, word="Needs a look", tone="warn", note="Disk 3 GB free, below 20 GB."))
     house(4186, dict(ADA), dict(GRACE, plug={"on": False, "mac": True}))  # well by its own word, with its plug off
     house(4187, dict(ADA), guest=True)
+    house(4193, mac("Studio", "Ada", "Frozen", "bad", since=ago(40)), mac("Attic", "Ada", "Off", "bad"),
+          mac("Garage", "Grace", "Needs a look", "bad"), {"name": "kvm-new", "word": "No Mac yet", "tone": "warn", "kvm": None})
 
 LONG = (  # as agents write: long, and in Markdown
     (None, "how's everything today?"),

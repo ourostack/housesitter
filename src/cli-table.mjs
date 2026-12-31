@@ -249,6 +249,19 @@ export async function runHelp(argv, io) {
     parsed = parse(cli, argv);
   } catch (e) {
     if (!(e instanceof AxError)) throw e;
+    const suggested = e.shape.code === 'unknown-command'
+      ? /^housesitter ([a-z][a-z0-9-]*)(?:\s|$)/.exec(e.shape.fix || '')?.[1]
+      : null;
+    if (suggested && e.shape.thing.startsWith(suggested) && e.shape.thing.length > suggested.length) {
+      const matches = COMMANDS.filter((command) => Object.hasOwn(command.flags, e.shape.thing));
+      const shape = {
+        ...e.shape,
+        fix: matches.length === 1 ? `housesitter ${matches[0].name} --${e.shape.thing}` : 'housesitter --help',
+      };
+      io.stderr.write(`${errorLine(cli.name, shape)}\n`);
+      if (argv.includes('--json')) io.stdout.write(`${JSON.stringify(errorJson(shape), null, 2)}\n`);
+      return shape.exit;
+    }
     return runCli(cli, argv, io);
   }
   const overview = parsed.kind === 'help' && parsed.topic === undefined && !parsed.json;

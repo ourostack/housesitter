@@ -137,12 +137,7 @@ import XCTest
         // Taken 3 s late, as on a slow network: a message list once stopped watching its end by then (ouro-ui-apple#529).
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/late")!)
         app.buttons["Send"].firstMatch.tap()
-        // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
-        let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
-        let answered = app.newAnswer, end = Date(timeIntervalSinceNow: 30)
-        while !answered.exists, .now < end { if yes.waitForExistence(timeout: 0.5) { yes.tap() } }
-        XCTAssertTrue(answered.exists, "the answer comes")
-        if yes.waitForExistence(timeout: 2) { yes.tap() }
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
         let (late, _) = try await URLSession.shared.data(from: URL(string: sample + "/sample/took-late")!)
         XCTAssertEqual(try JSONDecoder().decode([String: Int].self, from: late), ["late": 1], "the message was taken late")
         check("once it answers") { app.seesNewAnswer(over: box) }
@@ -166,8 +161,12 @@ import XCTest
     func testTappingANotification() async throws {
         let phone = try XCTUnwrap(ProcessInfo.processInfo.environment["SIMULATOR_UDID"], "the sample sends to a simulator")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
-        start("13")
+        let box = try await openALongChat()
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'say what it stopped on'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20), "the answer is shown before the notification offer")
+        app.seesLastAnswer(over: box)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 20))
         // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         if offer.waitForExistence(timeout: 10) {
