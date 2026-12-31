@@ -16,6 +16,7 @@ jobs:
         include:
           - { tag: v0.6.311, mode: cli, os: ubuntu-latest }
           - { tag: v0.6.312, mode: cli, os: ubuntu-latest }
+          - { tag: v0.6.312, mode: deploy-short, os: ubuntu-latest }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

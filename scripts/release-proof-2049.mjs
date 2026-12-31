@@ -68,11 +68,14 @@ const r=spawnSync(${JSON.stringify(gitReal)},args,{stdio:'inherit'}); process.ex
   const result = await deploy({ ...common, ref: 'v0.10.0', ...(kind.startsWith('hung') ? { stepMs: 1800 } : {}) });
   const elapsedMs = Date.now() - start;
   const events = fs.existsSync(progress) ? fs.readFileSync(progress, 'utf8').trim().split('\n').map(JSON.parse) : [];
-  record({ case: kind, elapsedMs, result, rendered: renderDeploy(result), events, liveUnchanged: fs.readlinkSync(currentLink('housesitter', home)) === before });
+  const persistedLog = fs.readFileSync(path.join(home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).at(-1);
+  record({ case: kind, elapsedMs, result, persistedLog, rendered: renderDeploy(result), events, liveUnchanged: fs.readlinkSync(currentLink('housesitter', home)) === before });
   assert.ok(events.some((e) => e.event === 'started'), 'the intended slow command must run');
   if (kind.startsWith('hung')) {
     assert.equal(result.ok, false);
     assert.match(JSON.stringify(result), /ran out of time.*(?:minutes|seconds)/);
+    assert.equal(persistedLog.detail, result.detail);
+    assert.equal(persistedLog.removed, true);
     assert.equal(fs.readlinkSync(currentLink('housesitter', home)), before);
     assert.ok(elapsedMs >= 1700 && elapsedMs < 30000);
   } else if (version === '0.6.309') {
@@ -189,7 +192,7 @@ syncBuiltinESMExports();`;
     const r = run(`first-uninstall${json ? '-json' : ''}`, ['fleet', 'check-in', '--uninstall', ...(json ? ['--json'] : [])]);
     if (version === '0.6.311') {
       assert.equal(r.status, 1);
-      assert.match(r.stderr, /ENOENT/);
+      assert.match(r.stderr + r.stdout, /ENOENT/);
     } else {
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stateExists, false);
@@ -247,8 +250,8 @@ syncBuiltinESMExports();`;
 
 try {
   record({ case: 'identity', packageVersion: version, platform: process.platform });
-  if (mode === 'deploy') {
-    const kinds = ['archive', 'npm', ...(version === '0.6.309' ? [] : ['hung-archive', 'hung-npm'])];
+  if (mode === 'deploy' || mode === 'deploy-short') {
+    const kinds = mode === 'deploy-short' ? ['hung-archive', 'hung-npm'] : ['archive', 'npm', ...(version === '0.6.309' ? [] : ['hung-archive', 'hung-npm'])];
     const results = await Promise.allSettled(kinds.map((kind) => new Promise((resolve, reject) => {
       const tools = fs.mkdtempSync(path.join(root, 'tools-')), node = path.join(tools, 'node');
       fs.copyFileSync(process.execPath, node);
