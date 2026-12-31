@@ -2795,6 +2795,40 @@ test('a du killed for an unknown reason or unable to start is not reported as a 
   assert.deepEqual(b.unmeasured, ['caches']);
 });
 
+test('a real breakdown distinguishes a locked cache, a skipped walk and a fully read cache', { skip: process.getuid?.() === 0 }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-locked-'));
+  const caches = path.join(home, 'Library', 'Caches'), locked = path.join(caches, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.mkdirSync(path.join(caches, 'readable'));
+  fs.writeFileSync(path.join(locked, 'file'), 'x');
+  fs.writeFileSync(path.join(caches, 'readable', 'file'), 'x');
+  fs.chmodSync(locked, 0);
+  try {
+    const breakdown = realDiskDeps({ home, state: path.join(home, '.state') }).breakdown;
+    const skipped = breakdown(undefined, 0);
+    assert.deepEqual(skipped.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')).map((entry) => entry.reason), ['skipped', 'skipped']);
+    const measured = breakdown(undefined, DP.breakdownBudget);
+    assert.deepEqual(measured.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')), [{ name: 'Caches/locked', reason: 'unreadable' }]);
+    assert.ok(measured.unmeasured.includes('Caches/locked'));
+    assert.ok(measured.roots.caches > 0);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a subprocess actually cut off by the walk deadline is attributed to timeout', { skip: !fs.existsSync('/bin/sleep') }, (t) => {
+  const run = childProcess.spawnSync;
+  const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (_name, timeout) =>
+    run('/bin/sleep', ['10'], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' }));
+  const b = breakdown(undefined, 3000);
+  assert.deepEqual(b.stalled, ['Caches/slow']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
+});
+
 test('a locked cache with a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
   const folders = ['code', 'Library/Caches/locked', '.copilot/session-state/abc'];
   let partial = true;
