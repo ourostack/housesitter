@@ -260,9 +260,10 @@ test('an app that ended after a press through the KVM is told of, whether the bo
     const m = kvmMac((x) => { if (gone) x.boxes = []; delete x.apps.Orca; x.apps.Messages = { pid: 9, started: '2.0', turns: 1 }; return {}; }, { unmarks: true });
     await m.look(0, OPTED);
     assert.deepEqual([m.saved().closed, m.saved().kvm.ended, m.asked.length], [undefined, ['Orca', 'Messages'], 1]);
-    assert.match(m.sent[0], gone ? /Orca and Messages ended after Housesitter pressed .* That box is gone\./ : /Orca and Messages ended after Housesitter pressed .* That box is still open, and/);
-    assert.doesNotMatch(m.sent[0], /quit no app|Housesitter closed it|not known/);
-    assert.match(await m.page(0), /Orca and Messages ended after Housesitter pressed .*its agent has been asked/);
+    assert.match(m.sent[0], gone ? /Orca and Messages ended after Housesitter began to press .* That box is gone\./ : /Orca and Messages ended after Housesitter began to press .* That box is still open, and/);
+    assert.doesNotMatch(m.sent[0], /quit no app|Housesitter closed it/);
+    assert.match(m.sent[0], /it is not known whether they ended before that press reached this Mac\./, 'they may have ended during the attempt, before the press');
+    assert.match(await m.page(0), /Orca and Messages ended after Housesitter began to press .*its agent has been asked/);
     assert.doesNotMatch(await m.page(0), /no app was quit/);
     if (gone) continue;
     await m.look(6, OPTED);
@@ -373,12 +374,12 @@ test('a press that may or may not have arrived: the message says so, never both 
   delete m.apps.Orca;
   for (const min of [2, 8]) await m.look(min, OPTED);
   const said = m.sent.slice(1).join();
-  assert.match(said, /Orca ended after .* Whether that press reached this Mac is not known\./);
+  assert.match(said, /Orca ended after .* it is not known whether that press reached this Mac\./);
   assert.doesNotMatch(said, /still ran|may have closed it/);
-  assert.match(await m.page(8), /Orca ended after .*whether that press reached this Mac is not known/);
+  assert.match(await m.page(8), /Orca ended after .*it is not known whether that press reached this Mac/);
   m.held = null;
   await m.look(9, OPTED);
-  assert.match(await m.page(9), /Orca ended after .*whether Orca ended before that press reached this Mac is not known/, 'macOS has counted it, but maybe only after Orca ended');
+  assert.match(await m.page(9), /Orca ended after .*it is not known whether it ended before that press reached this Mac/, 'macOS has counted it, but maybe only after Orca ended');
 
   const away = kvmMac(() => ({ why: LOST }));
   await away.look(0, OPTED);
@@ -410,7 +411,7 @@ test('an app that ended around the time a late press landed is named with that d
     for (const min of [3, 8]) await m.look(min, OPTED);
     for (const text of [m.sent.join(), await m.page(8)]) {
       assert.match(text, /Orca ended after/);
-      assert.match(text, /whether Orca ended before that press reached this Mac is not known/i);
+      assert.match(text, /it is not known whether it ended before that press reached this Mac/i);
     }
   }
 });
@@ -518,7 +519,7 @@ test('a job started again during an attempt waits its five minutes, and still ju
   delete again.apps.Orca;
   await again.look(4, OPTED);
   assert.deepEqual(again.asked, []);
-  assert.match(again.sent[0], /Orca ended after Housesitter pressed/);
+  assert.match(again.sent[0], /Orca ended after Housesitter began to press/);
   const quiet = kvmMac();
   fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(quiet.state, 'memory.json'));
   quiet.held = undefined; // the attempt goes on
