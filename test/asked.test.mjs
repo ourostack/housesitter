@@ -71,8 +71,17 @@ test('completed dependencies, unknown records and completed parts are not invent
   assert.deepEqual(got[1].wait, unknown);
   assert.equal(got[2].wait, undefined, 'a finished part has no remaining wait');
   assert.equal(got[3].wait, undefined, 'no recorded state stays unknown');
-  for (const wait of [{}, { ...ready, reason: '' }, { ...ready, since: 'yesterday' }, { ...ready, since: -1 }]) {
-    assert.throws(() => parts(all({ asks: [ask({ steps: [{ step: 'paint it', wait }] })] })), /wait record/i);
+});
+
+test('a malformed optional wait does not hide other asks or approvals', () => {
+  const ready = { state: 'ready', reason: 'the review finished', since: NOW - MIN };
+  for (const wait of [{}, false, [], { ...ready, reason: '' }, { ...ready, since: 'yesterday' }, { ...ready, since: -1 }]) {
+    const asks = [ask({ steps: [{ step: 'paint it', wait }] }), ask({ id: 'a2', steps: [{ step: 'check it', wait: ready }] })];
+    const leave = [{ id: 'l1', expires_at_ms: NOW + MIN, tool_call: { name: 'shell' } }];
+    const report = asked(all({ asks, leave }), { now: NOW }).report;
+    assert.equal(report.asks[0].parts[0].wait, undefined);
+    assert.deepEqual(report.asks[1].parts[0].wait, ready);
+    assert.deepEqual(report.leave, [{ id: 'l1', tool: 'shell', until: NOW + MIN }]);
   }
 });
 

@@ -17,7 +17,7 @@ const short = (words) => String(words ?? '').slice(0, 8000); // the most a KVM t
 function waitOf(wait) {
   if (wait == null) return undefined;
   if (typeof wait.state !== 'string' || !wait.state.trim() || wait.state.length > 64 || typeof wait.reason !== 'string' || !wait.reason.trim() || !(wait.since == null || Number.isSafeInteger(wait.since) && wait.since >= 0)) {
-    throw new Error('Invalid part wait record: expected state, reason and a recorded UTC millisecond timestamp or null');
+    return undefined;
   }
   return { state: wait.state, reason: short(wait.reason), since: wait.since ?? null };
 }
