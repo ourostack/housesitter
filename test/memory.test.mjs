@@ -534,9 +534,11 @@ test('a job started again during an attempt waits its five minutes, and still ju
     open.held = goesOn ? undefined : null;
     for (const min of [1, 4]) await open.look(min, OPTED);
     assert.deepEqual([open.asked, open.sent.join().match(/left it open/)], [[], null], 'no reason is known yet');
+    if (goesOn) await open.look(6, OPTED); // a new try is refused, which is a reason
+    assert.doesNotMatch(open.sent.join(), /left it open/, 'the attempt goes on');
     open.held = null;
-    for (const min of [6, 12]) await open.look(min, OPTED);
-    assert.equal(open.sent.join().match(/left it open: a window covers it/g)?.length, 1);
+    for (const min of [7, 12]) await open.look(min, OPTED);
+    assert.equal(open.sent.join().match(goesOn ? /left it open: the last press through the KVM is not over/g : /left it open: a window covers it/g)?.length, 1);
     assert.doesNotMatch(open.sent.join(), /undefined/);
   }
   end({ no: 'over' });
