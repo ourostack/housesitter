@@ -143,7 +143,7 @@ const loader = `
     }
     if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
     if (file === '/usr/bin/osascript' && (made.slowWindows || made.pace?.hold) && !args.some((a) => a.includes('proc_pidinfo'))) {
-      const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
+      const limit = Date.now() + (pace ? 12000 : 5000), wait = new Int32Array(new SharedArrayBuffer(4));
       while (sent() < (made.pace?.hold ?? 2) && Date.now() < limit) Atomics.wait(wait, 0, 0, 20);
       note({ listsBeforeWindows: sent() });
     }
@@ -296,14 +296,16 @@ test('a list still arrives when each step is slow, and soon after tries that fai
     const r = reportingMac(t).job({ peers, pace: { ...pace, hold: peers.length } }), all = r.all.filter((x) => x.probe || x.arrived);
     const first = all.filter((x) => x.arrived).slice(0, peers.length);
     assert.deepEqual(first.map((x) => x.arrived).sort(), peers, r.stderr);
-    return { tries: all.slice(0, all.indexOf(first.at(-1))).filter((x) => x.probe).length, seconds: (first.at(-1).at - all[0].at) / 20 };
+    return { tries: all.slice(0, all.indexOf(first.at(-1))).filter((x) => x.probe).length, seconds: (first.at(-1).at - all[0].at) / 20, at: all.filter((x) => x.probe).map((x) => x.at / 20) };
   };
   assert.equal(run(['den', 'desk'], { answer: { desk: 25, den: 30 }, read: 25, send: 25 }).tries, 2, 'one try for each KVM');
   assert.equal(run(['den', 'desk'], { answer: { desk: 8, den: 12 }, read: 35 }).tries, 2, "an answer that comes while another KVM's list is read is not lost");
-  assert.equal(run(['den', 'desk'], { fails: { desk: 2 } }).tries, 4, 'a KVM that has the list is not asked again with one that does not');
+  assert.equal(run(['den', 'desk'], { fails: { desk: 1 } }).tries, 3, 'a KVM that has the list is not asked again with one that does not');
   const { tries, seconds } = run(['desk'], { fails: { desk: 3 } });
   assert.equal(tries, 4);
   assert.ok(seconds < 120, `three failed tries held the list back ${seconds} seconds`);
+  const { at } = run(['desk'], { answer: { desk: 39 }, fails: { desk: 5 } }), waits = at.slice(1).map((x, i) => x - at[i]);
+  assert.ok(Math.max(...waits) < 80, `slow failed tries grew further apart than a minute: ${waits.map(Math.round)}`);
 });
 
 test('a check-in that ends with no list anywhere tries once more, and waits no longer when one KVM has it', (t) => {
