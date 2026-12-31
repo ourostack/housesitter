@@ -356,15 +356,17 @@ test('sessions: one whose branch is gone here stays while the branch may have an
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-function commitAnswer(args, prsFor, mode = '') {
+function commitAnswer(args, prsFor, mode = '', owner = 'o/r', route = 'both') {
+  if (args[1] !== 'graphql') return { status: 0, stdout: JSON.stringify({ full_name: owner, node_id: 'R_fixture' }) };
   const query = args.find((a) => a.startsWith('query='));
   const names = [...query.matchAll(/c(\d+): object\(oid: "([a-f0-9]{40})"\)/g)];
   const connection = (nodes) => ({ nodes, pageInfo: { hasNextPage: mode === 'full' } });
-  const repository = { nameWithOwner: 'o/r' }, data = { repository };
+  const repository = { id: 'R_fixture', nameWithOwner: owner }, data = { repository };
   for (const [, i, sha] of names) {
     const prs = prsFor(sha);
-    repository[`c${i}`] = prs === null ? null : { oid: sha, associatedPullRequests: connection(prs.filter((p) => !p.fork)) };
-    data[`s${i}`] = connection((prs || []).map((p) => ({ ...p, repository: { nameWithOwner: mode === 'other' ? 'o/other' : 'o/r' } })));
+    repository[`c${i}`] = prs === null ? null : { oid: sha, associatedPullRequests: connection(route === 'search' ? [] : prs.filter((p) => !p.fork).map((p) => ({ ...p, repository: { nameWithOwner: mode === 'association-other' ? 'o/other' : owner } }))) };
+    const searched = owner === 'o/r' || args.includes(`q${i}=repo:${owner} is:pr ${sha}`);
+    data[`s${i}`] = connection((searched && route !== 'association' ? prs || [] : []).map((p) => ({ ...p, repository: { nameWithOwner: mode === 'other' ? 'o/other' : owner } })));
   }
   if (mode === 'missing') delete data.s0;
   if (mode === 'wrong') repository.c0.oid = 'f'.repeat(40);
@@ -385,6 +387,7 @@ test('hygiene: a detached worktree checks its commit even with a short PR list; 
       const looked = [];
       const runGh = (args) => {
         if (args[0] === 'pr') return { status: list ? 0 : 1, stdout: JSON.stringify(list) };
+        if (args[1] !== 'graphql') return commitAnswer(args);
         looked.push(...[...args.find((a) => a.startsWith('query=')).matchAll(/object\(oid: "([a-f0-9]{40})"\)/g)].map((m) => m[1]));
         return commitAnswer(args, (sha) => sha === D ? null : [{ number: sha === A ? 3 : 4, state: sha === A ? 'OPEN' : 'MERGED', headRefName: 'f', headRefOid: sha }], mode);
       };
@@ -436,18 +439,39 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
       try { return { status: 0, stdout: execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }) }; }
       catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; }
     };
-    for (const scenario of ['refused', 'MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong']) {
+    const renamed = ['renamed-association', 'renamed-search', 'moved-association', 'moved-search', 'current-association', 'current-search', 'current-open', 'current-fork', 'renamed-open', 'renamed-fork', 'renamed-mixed-fork', 'renamed-null-open', 'renamed-missing-object', 'renamed-other', 'renamed-association-other', 'renamed-unknown', 'renamed-identity-down', 'renamed-identity-other', 'renamed-remote-down'];
+    for (const scenario of ['refused', 'MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong', ...renamed]) {
       const dir = path.join(root, scenario);
       refused = scenario === 'refused';
       g(repo, 'worktree', 'add', '-q', '--detach', dir, older);
+      if (['renamed-null-open', 'renamed-missing-object'].includes(scenario)) g(repo, 'fetch', '-q', 'origin', 'refs/pull/7/head:refs/remotes/origin/review');
       if (scenario === 'dirty') fs.writeFileSync(path.join(dir, 'unsaved'), 'keep');
       const logs = [];
-      const runGh = (args) => args[0] === 'pr' ? { status: 0, stdout: JSON.stringify(scenario === 'fork-open' ? [{ number: 7, state: 'CLOSED', headRefName: 'review', headRefOid: older }] : []) } : commitAnswer(args, () => [
-        { number: 7, state: scenario === 'OPEN' ? 'OPEN' : scenario === 'CLOSED' ? 'CLOSED' : 'MERGED', headRefName: 'review', headRefOid: scenario === 'diverged' ? main : head },
-        ...(scenario === 'fork-open' ? [{ number: 8, state: 'OPEN', headRefName: 'fork', headRefOid: head, fork: true }] : []),
-      ], scenario);
+      const owner = scenario.startsWith('moved-') ? 'new-owner/new' : renamed.includes(scenario) ? 'o/new' : 'o/r';
+      const runGh = (args) => {
+        if (args[0] === 'pr') return { status: 0, stdout: JSON.stringify(scenario === 'fork-open' ? [{ number: 7, state: 'CLOSED', headRefName: 'review', headRefOid: older }] : []) };
+        if (args[1] !== 'graphql') return { status: scenario === 'renamed-identity-down' || (scenario === 'renamed-remote-down' && args[1] === 'repos/o/r') ? 1 : 0, stdout: JSON.stringify({ full_name: args[1] === 'repos/me/r' ? 'me/r' : scenario === 'renamed-identity-other' ? 'o/other' : owner, node_id: args[1] === 'repos/me/r' ? 'R_fork' : 'R_fixture' }) };
+        const expanded = scenario.startsWith('current-') ? args.map((a) => a.replace('repo:{owner}/{repo}', `repo:${owner}`)) : args;
+        const answer = commitAnswer(expanded, () => [
+          { number: 7, state: ['OPEN', 'renamed-open', 'current-open'].includes(scenario) ? 'OPEN' : scenario === 'CLOSED' ? 'CLOSED' : 'MERGED', headRefName: 'review', headRefOid: scenario === 'diverged' ? main : ['renamed-mixed-fork', 'renamed-remote-down'].includes(scenario) ? older : head },
+          ...(['fork-open', 'renamed-fork', 'current-fork', 'renamed-mixed-fork', 'renamed-null-open'].includes(scenario) ? [{ number: 8, state: 'OPEN', headRefName: 'fork', headRefOid: head, fork: true }] : []),
+        ], scenario === 'renamed-other' ? 'other' : scenario === 'renamed-association-other' ? 'association-other' : scenario === 'renamed-unknown' ? 'missing' : scenario, owner, scenario.endsWith('association') ? 'association' : scenario.endsWith('search') ? 'search' : 'both');
+        if (['renamed-null-open', 'renamed-missing-object'].includes(scenario)) {
+          const body = JSON.parse(answer.stdout);
+          if (scenario === 'renamed-null-open') body.data.repository.c0 = null;
+          else { delete body.data.repository.c0; body.data.s0.nodes = []; }
+          answer.stdout = JSON.stringify(body);
+        }
+        return answer;
+      };
+      const scenarioGit = (p, args, opts) => {
+        if (args[0] === 'remote' && scenario.startsWith('current-')) return { status: 0, stdout: 'origin\thttps://github.com/o/new.git (fetch)' };
+        const result = git(p, args, opts);
+        if (args[0] === 'remote' && scenario === 'renamed-mixed-fork') result.stdout += '\ncurrent\thttps://github.com/o/new.git (push)';
+        return result;
+      };
       const d = realHygieneDeps({
-        home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, `state-${scenario}`), git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
+        home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, `state-${scenario}`), git: scenarioGit, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
         canon: (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p),
         q: async (sql) => sql.includes('JOIN workspaces') && scenario === 'used' ? [{ p: dir, sid: 'active' }] : [],
         open: () => false, quietSince: () => true, dirty: (p) => Boolean(g(p, 'status', '--porcelain')), protectedDirect: () => null, size: () => 0, drains: () => new Set(),
@@ -455,7 +479,7 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
       });
       Object.assign(d, { cwdHeld: () => false, log: (entry) => logs.push(entry) });
       const result = await hygiene(HYGIENE, d, { now: NOW, dry: false });
-      const removed = scenario === 'MERGED' || scenario === 'CLOSED';
+      const removed = ['MERGED', 'CLOSED', 'renamed-association', 'renamed-search', 'moved-association', 'moved-search', 'current-association', 'current-search'].includes(scenario);
       assert.equal(fs.existsSync(dir), !removed, scenario);
       assert.equal(result.worktrees.length, removed ? 1 : 0, scenario);
       if (removed) {
@@ -463,6 +487,7 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
         assert.equal(logs[0].sha, older);
         assert.ok(logs[0].restore.endsWith(older));
       } else g(repo, 'worktree', 'remove', '--force', dir);
+      if (['renamed-null-open', 'renamed-missing-object'].includes(scenario)) g(repo, 'update-ref', '-d', 'refs/remotes/origin/review');
     }
     assert.ok(fetches.length && fetches.every((f) => !f.includes('secret')), 'a slow command is logged, so it holds no sign-in');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -479,6 +504,7 @@ test('hygiene: many older PR commits share bounded requests and cached answers',
     const calls = [];
     const runGh = (args) => {
       if (args[0] === 'pr') return { status: 0, stdout: '[]' };
+      if (args[1] !== 'graphql') return commitAnswer(args);
       calls.push(args.filter((a) => /^q\d+=/.test(a)).length);
       return commitAnswer(args, () => [{ number: 7, state: 'MERGED', headRefName: 'review', headRefOid: B }]);
     };
@@ -499,6 +525,77 @@ test('hygiene: many older PR commits share bounded requests and cached answers',
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('hygiene: an unanswerable commit retains only its checkout, not the other commits in a failed batch', async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-poison-pr-')));
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  try {
+    const repo = path.join(root, 'code', 'r'), origin = path.join(root, 'origin.git');
+    g(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    g(root, 'clone', '-q', origin, repo);
+    fs.writeFileSync(path.join(repo, 'a'), 'main'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'main'); g(repo, 'push', '-q', 'origin', 'main');
+    g(repo, 'remote', 'set-head', 'origin', 'main'); g(repo, 'checkout', '-qb', 'review');
+    const shas = [];
+    for (let i = 0; i < 10; i++) {
+      fs.writeFileSync(path.join(repo, 'a'), `review ${i}`); g(repo, 'commit', '-qam', `review ${i}`);
+      shas.push(g(repo, 'rev-parse', 'HEAD'));
+    }
+    const head = shas.at(-1);
+    g(repo, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head');
+    g(repo, 'checkout', '-q', 'main'); g(repo, 'branch', '-D', 'review');
+    const git = (p, args, opts) => {
+      if (args[0] === 'remote') return { status: 0, stdout: 'origin\tgit@github.com:o/r.git (fetch)' };
+      try { return { status: 0, stdout: execFileSync('git', ['-C', p, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }) }; }
+      catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; }
+    };
+    for (const failure of ['down', 'errors', 'malformed', 'tight-first', 'tight-last', 'tight-small', 'deadline']) {
+      const tight = failure.startsWith('tight-'), poisonAt = ['tight-first', 'tight-small'].includes(failure) ? 0 : failure === 'tight-last' ? 9 : 4, poison = shas[poisonAt];
+      const dirs = shas.map((sha, i) => {
+        const dir = path.join(root, `${failure}-${i}`);
+        g(repo, 'worktree', 'add', '-q', '--detach', dir, sha);
+        return dir;
+      });
+      const calls = [], state = path.join(root, `state-${failure}`);
+      let elapsed = 0, timed = failure === 'deadline';
+      const started = Date.now();
+      if (timed) t.mock.method(Date, 'now', () => started + elapsed);
+      const runGh = (args) => {
+        if (args[0] === 'pr') return { status: 0, stdout: '[]' };
+        if (args[1] !== 'graphql') return commitAnswer(args);
+        const names = [...args.find((a) => a.startsWith('query=')).matchAll(/object\(oid: "([a-f0-9]{40})"\)/g)].map((m) => m[1]);
+        calls.push(names);
+        if (timed) elapsed += 60000;
+        if (names.includes(poison)) return { status: failure === 'down' || tight ? 1 : 0, stdout: failure === 'malformed' ? '{' : JSON.stringify({ errors: [{}] }) };
+        return commitAnswer(args, () => [{ number: 7, state: 'MERGED', headRefName: 'review', headRefOid: head }]);
+      };
+      const options = {
+        home: root, copilotHome: root, state, git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
+        canon: (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p),
+        q: async () => [], open: () => false, quietSince: () => true, dirty: (p) => Boolean(g(p, 'status', '--porcelain')),
+        protectedDirect: () => null, size: () => 0, drains: () => new Set(), removalLog: () => {},
+        remove: (r, p) => git(r, ['worktree', 'remove', p]).status === 0,
+      };
+      let removed = 0;
+      for (let pass = 0; pass < (failure === 'tight-small' ? 8 : tight || failure === 'deadline' ? 4 : 2); pass++) {
+        const before = calls.length;
+        const d = realHygieneDeps(options); Object.assign(d, { cwdHeld: () => false });
+        const result = await hygiene(tight || failure === 'deadline' ? { ...HYGIENE, branchGhLookups: failure === 'tight-small' ? 4 : tight ? 10 : HYGIENE.branchGhLookups, prCacheMs: 0 } : HYGIENE, d, { now: NOW, dry: false });
+        removed += result.worktrees.length;
+        if (!tight && failure !== 'deadline') assert.equal(result.worktrees.length, pass === 0 ? 9 : 0, `${failure}: pass ${pass}`);
+        assert.ok(calls.length - before <= (failure === 'tight-small' ? 2 : tight ? 5 : HYGIENE.branchGhLookups), 'each pass respects its lookup allocation');
+        if (timed) {
+          assert.ok(elapsed <= HYGIENE.budgetMs, 'no isolation request starts after the stage deadline');
+          timed = false;
+        }
+      }
+      assert.equal(removed, 9, failure);
+      assert.deepEqual(dirs.filter((dir) => fs.existsSync(dir)), [dirs[poisonAt]], failure);
+      assert.equal(calls[0].length, 10, 'the first request reproduces the poisoned batch');
+      if (failure === 'deadline') t.mock.restoreAll();
+      g(repo, 'worktree', 'remove', dirs[poisonAt]);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('hygiene: PR lookups ignore a remote with no address, refuse one elsewhere, and keep only what GitHub gave no answer for', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-commit-remotes-')));
   try {
@@ -512,6 +609,7 @@ test('hygiene: PR lookups ignore a remote with no address, refuse one elsewhere,
       const calls = [];
       const runGh = (args) => {
         if (args[0] === 'pr') return { status: 0, stdout: '[]' };
+        if (args[1] !== 'graphql') return commitAnswer(args);
         calls.push(args.filter((a) => /^q\d+=/.test(a)).length);
         const says = answer(calls.length);
         return commitAnswer(args, (sha) => (says === 'absent' && sha === shas[0] ? null : [{ number: 7, state: 'MERGED', headRefName: 'review', headRefOid: B }]), says);
@@ -533,7 +631,8 @@ test('hygiene: PR lookups ignore a remote with no address, refuse one elsewhere,
       assert.deepEqual([r.removed, r.calls], [0, []], remote);
     }
     const kept = async (remote, answer) => 45 - (await pass(remote, answer)).removed;
-    assert.equal(await kept(github, (n) => (n <= 3 ? 'down' : 'yes')), 30, 'requests with no answer keep only what they asked about');
+    assert.equal(await kept(github, (n) => (n <= 3 ? 'down' : 'yes')), 0, 'smaller answered requests recover from a failed batch');
+    assert.equal(await kept(github, () => 'down'), 45, 'no answered request keeps every checkout');
     assert.equal(await kept(github, (n) => (n === 1 ? 'missing' : 'yes')), 1, 'an incomplete answer about one commit keeps only that one');
     assert.equal(await kept(github, () => 'absent'), 0);
     assert.equal(await kept(empty + github, () => 'absent'), 1, 'a remote branch may come from the remote with no address, so GitHub has to have the commit');

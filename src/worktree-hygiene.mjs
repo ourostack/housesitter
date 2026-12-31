@@ -93,7 +93,7 @@ export const HYGIENE = {
   enabled: true,
   quietMs: 2 * H, // a worktree or branch changed within this is kept
   sessionIdleMs: 6 * H, // a session active within this is kept
-  ghLookups: 10, // `gh pr list` calls (one per repository) a pass may spend; the answers are cached for `prCacheMs`
+  ghLookups: 10, // repository PR lists and REST identity reads a pass may spend; PR answers are cached for `prCacheMs`
   branchGhLookups: 25, // targeted `gh pr list --head <branch>` calls a pass may spend when a repo's PR list hit PR_LIST_LIMIT
   prCacheMs: 30 * 60000,
   worktreesPerPass: 100,
@@ -244,6 +244,8 @@ export async function hygiene(t, deps, ctx) {
   const { now, dry } = ctx;
   const started = Date.now();
   const budget = ctx.resting ? Math.max(t.budgetMs, t.restingBudgetMs) : t.budgetMs;
+  const stageDeadline = Math.min(ctx.deadline ?? Infinity, started + budget);
+  deps.evidenceUntil?.(stageDeadline);
   const over = () => Date.now() - started > budget || Boolean(ctx.late?.());
   const res = { sessions: [], flagged: [], promised: [], worktrees: [], branches: [], bytes: 0, waiting: 0, keeps: {} };
   const keep = (cat, why) => { const c = (res.keeps[cat] ||= {}); c[why] = (c[why] || 0) + 1; ctx.keep?.(cat, why); };
@@ -273,6 +275,7 @@ export async function hygiene(t, deps, ctx) {
   if (!sessions) keep('hygiene sessions', "the app's sessions could not be read");
   // Sessions get half the budget, so the worktrees and branches get the rest.
   const deadline = Math.min(ctx.deadline ?? Infinity, started + t.budgetMs / 2);
+  deps.evidenceUntil?.(deadline);
   const sessionsOver = () => over() || Date.now() >= deadline;
   const sessionUnsure = unsureCut();
   let reads = 0;
@@ -299,6 +302,7 @@ export async function hygiene(t, deps, ctx) {
   if (res.promised.length) ctx.out?.(`hygiene: left ${res.promised.length} session(s) open that still have something to come: ${res.promised.map((x) => `${x.id.slice(0, 8)} ("${x.said}")`).join(', ')}`);
   if (res.flagged.length) ctx.out?.(`hygiene: ${res.flagged.length} finished session(s) would be archived (flag_only): ${res.flagged.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
   if (res.sessions.length) ctx.out?.(`hygiene: ${verb('archived', 'would archive')} ${res.sessions.length} finished session(s): ${res.sessions.slice(0, 10).map((x) => x.id.slice(0, 8)).join(', ')}`);
+  deps.evidenceUntil?.(stageDeadline);
 
   // 2. Worktrees, then 3. branches, one repository at a time. The next pass goes on in the repository and the list where the time
   // ran out, so a turn goes through both lists once, however many passes that takes, and then the next repository has its turn.
@@ -476,7 +480,7 @@ export function realHygieneDeps(x) {
     for (const [name, prs] of found) branchPrCache.set(kind === 'branches' ? `${repo}\0${name}` : `${repo}\0${kind}\0${name}`, prs);
     try {
       const all = readCache(), at = Date.now();
-      all[repo] = { ...(all[repo] || {}), [kind]: { ...(all[repo]?.[kind] || {}), ...Object.fromEntries([...found].map(([name, prs]) => [name, { at, prs }])) } };
+      all[repo] = { ...(all[repo] || {}), [kind]: { ...(all[repo]?.[kind] || {}), ...Object.fromEntries([...found].map(([name, prs]) => [name, { at, prs, ...(kind === 'commits' && prs === null ? { alone: true } : {}) }])) } };
       fs.mkdirSync(state, { recursive: true });
       fs.writeFileSync(cacheFile, JSON.stringify(all));
     } catch { /* a courtesy */ }
@@ -509,34 +513,75 @@ export function realHygieneDeps(x) {
   // Association proves the commit is on GitHub; search also finds closed PRs and open PRs from forks.
   // A full connection or a partial answer proves nothing, so that commit gets null, which keeps its checkout. So does a commit GitHub
   // doesn't have in a clone with a remote with no address: its remote branches may come from a folder on some Mac.
-  const lookUpCommits = (repo, names) => {
+  const identities = new Map(), remoteIdentities = new Map();
+  let evidenceDeadline = Infinity;
+  const evidenceTime = () => Math.min(60000, evidenceDeadline - Date.now());
+  const evidence = (repo, args, t) => {
+    const timeout = evidenceTime();
+    if (timeout <= 0 || branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
+    branchGhCalls++;
+    return runGh(args, { cwd: repo, timeout });
+  };
+  const remoteIdentity = (repo, slug, t) => {
+    const key = `${repo}\0${slug}`;
+    if (remoteIdentities.has(key)) return remoteIdentities.get(key);
+    const timeout = evidenceTime();
+    if (timeout <= 0 || ghCalls >= t.ghLookups) return null;
+    ghCalls++;
+    const r = runGh(['api', `repos/${slug}`], { cwd: repo, timeout });
+    let identity = null;
+    try {
+      const j = r?.status === 0 ? JSON.parse(r.stdout) : null;
+      if (/^[\w.-]+\/[\w.-]+$/.test(j?.full_name) && typeof j?.node_id === 'string' && j.node_id) identity = { owner: j.full_name, id: j.node_id };
+    } catch { /* unknown: keep the checkout */ }
+    remoteIdentities.set(key, identity);
+    return identity;
+  };
+  const lookUpCommits = (repo, names, t) => {
     const remotes = githubRemotes(repo);
-    if (!remotes) return null;
-    const fields = 'number state headRefName headRefOid';
+    const unknown = () => new Map(names.map((sha) => [sha, null]));
+    if (!remotes || identities.get(repo) === null) return unknown();
+    if (!identities.has(repo)) {
+      // REST follows rename/transfer redirects; searches must use the current name, even
+      // when a different remote's push URL already has it.
+      const current = remoteIdentity(repo, '{owner}/{repo}', t);
+      if (!current) { identities.set(repo, null); return unknown(); }
+      const slug = (x) => x.url.replace(/^.*github\.com[:/]/i, '').replace(/\.git$/, '');
+      let from = remotes.addressed.find((x) => !x.pushes && slug(x).toLowerCase() === current.owner.toLowerCase());
+      for (const remote of remotes.addressed.filter((x) => !x.pushes)) {
+        if (from) break;
+        const resolved = remoteIdentity(repo, slug(remote), t);
+        if (resolved?.id === current.id && resolved.owner === current.owner) from = remote;
+      }
+      if (!from) { identities.set(repo, null); return unknown(); }
+      identities.set(repo, { ...current, from });
+    }
+    const identity = identities.get(repo);
+    const fields = 'number state headRefName headRefOid repository { nameWithOwner }';
     const connection = `nodes { ${fields} } pageInfo { hasNextPage }`;
     const query = `query($owner: String!, $name: String!${names.map((_, i) => `, $q${i}: String!`).join('')}) {
-      repository(owner: $owner, name: $name) { nameWithOwner ${names.map((sha, i) => `c${i}: object(oid: ${JSON.stringify(sha)}) { ... on Commit { oid associatedPullRequests(first: 100) { ${connection} } } }`).join(' ')} }
-      ${names.map((_, i) => `s${i}: search(query: $q${i}, type: ISSUE, first: 100) { nodes { ... on PullRequest { ${fields} repository { nameWithOwner } } } pageInfo { hasNextPage } }`).join(' ')}
+      repository(owner: $owner, name: $name) { id nameWithOwner ${names.map((sha, i) => `c${i}: object(oid: ${JSON.stringify(sha)}) { ... on Commit { oid associatedPullRequests(first: 100) { ${connection} } } }`).join(' ')} }
+      ${names.map((_, i) => `s${i}: search(query: $q${i}, type: ISSUE, first: 100) { nodes { ... on PullRequest { ${fields} } } pageInfo { hasNextPage } }`).join(' ')}
     }`;
-    const r = runGh(['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', ...names.flatMap((sha, i) => ['-F', `q${i}=repo:{owner}/{repo} is:pr ${sha}`]), '-f', `query=${query}`], { cwd: repo, timeout: 60000 });
+    const r = evidence(repo, ['api', 'graphql', '-F', `owner=${identity.owner.split('/')[0]}`, '-F', `name=${identity.owner.split('/')[1]}`, ...names.flatMap((sha, i) => ['-F', `q${i}=repo:${identity.owner} is:pr ${sha}`]), '-f', `query=${query}`], t);
     try {
-      const j = r.status === 0 ? JSON.parse(r.stdout) : null, found = new Map();
+      const j = r?.status === 0 ? JSON.parse(r.stdout) : null, found = new Map();
+      if (!j?.data?.repository || j.errors) return null;
       const owner = j?.data?.repository?.nameWithOwner;
-      const same = owner ? remotes.addressed.filter((x) => x.url.replace(/^.*github\.com[:/]/i, '').replace(/\.git$/, '').toLowerCase() === owner.toLowerCase()) : [], from = same.find((x) => !x.pushes);
-      if (!same.length || j.errors) return null;
+      if (owner !== identity.owner || j.data.repository.id !== identity.id) return unknown();
       const complete = (c) => Array.isArray(c?.nodes) && c.pageInfo?.hasNextPage === false;
       for (const [i, sha] of names.entries()) {
         const commit = j.data.repository[`c${i}`], search = j.data[`s${i}`];
         found.set(sha, null);
-        if (!complete(search) || (commit && (commit.oid !== sha || !complete(commit.associatedPullRequests)))) continue;
+        if (!Object.hasOwn(j.data.repository, `c${i}`) || !complete(search) || (commit && (commit.oid !== sha || !complete(commit.associatedPullRequests)))) continue;
         if (search.nodes.some((p) => p?.repository?.nameWithOwner !== owner)) continue;
         const prs = [...(commit?.associatedPullRequests.nodes || []), ...search.nodes];
-        if (prs.some((p) => !Number.isInteger(p?.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(p.state) || !/^[a-f0-9]{40}$/.test(p.headRefOid))) continue;
-        if (commit) found.set(sha, prs.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid, commitOid: sha })));
-        else if (!remotes.unaddressed) found.set(sha, []);
+        if (prs.some((p) => p?.repository?.nameWithOwner !== owner || !Number.isInteger(p?.number) || !['OPEN', 'CLOSED', 'MERGED'].includes(p.state) || !/^[a-f0-9]{40}$/.test(p.headRefOid))) continue;
+        if (commit || prs.some((p) => p.state === 'OPEN')) found.set(sha, prs.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid, commitOid: sha })));
+        else if (!prs.length && !remotes.unaddressed) found.set(sha, []);
       }
       const heads = [...new Set([...found].flatMap(([sha, prs]) => (prs || []).filter((p) => p.state !== 'OPEN' && p.headRefOid !== sha && !isAncestor(repo, sha, p.headRefOid)).map((p) => `refs/pull/${p.number}/head`)))];
-      if (heads.length && from) git(repo, ['fetch', '--no-tags', from.name, ...heads], { timeout: 60000 }); // by name: its address may hold a token, and a slow command is logged
+      if (heads.length && evidenceTime() > 0) git(repo, ['fetch', '--no-tags', identity.from.name, ...heads], { timeout: evidenceTime() }); // by name: its address may hold a token, and a slow command is logged
       return found;
     } catch { return null; }
   };
@@ -547,15 +592,26 @@ export function realHygieneDeps(x) {
     const c = readCache()[repo]?.[kind]?.[name];
     if (c && Date.now() - c.at < t.prCacheMs) { branchPrCache.set(key, c.prs); return c.prs; }
     if (branchGhCalls >= Math.min(share, t.branchGhLookups)) return null;
-    branchGhCalls++;
     if (kind === 'commits') {
       const list = aheadCommits.get(repo) || [], at = list.indexOf(name);
       const fresh = (n) => { const c = readCache()[repo]?.commits?.[n]; return branchPrCache.has(`${repo}\0commits\0${n}`) || (c && Date.now() - c.at < t.prCacheMs); };
-      const names = at < 0 ? [name] : [name, ...new Set(list.slice(at + 1).filter((n) => n !== name && !fresh(n)))].slice(0, COMMITS_AT_ONCE);
-      const found = lookUpCommits(repo, names);
-      remember(repo, kind, found || new Map(names.map((n) => [n, null])));
-      return found?.get(name) ?? null;
+      // Unknown commits retry alone after the cache expires, so a spent isolation budget
+      // cannot put the same poisoned batch together on every pass.
+      const names = at < 0 || c?.alone ? [name] : [name, ...new Set(list.slice(at + 1).filter((n) => n !== name && !fresh(n) && !readCache()[repo]?.commits?.[n]?.alone))].slice(0, COMMITS_AT_ONCE);
+      const answers = new Map(names.map((sha) => [sha, null])), batches = [names];
+      while (batches.length && evidenceTime() > 0 && branchGhCalls < Math.min(share, t.branchGhLookups)) {
+        const batch = batches.shift();
+        const found = lookUpCommits(repo, batch, t);
+        if (found) { for (const [sha, prs] of found) answers.set(sha, prs); }
+        else if (batch.length > 1) {
+          const middle = Math.ceil(batch.length / 2);
+          batches.push(batch.slice(0, middle), batch.slice(middle));
+        }
+      }
+      remember(repo, kind, answers);
+      return answers.get(name);
     }
+    branchGhCalls++;
     if (kind === 'branches' && !oneByOne.has(repo)) {
       const list = ahead.get(repo) || [], at = list.indexOf(name);
       const fresh = (n) => { const x = readCache()[repo]?.branches?.[n]; return branchPrCache.has(`${repo}\0${n}`) || (x && Date.now() - x.at < t.prCacheMs); };
@@ -597,6 +653,7 @@ export function realHygieneDeps(x) {
   };
 
   const api = {
+    evidenceUntil: (deadline) => { evidenceDeadline = deadline; },
     // Primary clones: ~/code/*, ~/.copilot/repos/*, the desk and the CIT workspace with a .git folder, one per repository.
     repos: () => {
       const cands = [path.join(home, 'personal-desk'), path.join(home, 'CIT-workspace')];
@@ -626,7 +683,7 @@ export function realHygieneDeps(x) {
       let prs = null;
       try { const j = r.status === 0 ? JSON.parse(r.stdout) : null; if (Array.isArray(j)) prs = j.map((p) => ({ number: p.number, state: p.state, headRefName: p.headRefName, headRefOid: p.headRefOid })); } catch { /* unknown */ }
       prCache.set(repo, prs);
-      try { const all = readCache(); all[repo] = { at: Date.now(), prs }; fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(all)); } catch { /* a courtesy */ }
+      try { const all = readCache(); all[repo] = { ...(all[repo] || {}), at: Date.now(), prs }; fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(all)); } catch { /* a courtesy */ }
       return prs;
     },
     branchPrs,
