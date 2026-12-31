@@ -13,6 +13,7 @@
 //
 // A process of its own (`node src/memory-box-kvm.mjs <mac> <window>`): reading the picture and the KVM's password block the
 // process they run in, and the watcher has to go on looking at the apps meanwhile.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,7 +76,8 @@ export async function whyNotSeen(shot, s, box, read) {
  * Presses the close button of the memory box `id` once, or says why not. `{ no }`: the button was not pressed. `{}`: it was, which
  * doesn't say that the box closed. `{ why }`: it may have been, and something went wrong.
  * `kvm`: { via, screenshot({ maxWidth, passive }), move({ x, y, w, h }), mouse(), button({ button, down, timeoutMs, until }) }.
- * `held`: the press that may still be on its way, { read, write, clear }; `write` is false when there is one already.
+ * `held`: the press that may still be on its way, { read, write, clear }; `write` is false when there is one already,
+ * and `clear` leaves any other than the one it is given.
  * `allowed`: whether the setting is still on. `watched`: whether the watcher that asked for this still runs.
  */
 export async function pressClose({ id, state, kvm, read, held, allowed, watched, clock = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random, log = () => {} }) {
@@ -133,10 +135,11 @@ export async function pressClose({ id, state, kvm, read, held, allowed, watched,
         else if (mouse.busy === true) not = 'the KVM says that its mouse is busy';
         else {
           const silent = ['online', 'busy'].filter((k) => typeof mouse[k] !== 'boolean');
-          if (!held.write({ at: clock(), downs: s.downs })) return no('another press may still be on its way');
+          const mine = { at: clock(), downs: s.downs };
+          if (!held.write(mine)) return no('another press may still be on its way');
           const wrong = await press({ state, kvm, held, clock, pause, log, until: s.at + READING, say: () => log('click', { ...at, button: 'left', why: 'closing the memory box', ...(silent.length ? { not_reported_by_kvm: silent } : {}) }) });
           if (!wrong?.unsent) return wrong ? { why: wrong.message } : {};
-          held.clear();
+          held.clear(mine);
           log('click', { ...at, sent: false, why: wrong.message });
           not = `the press was not sent: ${wrong.message}`;
         }
@@ -189,7 +192,7 @@ export async function letGo({ state, kvm, held, clock = Date.now, pause = (ms) =
       await pause(200);
       const s = await state(0);
       why = notOver(was, s, clock());
-      if (!why) { held.clear(); return null; }
+      if (!why) { held.clear(was); return null; }
     } catch (e) { why = `letting go failed: ${e.message}`; }
     if (clock() - from >= patience) return why;
     await pause(UP_AGAIN);
@@ -238,22 +241,24 @@ export async function readPicture(image, part, points) {
 
 // The press that may still be on its way. On file, so that every other process knows of it.
 const HELD = () => path.join(path.dirname(actionLogPath()), 'memory-box-press.json');
-export const heldOn = (file = HELD()) => ({
-  read: () => {
+export const heldOn = (file = HELD()) => {
+  const read = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
       if (e.code === 'ENOENT') return null;
       return { at: fs.statSync(file).mtimeMs }; // it can't be read, so only its age can end it
     }
-  },
+  };
   // A link is made whole or not at all, and never over another: of two attempts, one gets to press.
-  write: (press) => {
+  const write = (press) => {
     const part = `${file}.${process.pid}`;
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(part, JSON.stringify(press), { mode: 0o600 });
     try { fs.linkSync(part, file); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { fs.rmSync(part, { force: true }); }
-  },
-  clear: () => fs.rmSync(file, { force: true }),
-});
+  };
+  // Another process may have ended this one meanwhile, and a new press be on file.
+  const clear = (press) => { const now = read(); if (now && now.at === press.at && now.downs === press.downs) fs.rmSync(file, { force: true }); };
+  return { read, write, clear };
+};
 
 /** Whether `name` is the config's entry for the Mac this runs on. The windows are read here, so no other Mac's KVM may be used. */
 export const isThisMac = (name, cfg, host = os.hostname()) => {
@@ -265,8 +270,9 @@ const ask = async (...args) => {
   const r = await run(process.execPath, [PROGRAM, ...args], { timeoutMs: 15 * 60000, env: { ...process.env, HOUSESITTER_ACTOR: 'housesitter-memory', HOUSESITTER_WATCHER: String(process.pid) } });
   try { return JSON.parse(r.stdout); } catch { return { why: `the program that closes it through the KVM gave no answer: ${r.stderr.trim().slice(-200) || r.code}` }; }
 };
-/** Whether a press is on file. */
-export const unfinished = (held = heldOn()) => !!held.read();
+/** Whether a press is on file, or a watcher (`pids`) has an attempt running that may still make one. A list that can't be read counts as one. */
+export const unfinished = (pids, held = heldOn()) => !!held.read()
+  || pids.some((pid) => spawnSync('/usr/bin/pgrep', ['-P', String(pid), '-f', 'memory-box-kvm\\.mjs '], { timeout: 30000 }).status !== 1);
 /** Asks a process of its own for one press through `mac`'s KVM. */
 export const closeWithKvm = (mac, id) => ask(mac, String(id));
 /** Lets go of the KVM's mouse button if a press is on file. Returns null, or why it may still be down. Without a KVM (`mac` null) it only reads whether the press is over. */
@@ -275,7 +281,7 @@ export async function letGoWithKvm(mac, held = heldOn(), state = readState) {
   if (!was) return null;
   if (!mac) {
     const why = await state(0).then((s) => notOver(was, s, Date.now()), (e) => e.message);
-    if (!why) held.clear();
+    if (!why) held.clear(was);
     return why && `${why}, and this Mac has no KVM in the config, so Housesitter can't let go of it`;
   }
   const r = await ask('--let-go', mac);

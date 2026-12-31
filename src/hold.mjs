@@ -116,9 +116,10 @@ export function holdDisabled(labels, { wait = () => null, asked = {}, now = Date
 
   return (Array.isArray(labels) ? labels : []).map((label) => {
     if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
-    const waits = wait(label);
     try {
-      if (waits && [`gui/${uid}`, `user/${uid}`].some((domain) => inspect(`${domain}/${label}`))) return { label, waits };
+      const jobs = () => [`gui/${uid}`, `user/${uid}`].map((domain) => inspect(`${domain}/${label}`)).filter(Boolean);
+      const waits = wait(label, () => jobs().flatMap((job) => job.pid ?? []));
+      if (waits && jobs().length) return { label, waits };
     } catch (e) { return { label, error: `${e.message}. Check with housesitter hold --dry-run` }; }
     // Most agents load into the desktop session's domain, and some of Apple's (com.apple.geod) into the user's.
     const gui = holdIn(`gui/${uid}`, label), user = holdIn(`user/${uid}`, label, true);

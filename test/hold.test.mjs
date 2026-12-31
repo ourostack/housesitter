@@ -3,7 +3,8 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,7 +89,8 @@ function cli(args, launchd, { label = timer, labels = [label], stopOnSignal = fa
       assert.equal(pid, 77);
       launchd.jobs[${JSON.stringify(label)}] = ${JSON.stringify(`${stopped}\n${scheduled}`)};
     };
-    childProcess.spawnSync = (${fakeLaunchctl})(launchd).run;
+    const real = childProcess.spawnSync, fake = (${fakeLaunchctl})(launchd).run;
+    childProcess.spawnSync = (file, ...rest) => (file === '/usr/bin/pgrep' ? real : fake)(file, ...rest); // it only reads
     syncBuiltinESMExports();
   `;
   return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, BIN, 'hold', ...args],
@@ -117,10 +119,22 @@ test("the memory job stays loaded until its press through the KVM is over", () =
   heldOn().write({ at: 1, downs: 1 });
   const waits = hold();
   assert.equal(waits.status, 0, waits.stderr);
-  assert.match(waits.stdout, /memory: left on for now, because it still lets go of the KVM's mouse button/);
+  assert.match(waits.stdout, /memory: left on for now, because its press through the KVM is not over/);
   assert.doesNotMatch(waits.stdout, /unload it/);
-  heldOn().clear();
+  heldOn().clear({ at: 1, downs: 1 });
   assert.match(hold().stdout, /memory: .*unload it/);
+});
+
+test('an attempt of the memory job that has not pressed yet keeps it loaded too, and one of another process does not', async () => {
+  const program = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-hold-')), 'memory-box-kvm.mjs');
+  fs.writeFileSync(program, "console.log('runs'); setTimeout(() => {}, 60000);");
+  const attempt = spawn(process.execPath, [program, 'studio', '7'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await once(attempt.stdout, 'data');
+    const hold = (pid) => cli(['--quiet'], { disabledList: {}, jobs: { [WATCH]: running(pid) } }, { label: WATCH }).stdout;
+    assert.match(hold(process.pid), /left on for now, because its press through the KVM is not over/);
+    assert.match(hold(attempt.pid), /unload it/);
+  } finally { attempt.kill(); }
 });
 
 test('a memory job that is not loaded is disabled at once, whatever press is on file, and one that cannot be looked at is an error', () => {

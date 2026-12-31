@@ -360,8 +360,8 @@ export async function keepWatching({ node, program, state, install = installAgen
   return install(job);
 }
 
-/** Why the job `label` must not be unloaded yet, or null: only this one lets go of the KVM's mouse button. */
-export const waitsFor = (label, busy = unfinished) => (label === WATCH && busy() ? "it still lets go of the KVM's mouse button after a press" : null);
+/** Why the job `label` must not be unloaded yet, or null. `pids`: gives its processes. Only this one lets go of the KVM's mouse button. */
+export const waitsFor = (label, pids, busy = unfinished) => (label === WATCH && busy(pids()) ? "its press through the KVM is not over" : null);
 
 const ownKvm = (cfg) => { const own = macName(os.hostname(), cfg); return cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null; };
 
