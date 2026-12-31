@@ -7,6 +7,7 @@ on:
     paths: &paths [src/idle-agents.mjs, src/session-images.mjs, test/session-images.test.mjs, src/disk-prune.mjs, test/idle-agents.test.mjs, src/shepherd-job.mjs, test/shepherd-job.test.mjs, bin/housesitter.mjs, .github/workflows/idle-agents.yml]
   pull_request:
     paths: *paths
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

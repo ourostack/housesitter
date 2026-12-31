@@ -11,7 +11,7 @@ import XCTest
         let feel = OuroFeel(app)
         func save(_ page: String) { sleep(2); feel.expect(feel.savePage(page)) }
 
-        // For the sample's first two minutes Housesitter is still at Studio's screen, and Studio's page says more.
+        // For the sample's first minute Housesitter is still at Studio's screen, and Studio's page says more.
         start()
         tapAboveTheBox(see("Studio"), in: app)
         let control = app.buttons["Control Studio"].firstMatch
@@ -98,6 +98,8 @@ import XCTest
         control.tap()
         _ = see("Trackpad")
         save("Main job 3: Controlling it")
+        // This screen has no Back or Close, so the review could not leave it by itself.
+        app.buttons["Stop controlling"].firstMatch.tap()
     }
 
     /// Asks the made-up Macs to hold their answers, or to give them (scripts/page-sample.py).

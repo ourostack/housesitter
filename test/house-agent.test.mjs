@@ -13,8 +13,53 @@ const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.re
 const loader = `
   import child from 'node:child_process';
   import fs from 'node:fs';
+  import path from 'node:path';
   import { syncBuiltinESMExports } from 'node:module';
+  import { Worker, isMainThread } from 'node:worker_threads';
   const made = JSON.parse(process.env.MADE_UP), exists = fs.existsSync, note = (x) => fs.appendFileSync(process.env.SEEN, JSON.stringify(x) + '\\n');
+  const sent = () => fs.readFileSync(process.env.SEEN, 'utf8').split('"listAt"').length - 1;
+  const waitFor = async (event) => {
+    const limit = Date.now() + 5000;
+    while (!fs.readFileSync(process.env.SEEN, 'utf8').includes(event) && Date.now() < limit) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  let block;
+  if (made.refuseFull) {
+    const post = Worker.prototype.postMessage, read = fs.readFileSync, stringify = JSON.stringify;
+    Worker.prototype.postMessage = function (value, ...rest) {
+      post.call(this, value, ...rest);
+      if (value?.asked === false && value.kvm.startsWith('desk.')) note({ refusalPosted: true });
+    };
+    block = (stage) => {
+      if (isMainThread || made.refuseFull !== stage) return;
+      note({ blockedAt: stage });
+      const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
+      while (!read(process.env.SEEN, 'utf8').includes('refusalPosted') && Date.now() < limit) Atomics.wait(wait, 0, 0, 10);
+      note({ delayed: true });
+    };
+    fs.readFileSync = (p, ...rest) => {
+      if (String(p).endsWith('/ferry.ouro/agent.json')) block('settings');
+      return read(p, ...rest);
+    };
+    JSON.stringify = (value, ...rest) => {
+      if (value?.agent === 'Ferry' && Array.isArray(value.asks)) block('serialization');
+      return stringify(value, ...rest);
+    };
+  }
+  if (made.slowWindows || made.nextTick) {
+    for (const timer of ['setInterval', 'setTimeout']) {
+      const start = globalThis[timer];
+      globalThis[timer] = (fn, ms, ...args) => start(fn, ms === 60000 ? 150 : ms, ...args);
+    }
+  }
+  const mkdir = fs.mkdirSync, write = fs.writeFileSync;
+  fs.mkdirSync = (p, opts) => {
+    if (made.denySettings && p === path.join(process.env.HOME, '.config', 'housesitter')) throw Object.assign(new Error('settings directory refused'), { code: 'EACCES' });
+    return mkdir(p, opts);
+  };
+  fs.writeFileSync = (p, ...args) => {
+    if (made.failPrompts && String(p).endsWith('check-in-prompts.json')) throw Object.assign(new Error('prompt state write failed'), { code: 'EIO' });
+    return write(p, ...args);
+  };
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'ppid', { get: () => made.launchd ? 1 : 4242 });
   fs.existsSync = (f) => String(f).endsWith('/tailscale') ? f === '/usr/local/bin/tailscale' : f === '/usr/sbin/taskpolicy' || String(f).endsWith('housesitter.spotlight.plist') || exists(f);
@@ -58,8 +103,14 @@ const loader = `
     }
     if (file === '/usr/bin/pmset') return { status: 0, stdout: made.sleeps ? 'InternalBattery-0' : '' };
     if (file === '/usr/bin/profiles') return { status: 0, stdout: made.unsaid ? '' : 'MDM enrollment: No' };
+    if (file === '/usr/bin/sqlite3' && args.at(-1).includes('from obligations')) {
+      note({ readList: true });
+      if (made.badRead) return { status: 1, stderr: 'records unavailable' };
+      return { status: 0, stdout: JSON.stringify({ t: 'ask', b: { id: 'one', words: 'paint ' + (sent() + 1), origin: { friendId: 'owner' }, steps: [] } }) };
+    }
     if (file.endsWith('/tailscale')) {
       if (made.tailnetBug) throw new Error('unknown check-in fault');
+      if (made.peers) return { status: 0, stdout: JSON.stringify({ Peer: made.peers.map((k) => ({ DNSName: k + '.example.ts.net.', Tags: ['tag:kvm'], Online: true })) }) };
       return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
     }
     if (file.endsWith('/ouro-v2')) return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
@@ -74,7 +125,12 @@ const loader = `
   child.execFile = (file, args, opts, done) => {
     if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
     if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
-    if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : '[]', '');
+    if (file === '/usr/bin/osascript' && made.slowWindows && !args.some((a) => a.includes('proc_pidinfo'))) {
+      const limit = Date.now() + 5000, wait = new Int32Array(new SharedArrayBuffer(4));
+      while (sent() < 2 && Date.now() < limit) Atomics.wait(wait, 0, 0, 20);
+      note({ listsBeforeWindows: sent() });
+    }
+    if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : JSON.stringify(made.windows ?? []), '');
     note({ launchctl: args[0], what: args.at(-1) });
     if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
@@ -83,9 +139,54 @@ const loader = `
   syncBuiltinESMExports();
   globalThis.fetch = async (url, opts) => {
     if (made.kvmDown) throw new Error('no route');
+    const host = new URL(url).hostname.split('.')[0];
+    if (url.endsWith(':8443/api/asked')) {
+      note({ listAt: host, report: JSON.parse(opts.body), redirect: opts.redirect });
+      return Response.json({ ok: true });
+    }
     if (url.endsWith(':8443/api/macs')) return Response.json({ macs: [] });
     if (url.endsWith(':8443/api/check-in')) {
       const b = JSON.parse(opts.body);
+      if (b.takes) {
+        if (b.asked_from) {
+          note({ probe: host, redirect: opts.redirect, name: b.asked_from, agent: b.agent, full: b.full });
+          if (made.legacy) return Response.json({ error: 'name: the Mac needs a name' }, { status: 400 });
+          if (made.noProbe) throw new Error('list check-in timed out');
+          if (made.nextTick) {
+            if (fs.readFileSync(process.env.SEEN, 'utf8').includes('refused')) {
+              note({ timedOut: true });
+              throw new Error('no answer this minute');
+            }
+            await waitFor('fullStarted');
+            note({ refused: true });
+            return Response.json({ ok: true, asked: false });
+          }
+          if (made.refuseFull && host === 'desk') {
+            block('probe');
+            return Response.json({ ok: true, asked: true });
+          }
+          if (made.revoke && host === 'desk') {
+            await waitFor('granted');
+            note({ refused: true });
+            return Response.json({ ok: true, asked: false });
+          }
+          if (host === 'slow' && !made.revoke && !made.refuseFull) await waitFor('listAt');
+        } else if (made.nextTick) {
+          note({ fullStarted: true });
+          await waitFor('timedOut');
+          note({ granted: true });
+        } else if (made.refuseFull) {
+          if (host === 'desk') {
+            await waitFor('blockedAt');
+            note({ refused: true });
+          } else await waitFor('delayed');
+          return Response.json({ ok: true, asked: false });
+        } else if (made.revoke) {
+          if (host === 'desk') note({ granted: true });
+          else await waitFor('refused');
+        } else if (made.failHealth) throw new Error('health timed out');
+        return Response.json({ ok: true, asked: host === 'invalid' ? 'true' : host === 'desk' && !made.denied });
+      }
       note({ page: b.gone ? 'gone' : 'on', record: b });
       return Response.json({ ok: true, house: b.house ? (made.noPhone ? [] : ['${KEY}']) : undefined });
     }
@@ -126,6 +227,109 @@ function mac(t, fleet, configFields = {}) {
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
+
+function reportingMac(t) {
+  const m = mac(t, { name: 'Studio', agent: 'Ferry', tell: 'ferry' });
+  for (const [file, text] of [
+    ['.local/bin/ouro-v2', ''],
+    ['AgentBundles/ferry.ouro/state/ouro.db', ''],
+    ['AgentBundles/ferry.ouro/friends/owner.json', JSON.stringify({ id: 'owner', trustLevel: 'family', kind: 'human', externalIds: [{ provider: 'local' }] })],
+  ]) {
+    const f = path.join(m.dir, file);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, text);
+  }
+  return m;
+}
+
+test('the minute job refreshes requested work while windows are stuck and the full check-in fails', (t) => {
+  const m = reportingMac(t);
+  m.set({ name: 'The\u00a0Studio', agent: 'Ferry\u200e', tell: 'ferry' });
+  const r = m.job({ slowWindows: true, failHealth: true, peers: ['slow', 'desk', 'guest', 'invalid'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /health timed out/);
+  assert.ok(r.all.some((x) => x.listsBeforeWindows >= 2), r.stderr);
+  const sent = r.all.filter((x) => x.listAt);
+  assert.deepEqual(sent.slice(0, 2).map((x) => x.report.asks[0].words), ['paint 1', 'paint 2']);
+  assert.ok(sent.every((x) => x.listAt === 'desk' && x.report.agent === 'Ferry'));
+  const probe = r.all.find((x) => x.probe === 'desk');
+  assert.deepEqual([probe.name, probe.agent, probe.full], ['The Studio', 'Ferry', { name: 'The\u00a0Studio', agent: 'Ferry\u200e' }]);
+  assert.ok(r.all.filter((x) => x.probe || x.listAt).every((x) => x.redirect === 'error'));
+  assert.ok(r.all.filter((x) => x.probe === 'desk').length >= sent.length);
+});
+
+test('a delayed grant cannot override a refusal on either check-in, even across minutes', (t) => {
+  const r = reportingMac(t).job({ peers: ['desk', 'slow'], revoke: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.all.filter((x) => x.granted || x.refused || x.readList || x.listAt), [{ granted: true }, { refused: true }]);
+  for (const stage of ['probe', 'settings', 'serialization']) {
+    const later = reportingMac(t).job({ peers: ['desk', 'slow'], refuseFull: stage });
+    assert.equal(later.status, 0, later.stderr);
+    assert.deepEqual(later.all.filter((x) => x.blockedAt || x.refusalPosted || x.delayed || x.listAt),
+      [{ blockedAt: stage }, { refusalPosted: true }, { delayed: true }]);
+    assert.equal(later.all.some((x) => x.readList), stage === 'serialization');
+  }
+  const next = reportingMac(t).job({ nextTick: true });
+  assert.equal(next.status, 0, next.stderr);
+  assert.deepEqual(next.all.filter((x) => x.fullStarted || x.refused || x.timedOut || x.granted || x.readList || x.listAt).slice(0, 4),
+    [{ fullStarted: true }, { refused: true }, { timedOut: true }, { granted: true }]);
+  assert.ok(!next.all.some((x) => x.readList || x.listAt));
+});
+
+test('saved KVM addresses still need fresh owner permission when the rest of check-in fails', (t) => {
+  const m = reportingMac(t), lists = (r) => r.all.filter((x) => x.listAt).map((x) => x.listAt);
+  assert.deepEqual(lists(m.job({ legacy: true })), ['desk'], 'an older KVM can still admit the list at full check-in');
+  assert.deepEqual(lists(m.job({ noProbe: true })), ['desk'], 'a timeout cannot lose a full admission');
+  assert.deepEqual(lists(m.job({ noProbe: true, denied: true })), []);
+  const broken = { offline: true, failPrompts: true, windows: [{ owner: 'SecurityAgent', id: 7, width: 300 }] };
+  const r = m.job(broken);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /prompt state write failed/);
+  assert.deepEqual(lists(r), ['desk']);
+  const revoked = m.job({ ...broken, denied: true });
+  assert.deepEqual(revoked.all.filter((x) => x.readList || x.listAt), []);
+  const unreadable = m.job({ badRead: true });
+  assert.match(unreadable.stderr, /records unavailable/);
+  assert.deepEqual(lists(unreadable), []);
+  assert.deepEqual(lists(m.run(['--uninstall'])), []);
+});
+
+test('a first manual check-in creates private state without installing anything', (t) => {
+  for (const windows of [[], [{ owner: 'SecurityAgent', id: 7, width: 300 }]]) {
+    const m = mac(t), settings = path.dirname(m.config);
+    assert.ok(!fs.existsSync(settings));
+    const first = m.run([], { windows });
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.match(first.stdout, /on the page at https:\/\/desk\.example\.ts\.net:8443/);
+    assert.equal(fs.statSync(settings).mode & 0o777, 0o700);
+    fs.chmodSync(settings, 0o750);
+    const again = m.run([], { windows });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.equal(fs.statSync(settings).mode & 0o777, 0o750, 'existing permissions are not changed');
+    for (const r of [first, again]) {
+      assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
+      assert.deepEqual(r.all.filter((x) => (x.launchctl && !['print', 'print-disabled'].includes(x.launchctl)) || x.here || x.agent), []);
+      assert.doesNotMatch(r.stdout, /now checks in every minute|now cleans|your iPhone hears/);
+    }
+    assert.ok(!fs.existsSync(m.config));
+    assert.ok(!fs.existsSync(path.join(m.dir, 'Library', 'LaunchAgents')));
+  }
+});
+
+test('a manual check-in does not hide a refused directory or unrelated prompt write failure', (t) => {
+  const windows = [{ owner: 'SecurityAgent', id: 7, width: 300 }];
+  for (const [made, message] of [
+    [{ denySettings: true }, /settings directory refused/],
+    [{ failPrompts: true }, /prompt state write failed/],
+  ]) {
+    const m = mac(t), r = m.run([], { ...made, windows });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, message);
+    assert.deepEqual(r.all.filter((x) => x.page || x.launchctl || x.here || x.agent), []);
+    assert.ok(!fs.existsSync(m.config));
+    assert.ok(!fs.existsSync(m.plist));
+  }
+});
 
 test('on a new Mac the minute job is installed before the iPhone is promised an alert', (t) => {
   const m = mac(t);

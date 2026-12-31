@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkBaseline, checkBooklet, checkSources, checkWalkers, droppedApprovals, type ApprovalProof, type DroppedApprovals, type WalkerSource } from "./baseline.mts";
 import { BOOKLET_FIELDS, BOOKLET_WORDS, bookletTexts, bookletWordsIn, checkCard, checkDeclaredBy } from "./cards.mts";
@@ -22,6 +22,7 @@ import { buildProductReport, renderText } from "./report.mts";
 import type { BookletAllow, CensusReport, Door, GroupCard, ProductWalker, ProductWalkerReport, WalkResult } from "./types.mts";
 import { CENSUS_VERSION, checkerHash } from "./checker.mts";
 import { WALKERS } from "./walkers/registry.mts";
+import { repoPath } from "./walkers/source-files.mts";
 
 export { CENSUS_VERSION, CHECKER_FILES, checkerHash } from "./checker.mts";
 
@@ -93,7 +94,7 @@ async function readConfig(path: string): Promise<Config> {
       throw new CensusFailure(`ax-census: ${path}: ${name}: each of walkers needs a module path and a non-empty list of door kinds (lowercase words)`);
     }
     if (w.kinds.includes("unwalked")) throw new CensusFailure(`ax-census: ${path}: ${name}: unwalked is the census's own kind. Fix: report code the walker can't walk as unwalked gaps instead.`);
-    const module = normalize(w.module);
+    const module = repoPath("", w.module);
     const other = modules.get(module);
     if (other) throw new CensusFailure(`ax-census: ${path}: ${name}: ${module} is already the ${other} walker's module. Fix: give each product walker its own module.`);
     modules.set(module, name);
