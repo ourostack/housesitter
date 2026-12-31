@@ -287,13 +287,16 @@ export const AGENTS = {
   heartbeat: { label: 'bot.ouro.housesitter.heartbeat', args: ['restart-copilot', '--heartbeat', '--quiet'], every: 30, logName: 'housesitter-heartbeat.launchd.log' },
   os: { label: 'bot.ouro.housesitter.os-updates', args: ['restart-copilot', '--os-updates', '--quiet'], every: 300, logName: 'housesitter-os-updates.launchd.log' },
   steer: { label: 'bot.ouro.housesitter.steer', args: ['steer', '--repair', '--no-sessions', '--quiet'], every: 120, logName: 'housesitter-steer.launchd.log' },
-  disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, logName: 'housesitter-disk-prune.launchd.log' },
+  disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, interactive: true, logName: 'housesitter-disk-prune.launchd.log' },
   fleet: { label: 'bot.ouro.housesitter.fleet-run', args: ['fleet', 'run', '--serve', '--quiet'], every: 60, logName: 'housesitter-fleet-run.launchd.log' },
   hold: { label: 'bot.ouro.housesitter.hold', args: ['hold', '--quiet'], every: 3600, logName: 'housesitter-hold.launchd.log' },
   // By the clock, not every so often: launchd holds interval jobs until a login finishes, and this one checks for that (after-boot.mjs).
   calendar: { label: 'bot.ouro.housesitter.calendar-jobs', args: ['restart-copilot', '--calendar-jobs', '--quiet'], minutes: [2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57], logName: 'housesitter-calendar-jobs.launchd.log' },
 };
 export const SWEEP = 'bot.ouro.housesitter.build-sweep';
+export const PLUGIN_UPDATES = 'bot.ouro.housesitter.plugin-update-restart';
+/** Timed jobs that got hardly any time on a busy Mac until they were Interactive. An update gives an older install the class too. */
+export const BUSY_MAC_JOBS = [AGENTS.disk.label, SWEEP, PLUGIN_UPDATES];
 /** Jobs that delete files. Somebody may have unloaded one to keep them, so only whoever looks after that Mac loads it again. */
 export const CLEANERS = [AGENTS.disk.label, SWEEP];
 

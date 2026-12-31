@@ -18,7 +18,7 @@ import { configPath } from './config.mjs';
 import { Refusal } from './hands.mjs';
 import { WATCH as MEMORY } from './memory.mjs';
 import { HANDS } from './mac-jobs.mjs';
-import { CLEANERS, KEEP_AWAKE, SWEEP } from './recovery.mjs';
+import { BUSY_MAC_JOBS, CLEANERS, KEEP_AWAKE } from './recovery.mjs';
 
 export const KEEP = 3;
 export const SHA_LEN = 12;
@@ -247,12 +247,14 @@ function planJob({ label, text, cur, bin, liveBinPath, stopped = false }) {
     if (out !== body) scripts.push({ file: a, next: out });
     runsLive ||= out.includes(liveBinPath);
   }
-  // A sweep's job from before it was Interactive gets hardly any time on a busy Mac.
-  if (label === SWEEP && runsLive && !next.includes('<key>ProcessType</key>')) next = next.replace(/\s*<\/dict>\s*<\/plist>\s*$/, '\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n');
+  if (BUSY_MAC_JOBS.includes(label) && runsLive) next = asInteractive(next);
   // Keep-awake names no copy of this tool, but a deploy that took it out and was stopped still has to put it back.
   if (next === text && !scripts.length && !runsLive && !(stopped && label === KEEP_AWAKE.label)) return { label, action: 'left' };
   return { label, rewrite: next !== text, next, scripts, runsLive, keepAlive: /<key>KeepAlive<\/key>\s*<true\/>/.test(text) };
 }
+
+// A job's plist as Interactive, unless somebody chose a class for it.
+const asInteractive = (text) => (text.includes('<key>ProcessType</key>') ? text : text.replace(/\s*<\/dict>\s*<\/plist>\s*$/, '\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n'));
 
 // Replaces ProgramArguments elements in place, so the argv keeps its length and order.
 export function rewriteArgs(text, pick) {
@@ -270,7 +272,7 @@ const toolPathRe = (bin) => {
 };
 
 
-export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held } = {}) {
+export async function deploy({ name, ref = null, clone = null, repo = TARGETS[name]?.repo, why = null, home = os.homedir(), uid = process.getuid(), dry = false, allowDowngrade = false, launchctl = defaultLaunchctl, sleep = sleepSync, runWait = 60000, stepMs = BUILD_STEP_MS, held, ownJob = process.env.XPC_SERVICE_NAME } = {}) {
   if (!Object.hasOwn(TARGETS, name)) throw new Refusal('input-invalid', `deploy takes housesitter or shepherd, not ${name || 'nothing'}`);
   const t = TARGETS[name];
   const cloneDir = path.resolve(clone || defaultClone(name, home));
@@ -498,6 +500,26 @@ export async function deploy({ name, ref = null, clone = null, repo = TARGETS[na
     }
   }
 
+  // The hourly jobs that run deploys, from before they were Interactive. Reloading one ends its run, so only one that is not
+  // running is reloaded: never the one this deploy is, which the other's deploy does. Both start together at a login, so each
+  // waits for the other to end, and Housesitter's gives up first.
+  for (const label of settings.unreadable && held === undefined ? [] : UPDATERS) {
+    const file = path.join(agents, `${label}.plist`), note = path.join(notes, label), text = readText(file);
+    if (text === null || (picked && label === updaterLabel(name))) { if (!dry) fs.rmSync(note, { force: true }); continue; }
+    if (held?.includes?.(label) || offList.includes(`"${label}" => disabled`)) continue;
+    const next = asInteractive(text), loaded = isLoaded(launchctl, uid, label);
+    const old = loaded && !typeLive(launchctl, uid, label, { next });
+    try { if (next !== text) writeAtomic(file, next, dry); } catch (e) { jobs.push({ label, action: 'left', detail: `could not make it Interactive: ${e.message}` }); continue; }
+    if (loaded && !dry) fs.rmSync(note, { force: true });
+    if (!old && (loaded || !fs.existsSync(note))) continue;
+    if (dry) { if (label !== ownJob) jobs.push({ label, action: 'would-reload', detail: 'to run as Interactive, once it is not running' }); continue; }
+    if (loaded && (label === ownJob || !idle({ label, uid, launchctl, sleep, wait: name === 'shepherd' ? 120000 : 30000 }))) continue;
+    fs.mkdirSync(notes, { recursive: true }); fs.writeFileSync(note, RELOADING + stampText);
+    const r = reloadJob({ label, file, uid, launchctl, sleep });
+    if (r.ok) { fs.rmSync(note, { force: true }); jobs.push({ label, action: 'reloaded', detail: 'it now runs as Interactive, so a busy Mac gives it time' }); }
+    else { unloaded.push({ label, command: `launchctl bootstrap gui/${uid} ${file}` }); jobs.push({ label, action: 'reload-failed', detail: r.error }); }
+  }
+
   // The proof that each loaded job runs this release: start it once, and read how that run ended from launchd's own record.
   // A job that cannot start (MODULE_NOT_FOUND) would otherwise fail in silence until somebody looked.
   for (const { label, keepAlive, noteText } of toRun.filter((x) => !unloaded.some((u) => u.label === x.label))) {
@@ -541,6 +563,13 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
 const isLoaded = (launchctl, uid, label) => launchctl(['print', `gui/${uid}/${label}`]).code === 0;
 
 const readAgent = (launchctl, uid, label) => { const r = launchctl(['print', `gui/${uid}/${label}`]); return r.code === 0 ? parseAgent(r.stdout) : { loaded: false }; };
+
+// Whether a job is, or within `wait` ms gets, between runs.
+function idle({ label, uid, launchctl, sleep, wait }) {
+  const busy = () => { const a = readAgent(launchctl, uid, label); return a.running || a.starting; };
+  for (let ms = 0; ms < wait && busy(); ms += 500) sleep(500);
+  return !busy();
+}
 
 // One run of an interval job on the live release. A run already under way may be the old code, so it is waited out first. One
 // that is still busy after runWait is left alone and said so: the regular check judges it when it ends.

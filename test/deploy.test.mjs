@@ -519,6 +519,7 @@ test('deploy --install needs a live release, and its dry run writes no job', (t)
   const preview = cli('--install');
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /would write and load .*bot\.ouro\.housesitter\.deploy-housesitter\.plist/);
+  assert.match(JSON.parse(cli('--install', '--json').stdout).text, /<key>ProcessType<\/key>\s*<string>Interactive</);
   assert.match(cli('--install', '--ref', 'main').stderr, /takes no --ref/);
   assert.match(cli('--uninstall').stdout, /would unload and remove/);
   assert.ok(!fs.existsSync(path.join(home, 'Library', 'LaunchAgents')));
@@ -660,6 +661,76 @@ test("an update makes an installed build-sweep's job Interactive once, finishes 
   const off = launchd(loaded);
   await run(f, { launchctl: off.fn, sleep: () => {} });
   assert.match(types().join(), /Interactive/); assert.ok(!loaded.has(label)); assert.deepEqual(changed(off).filter((c) => c.includes('build-sweep')), []);
+});
+
+// launchctl for jobs that keep the class they were loaded with until they are loaded again. `running` says which are in a run.
+function classedLaunchctl(f, labels, running = () => false) {
+  const lc = statefulLaunchctl(new Set(labels)), type = Object.fromEntries(labels.map((l) => [l, 'daemon (3)']));
+  return { calls: lc.calls, loaded: lc.loaded, type, changed: () => lc.calls.filter((c) => /^(bootout|bootstrap|kickstart)/.test(c)), fn: (a) => {
+    const r = lc.fn(a), label = labels.find((l) => a.some((x) => x.endsWith(l) || x.endsWith(`${l}.plist`)));
+    if (a[0] === 'bootstrap' && r.code === 0 && label) type[label] = /<string>Interactive</.test(readPlist(f, label)) ? 'interactive (4)' : 'daemon (3)';
+    if (a[0] !== 'print' || !label) return r;
+    return { ...r, stdout: `${r.stdout.replace(/state = .*/, `state = ${running(label) ? 'running' : 'not running'}`).slice(0, -1)}\tspawn type = ${type[label]}\n}` };
+  } };
+}
+
+test('an update makes the disk prune and the plugin check Interactive too, and no job that was not slow', async (t) => {
+  const f = fixture(), live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const slow = ['disk-prune', 'plugin-update-restart'].map((n) => `bot.ouro.housesitter.${n}`), other = 'bot.ouro.housesitter.timed', labels = [...slow, other];
+  for (const l of labels) writePlist(f, l, plist(l, ['/usr/bin/node', live], { interval: 600 }));
+  const lc = classedLaunchctl(f, labels);
+  assert.ok((await run(f, { launchctl: lc.fn, sleep: () => {} })).ok);
+  assert.deepEqual(labels.map((l) => lc.type[l]), ['interactive (4)', 'interactive (4)', 'daemon (3)']);
+  assert.deepEqual([...lc.loaded].sort(), [...labels].sort());
+});
+
+test("each hourly updater makes the other's job Interactive between its runs, and never stops one that is running", async (t) => {
+  const f = fixture(), live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const own = updaterLabel('housesitter'), other = updaterLabel('shepherd'), both = [own, other];
+  const old = (l) => plist(l, ['/usr/bin/node', live, 'deploy'], { interval: 3600 });
+  const fresh = () => { for (const l of both) writePlist(f, l, old(l)); };
+  const go = (lc, more = {}) => run(f, { launchctl: lc.fn, sleep: () => {}, ownJob: own, ...more });
+
+  // The other one's run ends while this one waits. This one's own file is ready for the next login.
+  fresh();
+  let looks = 0;
+  const lc = classedLaunchctl(f, both, (l) => l === own || looks++ < 3);
+  assert.ok((await go(lc)).ok);
+  assert.deepEqual(both.map((l) => lc.type[l]), ['daemon (3)', 'interactive (4)']);
+  assert.match(readPlist(f, own), /<string>Interactive</);
+  assert.ok(!lc.changed().some((c) => c.includes(own)), 'a deploy that reloads its own job ends itself');
+  const before = lc.changed().length;
+  await go(lc);
+  assert.equal(lc.changed().length, before, 'once');
+
+  // One that stays busy is left for the next hour.
+  fresh();
+  const busy = classedLaunchctl(f, both, () => true);
+  assert.ok((await go(busy)).ok);
+  assert.deepEqual(busy.changed(), []);
+
+  // Stopped after it was taken out: the next deploy puts it back. One somebody unloaded or switched off stays as it is.
+  fresh();
+  const cut = classedLaunchctl(f, both, (l) => l === own);
+  await assert.rejects(go({ fn: (a) => { if (a[0] === 'bootstrap') throw new Error('killed'); return cut.fn(a); } }), /killed/);
+  assert.ok(!cut.loaded.has(other));
+  await go(cut, { held: [other] });
+  assert.ok(!cut.loaded.has(other), 'switched off meanwhile');
+  assert.ok((await go(cut)).ok);
+  assert.ok(cut.loaded.has(other)); assert.equal(cut.type[other], 'interactive (4)');
+  cut.loaded.delete(other);
+  await go(cut);
+  assert.ok(!cut.loaded.has(other), 'unloaded by hand');
+
+  // A class somebody chose stays.
+  writePlist(f, other, old(other).replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
+  const chosen = classedLaunchctl(f, both, (l) => l === own);
+  await go(chosen);
+  assert.deepEqual(chosen.changed(), []); assert.doesNotMatch(readPlist(f, other), /Interactive/);
 });
 
 test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {

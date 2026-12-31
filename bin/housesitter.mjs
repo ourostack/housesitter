@@ -304,7 +304,7 @@ function updateKvmsFromLive() {
 // The hourly job that keeps a tool on its newest release.
 function updaterFor(name, clone) {
   const node = Watch.stableNode(process.execPath);
-  const updater = { label: Deploy.updaterLabel(name), program: [node, path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin), 'deploy', name, ...(clone ? ['--clone', path.resolve(clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(node)}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, logName: `housesitter-deploy-${name}.launchd.log` };
+  const updater = { label: Deploy.updaterLabel(name), program: [node, path.join(Deploy.currentLink('housesitter'), Deploy.TARGETS.housesitter.bin), 'deploy', name, ...(clone ? ['--clone', path.resolve(clone)] : []), '--quiet', '--why', `this Mac keeps ${name} on its newest release`], env: { PATH: `${path.dirname(node)}:/usr/bin:/bin:/usr/sbin`, HOME: os.homedir(), ...(process.env.HOUSESITTER_CONFIG ? { HOUSESITTER_CONFIG: path.resolve(process.env.HOUSESITTER_CONFIG) } : {}) }, every: 3600, interactive: true, logName: `housesitter-deploy-${name}.launchd.log` };
   return { node, updater };
 }
 
@@ -639,7 +639,7 @@ async function restartCopilot() {
     const rs = [];
     // Naming jobs by their own flag (--install-recovery --calendar-jobs) installs only those.
     const named = Object.values(Rec.AGENTS).filter((a) => a.args[0] === 'restart-copilot' && opt[a.args[1].slice(2)]);
-    for (const a of named.length ? named : Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, minutes: a.minutes, logName: a.logName, dry: !!opt['dry-run'] }));
+    for (const a of named.length ? named : Object.values(Rec.AGENTS)) rs.push(opt['uninstall-recovery'] ? await Rec.uninstallAgent({ label: a.label }) : await Rec.installAgent({ label: a.label, program: [node, bin, ...a.args], env, every: a.every, minutes: a.minutes, interactive: a.interactive, logName: a.logName, dry: !!opt['dry-run'] }));
     const memory = opt['uninstall-recovery'] ? await Memory.stopWatching({ keepers: MEMORY_KEEPERS }) : null;
     if (memory) rs.push(memory);
     const retired = named.length ? [] : await Rec.retireAgents({ dry: !!opt['dry-run'] });
