@@ -2770,10 +2770,12 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
       // The walk has a budget: on a loaded Mac one du of ~/code took over an hour and held the pass. A root it didn't finish is
       // named in `unmeasured` and left out, so it isn't read as a root that emptied.
-      const until = Date.now() + budget, stalled = [], unmeasured = [], measurementReasons = [], measurementReasonNames = new Set();
+      const until = Date.now() + budget, stalled = [], unmeasured = [], measurementReasons = [], measurementReasonNames = new Map();
       const addMeasurementReason = (name, reason) => {
-        if (measurementReasonNames.has(name)) return;
-        measurementReasonNames.add(name);
+        if (!measurementReasonNames.has(name)) measurementReasonNames.set(name, new Set());
+        const reasons = measurementReasonNames.get(name);
+        if (reasons.has(reason)) return;
+        reasons.add(reason);
         measurementReasons.push({ name, reason });
       };
       const readDu = (p, cap) => {
@@ -2782,9 +2784,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         // As in measureFolders, yield CPU but don't let taskpolicy hold the read past its deadline.
         const r = sh('/usr/bin/nice', ['-n', '10', '/usr/bin/du', '-sk', p], { timeout, killSignal: 'SIGKILL' });
         const bytes = Number(/^(\d+)\s/.exec(r.stdout)?.[1]) * 1024;
-        if (r.error || r.signal || !Number.isSafeInteger(bytes)) {
-          return { bytes: null, reason: r.error?.code === 'ETIMEDOUT' || r.signal ? 'timed_out' : 'unreadable' };
-        }
+        if (r.error || r.signal || !Number.isSafeInteger(bytes))
+          return { bytes: null, reason: r.error?.code === 'ETIMEDOUT' ? 'timed_out' : r.error || r.signal || r.status == null || r.status === 0 ? 'unknown' : 'unreadable' };
         return { bytes, complete: r.status === 0, ...(r.status === 0 ? {} : { reason: 'unreadable' }) };
       };
       const duOrNull = (p, name) => {
@@ -2797,18 +2798,18 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         let names;
         try { names = fs.readdirSync(dir); } catch { addMeasurementReason('caches', 'unreadable'); return null; }
         let total = 0, measured = 0;
+        const causes = new Set();
         for (const n of names) {
           const name = `Caches/${n}`;
           const r = readDu(path.join(dir, n), prev?.stalled?.includes(name) ? 60000 : 600000);
-          if (!r) { unmeasured.push(name); addMeasurementReason(name, 'skipped'); continue; }
-          if (r.bytes == null) { stalled.push(name); addMeasurementReason(name, r.reason); continue; }
+          if (!r) { unmeasured.push(name); addMeasurementReason(name, 'skipped'); causes.add('skipped'); continue; }
+          if (r.bytes == null) { stalled.push(name); addMeasurementReason(name, r.reason); causes.add(r.reason); continue; }
           if (!r.complete) { unmeasured.push(name); addMeasurementReason(name, 'unreadable'); } // du printed only the part it could read.
           total += r.bytes;
           measured++;
         }
         if (names.length && !measured) {
-          const cause = measurementReasons.find((entry) => entry.name.startsWith('Caches/'))?.reason ?? 'unreadable';
-          addMeasurementReason('caches', cause);
+          for (const cause of causes) addMeasurementReason('caches', cause);
           return null;
         }
         return total;

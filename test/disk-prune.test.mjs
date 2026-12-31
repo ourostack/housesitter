@@ -2767,6 +2767,34 @@ test('a cache the walk never reached keeps its full allowance next time', (t) =>
   assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
 });
 
+test('a breakdown preserves each reason when a cache or session total has multiple failures', (t) => {
+  const folders = ['Library/Caches/a', 'Library/Caches/b', '.copilot/session-state/a', '.copilot/session-state/b'];
+  const breakdown = breakdownFixture(t, folders, (name) => {
+    if (name === 'a') return { status: 1, stdout: '' };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: '' };
+  });
+  const b = breakdown();
+  for (const name of ['sessions', 'caches']) {
+    assert.deepEqual(b.measurementReasons.filter((entry) => entry.name === name).map((entry) => entry.reason).sort(), ['timed_out', 'unreadable']);
+  }
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'caches']);
+});
+
+test('a du killed for an unknown reason or unable to start is not reported as a timeout or unreadable folder', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/a', 'Library/Caches/b'], (name) => name === 'a'
+    ? { status: null, signal: 'SIGKILL', stdout: '' }
+    : { status: null, error: Object.assign(new Error('cannot start'), { code: 'ENOENT' }), stdout: null });
+  const b = breakdown();
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/a', reason: 'unknown' },
+    { name: 'Caches/b', reason: 'unknown' },
+    { name: 'caches', reason: 'unknown' },
+  ]);
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['caches']);
+});
+
 test('a locked cache with a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
   const folders = ['code', 'Library/Caches/locked', '.copilot/session-state/abc'];
   let partial = true;
