@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.18.27",
+  "generator": "ouro-actions 1.18.28",
   "set": "housesitter",
   "tool": "housesitter",
   "commands": [
