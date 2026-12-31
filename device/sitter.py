@@ -2601,11 +2601,15 @@ def taken_together(what, take, folder=LOOKS, longest=45, running=alive):
                     remove(path)
 
 
-def _dump_frame(kvmd, run, cmd=FRAME_RAW, **how):
+def _dump(kvmd, run, cmd, **how):
     def take():
         with StreamWarm(kvmd):
             return picture_bytes(run, ["sh", "-c", cmd], **how)
     return taken_together(cmd, take) if run is subprocess.run and sys.platform == "linux" and not WAITS_FOR_NOBODY else take()
+
+
+def _dump_frame(kvmd, run, cmd=FRAME_RAW, **how):
+    return _dump(kvmd, run, cmd, **how)
 
 
 def frame_raw(kvmd, run=subprocess.run, nudge=True):
@@ -2742,7 +2746,7 @@ def frame_jpeg(kvmd, run=subprocess.run, width=None, nudge=True):
                 return out
     forget_frame()  # the pipeline below captures a different frame
     for cmd in (FRAME_JPEG, longer(FRAME_JPEG)):
-        out = _dump_frame(kvmd, run, cmd)
+        out = _dump(kvmd, run, cmd)
         if is_jpeg(out):
             break
     if not is_jpeg(out):
