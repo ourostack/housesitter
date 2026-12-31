@@ -11,6 +11,21 @@ public struct Wanted: Equatable, Sendable {
             struct Wait: Decodable, Equatable, Sendable { var state: String, reason: String, since: Double? }
             var text: String, done: Bool, at: Double?, by: Double?, who: Who?
             var wait: Wait?
+            /// Whether the sender can say what a part waits for. An older Mac or KVM leaves it out, which isn't "nothing".
+            var tellsWait: Bool
+
+            private enum Keys: String, CodingKey { case text, done, at, by, who, wait }
+
+            init(from decoder: any Decoder) throws {
+                let from = try decoder.container(keyedBy: Keys.self)
+                text = try from.decode(String.self, forKey: .text)
+                done = try from.decode(Bool.self, forKey: .done)
+                at = try from.decodeIfPresent(Double.self, forKey: .at)
+                by = try from.decodeIfPresent(Double.self, forKey: .by)
+                who = try from.decodeIfPresent(Who.self, forKey: .who)
+                wait = try from.decodeIfPresent(Wait.self, forKey: .wait)
+                tellsWait = from.contains(.wait)
+            }
         }
         struct Leave: Decodable, Sendable { var id: String, tool: String?, until: Double }
         var agent: String, mac: String, at: Double?, quiet: Bool, id: String?
@@ -121,9 +136,7 @@ public struct Wanted: Equatable, Sendable {
             latest[report.key] = report
         }
         let reports = latest.values.sorted { ($0.quiet ? 1 : 0, $1.at ?? 0, $0.key) < ($1.quiet ? 1 : 0, $0.at ?? 0, $1.key) }
-        let waitReports = said.filter {
-            ($0.id != nil || !known.contains([$0.agent, $0.mac])) && $0.at == latest[$0.key]?.at
-        }
+        let waitReports = said.filter { $0.id != nil || !known.contains([$0.agent, $0.mac]) }
         told = reports.contains { $0.at != nil }
         var kept: [String: [(Agent, Report.Ask)]] = [:]
         for report in reports {
@@ -144,14 +157,15 @@ public struct Wanted: Equatable, Sendable {
                     // Only a Mac that was looking then knows when, so another may.
                     if part.at == nil, let at = all.compactMap({ $0.1.parts.first { $0.text == part.text }?.at }).min() { out.finished = Finish(at: Self.date(at), seen: true) }
                 } else {
-                    let waits: [(changed: Double, heard: Double, wait: Report.Part.Wait?)] = waitReports.compactMap { report in
+                    // The latest word on this version of the ask from any sender that can say.
+                    let waits: [(heard: Double, wait: Report.Part.Wait?)] = waitReports.compactMap { report in
                         guard word[0].0.quiet || !report.quiet,
-                              let ask = report.asks.first(where: { $0.id == id }),
-                              ask.parts.indices.contains(i), ask.parts[i].text == part.text else { return nil }
-                        return (ask.changed ?? 0, report.at ?? 0, ask.parts[i].wait)
+                              let ask = report.asks.first(where: { $0.id == id }), ask.changed == newest.changed,
+                              ask.parts.indices.contains(i), ask.parts[i].text == part.text, ask.parts[i].tellsWait else { return nil }
+                        return (report.at ?? 0, ask.parts[i].wait)
                     }
-                    if let last = waits.max(by: { ($0.changed, $0.heard) < ($1.changed, $1.heard) }) {
-                        if waits.contains(where: { ($0.changed, $0.heard) == (last.changed, last.heard) && $0.wait != last.wait }) {
+                    if let last = waits.max(by: { $0.heard < $1.heard }) {
+                        if waits.contains(where: { $0.heard == last.heard && $0.wait != last.wait }) {
                             out.wait = Wait(state: "unknown", reason: "reports disagree about this wait", since: nil)
                         } else {
                             out.wait = last.wait.map { Wait(state: $0.state, reason: $0.reason, since: $0.since.map(Self.date)) }

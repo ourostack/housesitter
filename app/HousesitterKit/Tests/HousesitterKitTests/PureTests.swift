@@ -421,6 +421,11 @@ import Testing
                 #expect(Wanted(reports).things[0].parts[0].wait?.summary == "Wait state unknown: reports disagree about this wait")
             }
         }
+        let older = #"{"text":"a","done":false}"#, over = #"{"text":"a","done":false,"wait":null}"#
+        for (mac, at) in [("one", 4001.0), ("one", 4000), ("two", 4001)] {
+            #expect(Wanted([fresh, try report(mac, at: at, ask("x", changed: 3000, older))]).things[0].parts[0].wait?.state == "ready", "an older Mac or KVM can't say, which takes nothing back")
+        }
+        #expect(Wanted([fresh, try report("one", at: 4001, ask("x", changed: 3000, over))]).things[0].parts[0].wait == nil, "one that can say has said it is over")
         let staleDuplicate = try report("one", at: 4000, quiet: true, ask("x", changed: 9000, waiting))
         for reports in [[staleDuplicate, fresh], [fresh, staleDuplicate]] {
             #expect(Wanted(reports).things[0].parts[0].wait?.state == "ready")

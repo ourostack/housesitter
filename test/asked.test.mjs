@@ -45,7 +45,7 @@ test('while the agent is paused only a job already running has a part', () => {
 
 test('each part says whether it is being done now, later or by no one listed', () => {
   assert.equal(parts(all())[1].who, undefined);
-  assert.deepEqual(parts(all({ tasks: [task()] }))[1], { text: 'paint it', done: false, who: { now: true, next: null } });
+  assert.deepEqual(parts(all({ tasks: [task()] }))[1], { text: 'paint it', done: false, who: { now: true, next: null }, wait: null });
   const later = task({ status: 'active', next_run_ms: NOW + MIN });
   assert.deepEqual(parts(all({ tasks: [later] }))[1].who, { now: false, next: NOW + MIN });
   assert.deepEqual(parts(all({ tasks: [task({ ...later, next_run_ms: NOW + 9 * MIN }), later, task()] }))[1].who, { now: true, next: NOW + MIN });
@@ -70,7 +70,13 @@ test('completed dependencies, unknown records and completed parts are not invent
   assert.deepEqual(got[0].wait, ready);
   assert.deepEqual(got[1].wait, unknown);
   assert.equal(got[2].wait, undefined, 'a finished part has no remaining wait');
-  assert.equal(got[3].wait, undefined, 'no recorded state stays unknown');
+  assert.equal(got[3].wait, null, 'none is recorded');
+});
+
+test('words cut through an emoji are still text the app can read', () => {
+  const long = 'x'.repeat(7999) + '😀', wait = { state: 'waiting', reason: long, since: null };
+  const [{ words, parts: [part] }] = asked(all({ asks: [ask({ words: long, steps: [{ step: long, wait }] })] }), { now: NOW }).report.asks;
+  for (const s of [words, part.text, part.wait.reason]) assert.ok(s.length === 8000 && s.isWellFormed());
 });
 
 test('a malformed optional wait does not hide other asks or approvals', () => {

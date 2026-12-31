@@ -1040,7 +1040,7 @@ class Asked(ServerCase):
         self.assertEqual(parts[2]["wait"]["state"], "ready")
         self.assertFalse(parts[2]["done"], "completed dependencies do not tick the part")
         self.assertFalse(parts[2]["who"]["now"])
-        self.assertNotIn("wait", parts[3], "older input is unknown, not waiting")
+        self.assertIsNone(parts[3]["wait"], "none is recorded")
         self.assertNotIn("wait", parts[4], "finished parts ignore obsolete waits")
         self.assertGreater(self.asked_for()[0]["at"] - parts[0]["wait"]["since"], 119 * 60000)
         self.assertEqual(self.tell_asked(**report)[0], 200)
@@ -1051,14 +1051,20 @@ class Asked(ServerCase):
         self.put("config.json", {"owner": "new@example.com"})
         self.assertEqual(page.asked_for(), {"macs": []}, "wait words obey the existing owner boundary")
 
-    def test_wait_allowlist_keeps_unknown_states_but_refuses_malformed_records(self):
+    def test_wait_allowlist_keeps_unknown_states_and_leaves_out_only_a_malformed_one(self):
         report = json.loads(json.dumps(self.ASKED))
         part = report["asks"][0]["parts"][1]
         part["wait"] = {"state": "future-state", "reason": "not checked", "since": None, "private": "must not leave"}
         self.assertEqual(page.of_asked(report)["asks"][0]["parts"][1]["wait"], {"state": "future-state", "reason": "not checked", "since": None})
-        for wait in [{}, [], False, {"state": "waiting", "reason": "", "since": 1}, {"state": "waiting", "reason": "review", "since": True}, {"state": "waiting", "reason": "review", "since": -1}, {"state": "waiting", "reason": "review", "since": 9007199254740992}]:
+        for wait in [{}, [], False, {"state": "waiting", "reason": "", "since": 1}, {"state": "waiting", "reason": "review", "since": True}, {"state": "waiting", "reason": "review", "since": -1}, {"state": "waiting", "reason": "review", "since": 9007199254740992}, {"state": "waiting", "reason": "\u001f"}, {"state": "\ud83d", "reason": "review"}, {"state": "waiting", "reason": "\ud83d"}]:
             part["wait"] = wait
-            self.assertIsNone(page.of_asked(report), wait)
+            said = page.of_asked(report)
+            self.assertNotIn("wait", said["asks"][0]["parts"][1], wait)
+            self.assertEqual(said["leave"], self.ASKED["leave"])
+        part["wait"] = None
+        self.assertIsNone(page.of_asked(report)["asks"][0]["parts"][1]["wait"], "none is recorded, unlike an older Mac that can't say")
+        del part["wait"]
+        self.assertNotIn("wait", page.of_asked(report)["asks"][0]["parts"][1])
 
     def test_a_mac_that_joined_tailscale_again_is_not_two_macs_but_two_of_one_name_are(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
