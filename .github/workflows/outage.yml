@@ -1,0 +1,26 @@
+name: staged outage
+on: push
+permissions:
+  contents: read
+jobs:
+  outage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [v0.6.315, f51750a0ad35f2c25f8e91ce1d75463b068117db]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.tag }}
+          path: released
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm install --no-save --no-package-lock miniflare@4.20260730.0 && (git -C released describe --tags --exact-match || true) && git -C released rev-parse HEAD
+        env:
+          GIT_TERMINAL_PROMPT: 0
+      - run: npm install --no-save --no-package-lock --prefix runtime workerd@latest && runtime/node_modules/.bin/workerd --version && echo "MINIFLARE_WORKERD_PATH=$PWD/runtime/node_modules/.bin/workerd" >> "$GITHUB_ENV"
+      - run: node outage.mjs released ${{ matrix.tag }}
