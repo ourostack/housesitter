@@ -261,7 +261,7 @@ test('an app that ended after a press through the KVM is told of, whether the bo
     await m.look(0, OPTED);
     assert.deepEqual([m.saved().closed, m.saved().kvm.ended, m.asked.length], [undefined, ['Orca', 'Messages'], 1]);
     assert.match(m.sent[0], gone ? /Orca and Messages ended after Housesitter pressed .* That box is gone\./ : /Orca and Messages ended after Housesitter pressed .* That box is still open, and/);
-    assert.doesNotMatch(m.sent[0], /quit no app|Housesitter closed it/);
+    assert.doesNotMatch(m.sent[0], /quit no app|Housesitter closed it|not known/);
     assert.match(await m.page(0), /Orca and Messages ended after Housesitter pressed .*its agent has been asked/);
     assert.doesNotMatch(await m.page(0), /no app was quit/);
     if (gone) continue;
@@ -394,20 +394,23 @@ test('a press that may or may not have arrived: the message says so, never both 
   assert.doesNotMatch(away.sent.join(), /ended after/);
 });
 
-test('an app that was missing at the last look before the press landed is named with that doubt; one that ends after it, without', async () => {
-  for (const early of [true, false]) {
+test('an app that ended around the time a late press landed is named with that doubt, whichever look missed it', async () => {
+  for (const when of ['before', 'unread', 'between']) {
     const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
     await m.look(0, OPTED);
     m.held = STILL_CAN;
     await m.look(1, OPTED);
-    if (early) delete m.apps.Orca;
+    if (when !== 'between') delete m.apps.Orca;
+    const { look: read } = m.deps;
+    if (when === 'unread') m.deps.look = async (s) => { if (s === 1) throw new Error('too busy'); return read(s); };
     await m.look(2, OPTED);
+    m.deps.look = read;
     delete m.apps.Orca;
     m.held = null;
     for (const min of [3, 8]) await m.look(min, OPTED);
     for (const text of [m.sent.join(), await m.page(8)]) {
       assert.match(text, /Orca ended after/);
-      assert.equal(/whether Orca ended before that press reached this Mac is not known/i.test(text), early);
+      assert.match(text, /whether Orca ended before that press reached this Mac is not known/i);
     }
   }
 });
@@ -423,6 +426,22 @@ test('what a press did is said to be unknown when it was read too late, and that
   assert.match(said, /what that did could not be read in time\. Orca has ended since, which can have another cause\. That box is still open/);
   assert.doesNotMatch(said, /Orca ended after/);
   assert.match(await m.page(18), /what that did could not be read in time/);
+
+  for (const counted of [true, false]) { // it was read before it landed, but not since; or the Mac slept before macOS could count it
+    const late = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await late.look(0, OPTED);
+    late.held = STILL_CAN;
+    await late.look(1, OPTED);
+    late.held = null;
+    delete late.apps.Orca;
+    const { look: read } = late.deps;
+    late.deps.look = async (s) => { if (s === 1) throw new Error('too busy'); return read(s); };
+    if (counted) await late.look(2, OPTED);
+    late.deps.look = read;
+    for (const min of [12, 18]) await late.look(min, OPTED);
+    assert.equal(late.asked.length, 1);
+    assert.match(late.sent.join(), counted ? /Housesitter pressed .*could not be read in time\. Orca has ended since/ : /Housesitter may have pressed .*could not be read in time\. Orca has ended since/);
+  }
 });
 
 test('the watcher of a job that is listed as off looks at nothing but a press that is not over', async () => {

@@ -55,9 +55,11 @@ const still = (a, b) => !!a && !!b && a.turns === b.turns;
 // ended since, missing until a look has read it. `late`: it can still land. `landed`: macOS counted it. `seen`: a reading that may be
 // from before it landed. `until`: what is seen later is not put down to it. `gone`: its box is gone. `told`: and that was said to be its doing.
 // `doubt`: of those that ended, the ones that may have done so before it landed. `unread`: what it did was not read in time.
+// `looked`: when the apps were last read. `read`: and that was after it landed.
 // It is open for as long as its outcome is not final.
 const open = (press) => !!press && (!press.ended || !!press.late);
 const LANDS = 10 * MIN, ATTEMPT = 16 * MIN; // how long a press can take to land, and an attempt in all (memory-box-kvm.mjs)
+const UNSEEN = 3 * MIN; // looks are a minute apart: a longer gap at the end, as on a Mac that slept, can hide a press that landed
 const listed = (apps) => apps.map(({ app, pid, started }) => ({ app, pid, started }));
 const doubted = (press) => (press.landed && press.doubt?.length ? `whether ${and(press.doubt)} ended before that press reached this Mac is not known` : '');
 const kvmPressed = (st, now) => !!st.kvm && now - Date.parse(st.kvm.at) < 24 * HOUR;
@@ -167,11 +169,12 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
   // Which of the apps that ran before a press through the KVM have ended. st.kvm.ended is missing for as long as that isn't known.
   const judge = (after) => {
     if (!after || !open(st.kvm)) return;
+    st.kvm.looked = iso(time());
+    if (st.kvm.landed) st.kvm.read = true;
     const known = st.kvm.ended ?? [], fresh = [...new Set(st.kvm.before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app))].filter((app) => !known.includes(app));
     st.kvm.ended = [...known, ...fresh];
     if (!fresh.length) return;
-    const last = st.kvm.seen?.apps, unsure = (app) => !st.kvm.landed || (last && st.kvm.before.some((x) => x.app === app && !same(last, x))); // `last`: read while the press had not arrived, or just as it did
-    st.kvm.doubt = [...(st.kvm.doubt ?? []), ...fresh.filter(unsure)];
+    if (!st.kvm.landed || st.kvm.late) st.kvm.doubt = [...(st.kvm.doubt ?? []), ...fresh]; // a late one lands between two looks, and so may an app have ended
     st.kvm.noticed = iso(now);
     if (st.kvm.told) { // or one message would say both that an app still ran and that it ended
       st.events = st.events.filter((e) => e.key !== 'closed');
@@ -214,9 +217,10 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
   }
   if (!off) seen ??= (await deps.look(0)).boxes;
   const inTime = follows && now < Date.parse(press.until);
-  if (after && notYet) Object.assign(press, { late: true, ended: press.ended ?? [], seen: { apps: listed(after.apps.at(-1)), boxes: after.boxes } });
+  if (after && notYet) Object.assign(press, { late: true, looked: iso(time()), ended: press.ended ?? [], seen: { apps: listed(after.apps.at(-1)), boxes: after.boxes } });
   else if (follows && (after || !inTime)) {
-    if (inTime) judge(after); else if (!press.ended) unread(after, seen);
+    if (inTime) judge(after);
+    else if (!press.ended || (!press.ended.length && (press.landed ? !press.read : Date.parse(press.until) - Date.parse(press.looked) > UNSEEN))) unread(after, seen);
     press.ended ??= [];
     if (stuck && inTime) press.late = true; else { delete press.late; delete press.seen; }
     const there = after?.boxes.includes(press.id) && (seen ?? after.boxes).includes(press.id);
@@ -274,7 +278,7 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
         const then = r !== null && await deps.look(1).catch(() => null);
         gone = !!then && !then.boxes.includes(id);
         waits = viaKvm && !!r.why?.includes(NOT_YET);
-        if (waits && then) Object.assign(st.kvm, { ended: [], seen: { apps: listed(then.apps.at(-1)), boxes: then.boxes } });
+        if (waits && then) Object.assign(st.kvm, { looked: iso(time()), ended: [], seen: { apps: listed(then.apps.at(-1)), boxes: then.boxes } });
         else if (viaKvm) judge(then);
         if (gone || (viaKvm && st.kvm.ended?.length !== 0) || r === null || r.no || r.why || deps.clock() - from >= MIN) break;
         if (r.lost) lost = true; else pressed = true;
