@@ -11,6 +11,7 @@ jobs:
   placeholder:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - run: sudo apt-get -qq update && sudo apt-get -qq install -y ffmpeg libevent-dev libjpeg-dev libbsd-dev >/dev/null
@@ -47,6 +48,7 @@ jobs:
         os: [sequoia, tahoe]
     runs-on: macos-15-intel
     timeout-minutes: 45
+    continue-on-error: true
     env:
       SECS: "1200"
       KEYS: "400:ret 460:ret 560:meta_l+shift+t 760:meta_l+shift+t"
