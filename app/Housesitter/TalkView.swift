@@ -82,11 +82,7 @@ struct TalkView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let trouble = talk.trouble { Label(trouble, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Paint(scheme).alarm) }
                     OuroComposer("Message Housesitter", text: $talk.draft, placeholder: "Message Housesitter", sendDisabledReason: wait) { text in
-                        Task {
-                            await talk.send(text)
-                            // Now you are waiting for something, so iOS can ask whether it may tell you.
-                            if alerts.allowed == nil, talk.outgoing?.state != .failed { await alerts.ask() }
-                        }
+                        Task { await talk.send(text) }
                     } actions: { EmptyView() } attachments: {
                         if let about = talk.about.map({ fleet.macs.title(of: $0) }) {
                             HStack(spacing: 0) {
@@ -214,6 +210,7 @@ struct TalkView: View {
             if let state = said.state { Text(state == "waiting" ? "Not read yet" : "Read").font(.footnote).foregroundStyle(Paint(scheme).soft) }
         }
         case .agent: OuroMessage(role: .assistant, name: "Housesitter", imageURL: Self.face, continued: continued) { OuroMarkdown(said.text) }
+            .onScrollVisibilityChange(threshold: 0.01) { if $0 { alerts.sawAnswer() } }
         case .app: note(said.text)
         }
     }

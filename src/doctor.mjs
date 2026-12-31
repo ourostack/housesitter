@@ -362,6 +362,12 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     const beat = st.obs?.heartbeat_age_min;
     scr.push(['answers', st.obs?.answers === true ? (beat != null ? `yes: its heartbeat is ${beat} min old` : 'yes, on the network') : st.obs?.answers === false ? (beat != null ? `NO: its heartbeat is ${beat} min old` : 'NO') : probeless ? 'no probe set: "up" is a desktop whose clock moves' : 'the probe can\'t tell right now']);
   }
+  if (kvm?.error) {
+    todo.splice(0, todo.length, {
+      cmd: `housesitter adopt ${name} --address <kvm ip>`,
+      why: 'find its IP in your router’s client list, then check its Ethernet and power lights',
+    });
+  }
   return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, signing, adminBlocked, agentBlocked: replies?.dot === 'bad' };
 }
 

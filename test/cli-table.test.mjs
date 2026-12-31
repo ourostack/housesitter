@@ -70,7 +70,7 @@ test('an unknown command does not suggest a strict-prefix false friend', () => {
 
   const json = run(['plugin-updates', '--json']);
   assert.equal(json.status, 2);
-  assert.equal(json.stderr, '');
+  assert.match(json.stderr, /Fix: housesitter restart-copilot --plugin-updates/);
   assert.equal(JSON.parse(json.stdout).error.fix, 'housesitter restart-copilot --plugin-updates');
 
   const notAFlag = run(['plugin-update']);
