@@ -24,6 +24,8 @@
 //   "peer": { "user": "…", "standing_auth": { "by": "Ari", "on": "2026-11-20", "ops": ["root-key", "seal-secret", "signin"], "quote": "…" } }  // housesitter peer authorize
 //
 // Top level: "agent": "slugger" names the agent that owns this Mac and hears what Housesitter finds on it (without it: ouroboros).
+// "prompt_delivery": { "protocol": "housesitter-prompt/1", "program": ["/absolute/path/to/existing-authorized-recipient"] }
+// routes prompt work without granting rights. The recipient must confirm same-turn access and durable idempotent admission.
 // Top level: "keep_app_open": true keeps the Copilot app open on this Mac: the heartbeat opens it whenever it is not running, at login included.
 // Top level: "deploy": { "keep_releases": "all" } keeps every installed release of each tool on this Mac instead of three.
 // Top level, beside "macs": "disk_prune": { "floor_gib": 310, "keep_unsaved": true, "safe_mode": true, "unlisted_session_quiet_hours": 48, "prune_worktree_pools": false, "prune_user_temp": false, "share_worktree_files": false, "compress_idle_sessions": false }, this host's disk-prune floor and whether a worktree with

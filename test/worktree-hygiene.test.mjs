@@ -420,19 +420,25 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
     g(repo, 'checkout', '-qb', 'review');
     fs.writeFileSync(path.join(repo, 'a'), 'review'); g(repo, 'commit', '-qam', 'review');
     const older = g(repo, 'rev-parse', 'HEAD');
-    fs.writeFileSync(path.join(repo, 'a'), 'newer'); g(repo, 'commit', '-qam', 'newer');
-    const head = g(repo, 'rev-parse', 'HEAD');
     g(repo, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head');
+    const author = path.join(root, 'author'); // the last commit is made elsewhere, so the clone has to fetch it
+    g(root, 'clone', '-q', origin, author); g(author, 'fetch', '-q', 'origin', 'refs/pull/7/head'); g(author, 'checkout', '-q', 'FETCH_HEAD');
+    fs.writeFileSync(path.join(author, 'a'), 'newer'); g(author, 'commit', '-qam', 'newer');
+    const head = g(author, 'rev-parse', 'HEAD');
+    g(author, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head');
     g(repo, 'checkout', '-q', 'main'); g(repo, 'branch', '-D', 'review');
     assert.equal(g(repo, 'rev-list', '-n', '1', older, '--not', '--remotes'), older);
+    const fetches = [];
+    let refused = false;
     const git = (dir, args, options = {}) => {
-      if (args[0] === 'remote') return { status: 0, stdout: 'origin\thttps://github.com/o/r.git (fetch)' };
-      const actual = args[0] === 'fetch' ? args.map((a) => a === 'https://github.com/o/r.git' ? origin : a) : args;
-      try { return { status: 0, stdout: execFileSync('git', ['-C', dir, ...actual], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }) }; }
+      if (args[0] === 'remote') return { status: 0, stdout: ['fork\thttps://github.com/me/r.git (fetch)', 'fork\thttps://github.com/o/r.git (push)', ...['fetch', 'push'].map((x) => `origin\thttps://user:secret@github.com/o/r.git (${x})`)].join('\n') };
+      if (args[0] === 'fetch') { fetches.push(args.join(' ')); if (refused || !args.includes('origin')) return { status: 128, stdout: '' }; }
+      try { return { status: 0, stdout: execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }) }; }
       catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; }
     };
-    for (const scenario of ['MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong']) {
+    for (const scenario of ['refused', 'MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong']) {
       const dir = path.join(root, scenario);
+      refused = scenario === 'refused';
       g(repo, 'worktree', 'add', '-q', '--detach', dir, older);
       if (scenario === 'dirty') fs.writeFileSync(path.join(dir, 'unsaved'), 'keep');
       const logs = [];
@@ -458,6 +464,7 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
         assert.ok(logs[0].restore.endsWith(older));
       } else g(repo, 'worktree', 'remove', '--force', dir);
     }
+    assert.ok(fetches.length && fetches.every((f) => !f.includes('secret')), 'a slow command is logged, so it holds no sign-in');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -485,10 +492,71 @@ test('hygiene: many older PR commits share bounded requests and cached answers',
     for (let i = 0; i < 2; i++) {
       const d = realHygieneDeps(options);
       Object.assign(d, { cwdHeld: () => false });
-      const result = await hygiene({ ...HYGIENE, branchGhLookups: 4 }, d, { now: NOW, dry: true });
+      const result = await hygiene({ ...HYGIENE, branchGhLookups: 10 }, d, { now: NOW, dry: true });
       assert.equal(result.worktrees.length, 45);
     }
-    assert.deepEqual(calls, [40, 5], '45 checkouts need two requests; the next pass reuses them');
+    assert.deepEqual(calls, [10, 10, 10, 10, 5], '45 checkouts need five requests; the next pass reuses them');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hygiene: PR lookups ignore a remote with no address, refuse one elsewhere, and keep only what GitHub gave no answer for', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-commit-remotes-')));
+  try {
+    const repo = path.join(root, 'code', 'r'), shas = Array.from({ length: 45 }, (_, i) => i.toString(16).padStart(40, '0'));
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    const wts = shas.map((sha, i) => ({ dir: path.join(root, `wt-${i}`), sha }));
+    for (const w of wts) fs.mkdirSync(w.dir);
+    const listing = [`worktree ${repo}\nHEAD ${C}\nbranch refs/heads/main`, ...wts.map((w) => `worktree ${w.dir}\nHEAD ${w.sha}\ndetached`)].join('\n\n');
+    const github = 'origin\thttps://github.com/o/r.git (fetch) [blob:none]\n', empty = 'other-mac:code/r\t\n';
+    const pass = async (remote, answer = () => 'yes') => {
+      const calls = [];
+      const runGh = (args) => {
+        if (args[0] === 'pr') return { status: 0, stdout: '[]' };
+        calls.push(args.filter((a) => /^q\d+=/.test(a)).length);
+        const says = answer(calls.length);
+        return commitAnswer(args, (sha) => (says === 'absent' && sha === shas[0] ? null : [{ number: 7, state: 'MERGED', headRefName: 'review', headRefOid: B }]), says);
+      };
+      const git = (_, args) => ({ status: args[0] === 'merge-base' ? (args.at(-1) === B ? 0 : 1) : 0, stdout: {
+        remote, worktree: listing, 'symbolic-ref': 'refs/remotes/origin/main', 'rev-list': args[3] === shas[0] ? '' : args[3] || '', // some remote branch here has the first
+      }[args[0]] || '' });
+      const d = realHygieneDeps({
+        home: root, copilotHome: root, state: fs.mkdtempSync(path.join(root, 'state-')), git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh, canon: (p) => p,
+        q: async () => [], open: () => false, quietSince: () => true, dirty: () => false, protectedDirect: () => null, size: () => 0, drains: () => new Set(),
+      });
+      Object.assign(d, { cwdHeld: () => false });
+      return { removed: (await hygiene(HYGIENE, d, { now: NOW, dry: true })).worktrees.length, calls };
+    };
+    const { removed, calls } = await pass(empty + github);
+    assert.deepEqual({ removed, calls }, { removed: 45, calls: [10, 10, 10, 10, 5] });
+    for (const remote of [empty, `${github}other\thttps://example.com/o/r.git (fetch)\n`, `${github}copy\t/srv/r.git (fetch)\n`]) {
+      const r = await pass(remote);
+      assert.deepEqual([r.removed, r.calls], [0, []], remote);
+    }
+    const kept = async (remote, answer) => 45 - (await pass(remote, answer)).removed;
+    assert.equal(await kept(github, (n) => (n <= 3 ? 'down' : 'yes')), 30, 'requests with no answer keep only what they asked about');
+    assert.equal(await kept(github, (n) => (n === 1 ? 'missing' : 'yes')), 1, 'an incomplete answer about one commit keeps only that one');
+    assert.equal(await kept(github, () => 'absent'), 0);
+    assert.equal(await kept(empty + github, () => 'absent'), 1, 'a remote branch may come from the remote with no address, so GitHub has to have the commit');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hygiene: a remote with no address does not stop branches from being looked up together', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-branch-remotes-')));
+  try {
+    const calls = [];
+    const d = realHygieneDeps({
+      home: root, copilotHome: root, state: path.join(root, 'state'), hung: new Set(), gitCommon: (p) => p, fetch: () => {}, canon: (p) => p,
+      git: () => ({ status: 0, stdout: 'other-mac:code/r\t\norigin\tgit@github.com:o/r.git (fetch) [blob:none]\n' }),
+      runGh: (args, { cwd }) => { calls.push(args[0]); return { status: cwd === root ? 0 : 1, stdout: JSON.stringify({ data: { repository: { b0: { nodes: [] }, b1: { nodes: [] } } } }) }; },
+    });
+    d.lookAhead(root, ['a', 'b']);
+    assert.deepEqual([d.branchPrs(root, 'a'), d.branchPrs(root, 'b'), calls], [[], [], ['api']]);
+    const big = path.join(root, 'big');
+    d.lookAhead(big, ['x', 'y']);
+    d.lookAhead(root, ['c', 'd']);
+    calls.length = 0;
+    for (const [repo, name] of [[big, 'x'], [big, 'y'], [root, 'c'], [root, 'd']]) d.branchPrs(repo, name);
+    assert.deepEqual(calls, ['api', 'pr', 'pr', 'api'], 'only the repository GitHub gave no answer for is asked about one by one');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
