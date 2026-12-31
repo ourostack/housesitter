@@ -432,6 +432,9 @@ def current_macs(macs, kept, at, owner, health=False):
         def replaces(key, other):
             if mac.get("mac_id") and other.get("mac_id"):
                 return mac["mac_id"] == other["mac_id"] and rank[key] > rank[k]
+            # A legacy address cannot displace an established identity.
+            if mac.get("mac_id"):
+                return False
             return (other["name"], other.get("agent")) == (mac["name"], mac.get("agent")) and other.get("since", 0) > last[k]
         if not any(replaces(key, other) for key, other in macs.items()):
             out[k] = mac
