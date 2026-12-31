@@ -4,6 +4,34 @@
 
 `<mac>` is the Mac's name in the config, its hostname or its tailnet name: `studio`, `adas-mac-studio` and `adas-mac-studio.<tailnet>.ts.net` are one Mac. The hostname is the entry's `watch.by` in the config: always the Mac's own hostname, never another Mac's.
 
+**A Mac's KVM can close macOS's box "Your system has run out of application memory".** Set `"memory_dialog_close_via_kvm": true` on that Mac's entry in its own config. It is off by default, and only `true` turns it on. The Mac's memory job uses it only where nothing may use Accessibility, only on the Mac it runs on, and presses only that box's round close button.
+
+It checks the box twice before the KVM gets any input, and again after each move of the pointer. The pointer first goes to a place in the box's title bar and then to the button, and macOS has to see it at both: that shows that this try's input reaches the Mac, also when an earlier try left the pointer on the button. It presses only when:
+
+- the login window has exactly one box open, in the same place each time, and nothing covers its close button;
+- the KVM's live picture is exactly as large as the Mac's screen, and shows the box's English words and a round button there;
+- macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds;
+- macOS says that the left mouse button is up, and no earlier press is still on its way;
+- the KVM doesn't say that its mouse is offline or busy;
+- the setting is still on.
+
+The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. It isn't sent while an earlier press is on file, or once the memory job that asked for it has ended. Another press needs a full new check.
+
+After a press, Housesitter tells the KVM to let go of the button until macOS has counted the press and says that the button is up. It does so for two minutes, and then once at every look, about every minute, also when the box is gone, the setting is off or the job was started again. Until then it neither moves the pointer nor presses, and the Mac's agent and the fleet page are told that the button may be down. A memory job listed in `launchd_disabled` still does this, and `housesitter hold` leaves it loaded, if it is, until the press is over or an attempt has ended without one. If the KVM is taken out of the config, Housesitter can't let go, and the warning ends once macOS says that the button is up and the press has landed or is more than 10 minutes old.
+
+Otherwise the box stays, and it tries again after five minutes. The latest reason is in `boxes[].why` in `memory.json`, and the one message to the Mac's agent has the first. It counts as closed once the box is gone from the list of windows and those of Orca, BlueBubbles, Messages and GitHub Copilot that ran before it still run. When one of them ended after the press, the message and the fleet page name it, whether the box is gone or not, and Housesitter doesn't press that box through the KVM again. While a press can still land, each look checks this again for about 10 minutes, so what a late press closed or ended is told too. What was seen to end well before a late press arrived is not put down to it. The apps are read before an attempt and after it, so an app that is named may also have ended by itself just before the press, and the message says so. When what a press did wasn't read within those 10 minutes, as on a Mac that slept, the message says so, and that box isn't pressed through the KVM again. A press that lands after the last look of those 10 minutes is the exception: when that look was in their last 3 minutes, nobody is told, and an open box can be pressed again. For a day after a press through the KVM, nothing says that no app was quit. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. When the KVM's own picture fails with an HTTP 5xx error, as on a GL-RM1PE at 2560x1440, the picture comes from the sitter on the KVM, which has to be current. Every move and press is in the action log, written before it is sent.
+
+**A small gap remains.** A press that the KVM has accepted has no expiry. If the KVM's USB stalls at that moment, the press can reach the Mac late, at the place where the box was, whatever is there by then.
+
+The button can also stay down for a while, and then a move of the pointer drags:
+
+- A press that arrives after the first two minutes holds the button until the next look, about a minute.
+- A press that arrives more than 10 minutes after it was sent is no longer watched for, so nothing lets it go.
+- While the KVM can't be reached or its USB stalls, nothing can let go. Housesitter keeps trying.
+- When the memory job is removed or unloaded, nothing lets go any more. `--uninstall` and `--uninstall-recovery` try once and say so if the button may stay down. Unloading it by hand with `launchctl` does neither. One click through the KVM lets go of the button.
+- A late press can also hit an app that Housesitter doesn't read. Only Orca, BlueBubbles, Messages and GitHub Copilot are read, so what happens to another app, or after those 10 minutes, isn't reported.
+- Someone else's click on the Mac while a press is on its way is counted as that press, which ends the letting go early.
+
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)
 housesitter demo night                   one bad night, rehearsed: a panic, a freeze, a changed password
@@ -162,7 +190,7 @@ housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--
                                          --repair puts the daemon back under launchd with track-all; --list shows the sessions as Hub reads them;
                                          --peer says whether this Mac can read another Mac's device (the laptop's view of the mini);
                                          --install loads bot.ouro.housesitter.steer (every 2 min, no model turns); exit 1 when something is wrong
-housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped, or while it takes its time to stop; it fails if the same process is still there on the next hourly run
+housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped, or while it takes its time to stop; it fails if the same process is still there on the next hourly run; the memory job passes while it stays on to let go of the KVM's mouse button, and a later run turns it off
 housesitter laptop-arrival <mac> [--config <file>] [--dry-run] [--status] [--install|--uninstall]   when a Mac that was away is back online, bring it up to
                                          date and tell the agent once: update and restart its Copilot app (sessions saved and resumed), unload the jobs
                                          this Mac took over, verify its Hub daemon; every step checks first, so a second run changes nothing

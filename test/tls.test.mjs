@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { directTransport } from '../src/hands.mjs';
 import { closeAgents, fingerprint, httpsRequest, makeClient } from '../src/kvmd.mjs';
 
 function selfSigned() {
@@ -37,11 +38,12 @@ test('parallel pinned requests each see the certificate', async (t) => {
   }
 });
 
-async function kvm(kc, { keepAliveTimeout = 5000 } = {}) {
+async function kvm(kc, { keepAliveTimeout = 5000, answer = () => false } = {}) {
   const seen = { tls: 0, requests: [], resumed: 0 };
   const server = https.createServer(kc, (req, res) => {
     seen.requests.push({ url: req.url, passwd: req.headers['x-kvmd-passwd'] || null, cookie: req.headers.cookie || null });
     if (req.socket.isSessionReused()) seen.resumed++;
+    if (answer(req, res)) return;
     if (req.url === '/api/auth/login') res.setHeader('Set-Cookie', 'auth_token=tok; Path=/');
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ ok: true, result: { path: req.url } }));
@@ -117,4 +119,44 @@ test('a cookie the KVM refuses falls back to the header once; injected request f
   const plain = [];
   await makeClient({ base: 'https://k2', pin: 'P', password: 'pw', request: async (o) => { plain.push(o.url); return { status: 200, headers: {}, body: Buffer.from('{"result":{}}') }; }, warm: false }).hid();
   assert.deepEqual(plain, ['https://k2/api/hid']);
+});
+
+test('a press with a time limit is sent once, on a connection that is open, in time, or not at all', async (t) => {
+  const kc = selfSigned();
+  if (!kc) return t.skip('no openssl here');
+  let answer = null;
+  const { server, seen, base, pin } = await kvm(kc, { answer: (req, res) => req.url.includes('mouse_button') && answer?.(req, res) });
+  const presses = () => seen.requests.filter((r) => r.url.includes('mouse_button')).length;
+  try {
+    const hand = directTransport(makeClient({ base, pin, password: 'x', warm: false }));
+    const press = (left = 5000) => hand.button({ down: true, timeoutMs: 300, until: Date.now() + left }).then(() => 'sent', (e) => e);
+
+    const cold = await press();
+    assert.deepEqual([cold.unsent, presses()], [true, 0]);
+    assert.match(cold.message, /no connection to .* was open/);
+    assert.equal(seen.requests.length, 0, 'and it does not log in first');
+
+    await hand.mouse();
+    const late = await press(-1);
+    assert.deepEqual([late.unsent, late.message, presses()], [true, 'it was too late to send it', 0]);
+
+    await hand.mouse();
+    assert.deepEqual([await press(), presses()], ['sent', 1]);
+
+    answer = (req) => { req.socket.destroy(); return true; };
+    const cut = await press();
+    assert.deepEqual([cut.unsent, presses()], [undefined, 2], 'one that lost its connection is not sent again');
+
+    answer = (req, res) => { res.statusCode = 401; res.end(); return true; };
+    await hand.mouse();
+    assert.match((await press()).message, /HTTP 401/);
+    assert.equal(presses(), 3, 'nor one that was refused');
+
+    answer = () => true;
+    await hand.mouse();
+    const from = Date.now(), mute = await press();
+    assert.deepEqual([mute.unsent, presses()], [undefined, 4]);
+    assert.match(mute.message, /in 300 ms/);
+    assert.ok(Date.now() - from < 5000);
+  } finally { closeAgents(); server.closeAllConnections(); server.close(); }
 });

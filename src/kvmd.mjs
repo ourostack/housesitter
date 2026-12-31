@@ -65,14 +65,17 @@ export function pinnedAgent({ host, port = 443, pin, connect = tls.connect, maxS
 // Close every pooled KVM connection (tests; idle sockets are unref'd, so a CLI exits anyway).
 export function closeAgents() { for (const a of AGENTS.values()) a.destroy(); AGENTS.clear(); }
 
+// `until`: for a press that must not come late. It goes out once, on a connection that is already open, and not after that time
+// (Date.now()). One that was not sent fails with `unsent`; any other failure says nothing about whether it arrived.
 // pin=null only for first contact (adopt), which records the fingerprint it saw, on its own connection.
-export function httpsRequest({ url, method = 'GET', headers = {}, body = null, pin = null, timeoutMs = 8000, connect }) {
+export function httpsRequest({ url, method = 'GET', headers = {}, body = null, pin = null, timeoutMs = 8000, until = null, connect }) {
   const refused = refuseReshape(method, url);
   if (refused) return Promise.reject(new Error(`kvmd: ${refused}`));
   const once = (retry) => new Promise((resolve, reject) => {
     const u = new URL(url);
     const port = Number(u.port || 443);
     const agent = pin ? pinnedAgent({ host: u.hostname, port, pin, ...(connect ? { connect } : {}) }) : false;
+    const unsent = (why) => Object.assign(new Error(why), { unsent: true });
     const req = https.request({ hostname: u.hostname, port, path: u.pathname + u.search, method, headers, rejectUnauthorized: false, timeout: timeoutMs, agent }, (res) => {
       // A second look, on the socket this response came on (new or kept alive: the same TLS connection either way).
       const raw = res.socket.getPeerCertificate()?.raw;
@@ -86,11 +89,16 @@ export function httpsRequest({ url, method = 'GET', headers = {}, body = null, p
     req.on('timeout', () => req.destroy(new Error(`no answer from ${u.host} in ${timeoutMs} ms`)));
     req.on('error', (e) => {
       // The KVM closed a kept-alive connection just as it was reused: once more, on a fresh (freshly pinned) socket.
-      if (retry && req.reusedSocket && ['ECONNRESET', 'EPIPE'].includes(e.code)) return resolve(once(false));
+      if (until == null && retry && req.reusedSocket && ['ECONNRESET', 'EPIPE'].includes(e.code)) return resolve(once(false));
       reject(e);
     });
-    if (body != null) req.write(body);
-    req.end();
+    const send = () => { if (body != null) req.write(body); req.end(); };
+    if (until == null) send();
+    else req.once('socket', () => {
+      if (!req.reusedSocket) req.destroy(unsent(`no connection to ${u.host} was open`));
+      else if (Date.now() > until) req.destroy(unsent('it was too late to send it'));
+      else send();
+    });
   });
   return once(true);
 }
@@ -111,17 +119,18 @@ export function makeClient({ base, pin, user = 'admin', password, request = http
   let cookie = preferCookie ? COOKIES.get(key) || null : null;
   let triedLogin = false;
   const pw = typeof password === 'function' ? password : () => password;
-  const call = async (method, p, { body = null, type = null, timeoutMs } = {}) => {
+  const call = async (method, p, { body = null, type = null, timeoutMs, until = null } = {}) => {
     const refused = refuseReshape(method, p);
     if (refused) throw new Error(`kvmd: ${refused}`);
-    if (preferCookie && !cookie && !triedLogin) {
+    if (until == null && preferCookie && !cookie && !triedLogin) {
       triedLogin = true;
       cookie = await loginCookie({ base, pin, user, pw, request }).catch(() => null);
       if (cookie) COOKIES.set(key, cookie);
     }
     const headers = cookie ? { Cookie: cookie } : { 'X-KVMD-User': user, 'X-KVMD-Passwd': pw() };
     if (type) headers['Content-Type'] = type;
-    let r = await request({ url: base + p, method, headers, body, pin, timeoutMs });
+    let r = await request({ url: base + p, method, headers, body, pin, timeoutMs, ...(until != null ? { until } : {}) });
+    if (until != null) return r;
     if ((r.status === 401 || r.status === 403) && cookie && preferCookie) {
       // The cookie expired, or the KVM restarted: the header once, and a fresh login next time.
       COOKIES.delete(key); cookie = null; triedLogin = false;
@@ -144,7 +153,7 @@ export function makeClient({ base, pin, user = 'admin', password, request = http
     const j = JSON.parse(r.body.toString('utf8'));
     return j.result ?? j;
   };
-  const post = async (p, body = null) => { const r = await call('POST', p, { body, type: body != null ? 'text/plain' : null, timeoutMs: 60000 }); if (r.status !== 200) throw new Error(`POST ${p.split('?')[0]} -> HTTP ${r.status}`); return r; };
+  const post = async (p, body = null, { timeoutMs = 60000, until } = {}) => { const r = await call('POST', p, { body, type: body != null ? 'text/plain' : null, timeoutMs, until }); if (r.status !== 200) throw new Error(`POST ${p.split('?')[0]} -> HTTP ${r.status}`); return r; };
   return {
     base,
     raw: call,
@@ -163,7 +172,7 @@ export function makeClient({ base, pin, user = 'admin', password, request = http
     sendKey: (key) => post(`/api/hid/events/send_key?key=${encodeURIComponent(key)}`),
     shortcut: (keys) => post(`/api/hid/events/send_shortcut?keys=${keys.map(encodeURIComponent).join(',')}`),
     moveTo: (tx, ty) => post(`/api/hid/events/send_mouse_move?to_x=${tx}&to_y=${ty}`),
-    button: async (b, state) => post(`/api/hid/events/send_mouse_button?button=${b}&state=${state}`),
+    button: async (b, state, when) => post(`/api/hid/events/send_mouse_button?button=${b}&state=${state}`, null, when),
     wheel: (dx, dy) => post(`/api/hid/events/send_mouse_wheel?delta_x=${dx}&delta_y=${dy}`),
     // kvmd's own OCR (tesseract on the device): the whole picture, or a box of it.
     async ocr(box = null) {
