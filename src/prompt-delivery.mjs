@@ -288,6 +288,8 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         }
         if (e.status !== 'pending' || heldInformation(e) || now - (e.attemptedAt ?? 0) < retryAfter(e)) return null;
         const informational = e.informationalAttemptedAt !== undefined;
+        // Held tries reached nobody. One with an unknown result may have.
+        e.neverSent = e.attempts === 0 || (e.neverSent === true && e.outcome === 'blocked');
         e.attemptedAt = now; e.attempts += 1; e.outcome = informational ? 'informational-unconfirmed' : 'unconfirmed';
         if (informational) e.informationalAttemptedAt = now;
         return { inboundKey: e.inboundKey, informational };
@@ -324,7 +326,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         const reserved = locked((ledger) => {
           const e = ledger.episodes.find((r) => r.inboundKey === inboundKey);
           // A prior attempt may already have admitted it. An ordinary queue cannot deduplicate that uncertainty.
-          if (!currentSelection(ledger, selection, session) || e.status !== 'pending' || e.attempts !== 1 || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined
+          if (!currentSelection(ledger, selection, session) || e.status !== 'pending' || !e.neverSent || e.attemptedAt !== now || e.informationalAttemptedAt !== undefined
             || ledger.routes.some((r) => r.inboundKey === inboundKey)) return false;
           e.informationalAttemptedAt = informationalAt; e.attemptedAt = informationalAt; e.outcome = 'informational-unconfirmed';
           return true;

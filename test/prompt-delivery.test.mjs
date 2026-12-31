@@ -1368,6 +1368,34 @@ test('null, unreadable or refused recipient configuration never becomes an ordin
   assert.ok(unrelated[0].told, 'a blocked route does not suppress an unrelated episode');
 });
 
+test('a first try that was only held does not silence the ordinary notice, but an unknown result does', async (t) => {
+  const state = stateOf(t), missing = { ok: false, blocked: true, missingRecipient: true };
+  let now = T0 + 5 * MIN, sent = [], loginFails = false;
+  const loginSession = () => { if (loginFails) throw new Error('synthetic login failure'); return 'synthetic-login'; };
+  const attempt = async (id, actionable) => {
+    const delivery = promptDelivery({ state, causes: [], now, clock: () => now, loginSession });
+    const [group] = delivery.groups([window(id)]);
+    assert.ok(group, 'the prompt is due again');
+    try {
+      return await delivery.send(group, 'Synthetic prompt', async (_, o) => {
+        if (o.actionable) return actionable();
+        sent.push(id); return { ok: true };
+      });
+    } finally { loginFails = false; now += 5 * MIN; }
+  };
+  await attempt(1, () => ({ ok: false, blocked: true }));
+  await attempt(1, () => ({ ok: false, blocked: true }));
+  assert.deepEqual(sent, [], 'a held configuration sends nothing');
+  await attempt(1, () => missing);
+  await assert.rejects(attempt(2, () => { loginFails = true; return missing; }), /synthetic login failure/);
+  await attempt(2, () => missing);
+  assert.deepEqual(sent, [1, 2]);
+  await attempt(3, () => ({ ok: false }));
+  await attempt(3, () => ({ ok: false, blocked: true }));
+  await attempt(3, () => missing);
+  assert.deepEqual(sent, [1, 2], 'it may have arrived the first time');
+});
+
 test('cause and prompt producers share one admission key in either order, with independent recurrence', async (t) => {
   for (const producerFirst of [true, false]) {
     const state = stateOf(t), notices = new Set(), key = 'synthetic-cause:first:incident';
