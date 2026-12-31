@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { ouroDb, PAGE_PORT } from './check-in.mjs';
+import { ouroDb, PAGE_PORT, printable } from './check-in.mjs';
 import { readJson } from './recovery.mjs';
 
 const WATCHED_MS = 10 * 60000; // looks further apart than this can't say when a part was finished, only by when
@@ -77,15 +77,14 @@ function hold(has, part, now, next) {
   has.set(part, { now: now || !!before?.now, next: [next, before?.next].filter(Boolean).sort((a, b) => a - b)[0] ?? null });
 }
 
-/** The unfinished parts of `asks` that the agent's other machines last said they have, and how long ago each was heard. The agent keeps
- *  their word itself, so one outside Tailscale, which no KVM hears, is told of too. An ouro that keeps none leaves this empty. */
-function othersOf(others, asks, machine, now) {
-  const open = new Set(asks.flatMap((a) => a.parts.flatMap((p, i) => (p.done ? [] : [`${a.id}#${i + 1}`]))));
-  return others.filter((o) => o.id !== machine && o.name && Array.isArray(o.parts)).flatMap((o) => {
+/** The parts that the agent's other machines last said they have, and how long ago each was heard. The agent keeps their word itself,
+ *  so one outside Tailscale, which no KVM hears, is told of too. An ouro that keeps none leaves this empty. */
+function othersOf(others, machine, now) {
+  return others.filter((o) => o.id !== machine && Number.isFinite(o.heard_ms) && Array.isArray(o.parts)).map((o) => {
     const has = new Map();
-    for (const p of o.parts) if (open.has(p.step)) hold(has, p.step, p.now === true, p.next_ms ?? null);
-    const parts = [...has].map(([step, who]) => ({ ask: step.slice(0, step.lastIndexOf('#')), part: Number(step.slice(step.lastIndexOf('#') + 1)), ...who }));
-    return parts.length ? [{ id: o.id, name: o.name.replace(/\.local$/i, ''), ago: Math.max(0, now - o.heard_ms), parts }] : [];
+    for (const p of o.parts) if (/^[^#]+#[1-9]\d*$/.test(p?.step)) hold(has, p.step, p.now === true, p.next_ms ?? null);
+    const parts = [...has].map(([step, who]) => ({ ask: step.split('#')[0], part: Number(step.split('#')[1]), ...who }));
+    return { id: o.id, name: printable(String(o.name ?? '').replace(/\.local$/i, ''), 64) || 'A Mac with no name', ago: Math.max(0, now - o.heard_ms), parts };
   });
 }
 
@@ -98,7 +97,8 @@ export function asked({ asks, tasks, leave, others = [], machine, paused, friend
   const close = !!was && now - was.looked < WATCHED_MS;
   const has = new Map();
   for (const t of tasks) {
-    if ((t.machine_id && machine && t.machine_id !== machine) || !live(t, t.monitor, { paused, now })) continue; // another machine's jobs are told as it last said them
+    // Another machine's job is told as that one last said it, unless it runs here now because that one went quiet.
+    if ((t.machine_id && machine && t.machine_id !== machine && t.status !== 'running') || !live(t, t.monitor, { paused, now })) continue;
     for (const part of partsOf(t.prompt)) {
       hold(has, part, t.status === 'running', t.status === 'active' && t.next_run_ms > now ? t.next_run_ms : null);
     }
@@ -116,7 +116,7 @@ export function asked({ asks, tasks, leave, others = [], machine, paused, friend
     return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', parts };
   });
   const waiting = leave.filter((l) => (l.stage ?? 'pending') === 'pending' && l.expires_at_ms > now).map((l) => ({ id: l.id, tool: l.tool_call?.name ?? null, until: l.expires_at_ms }));
-  return { report: { asks: list, leave: waiting, machine, others: othersOf(others, list, machine, now) }, memory };
+  return { report: { asks: list, leave: waiting, machine, others: othersOf(others, machine, now) }, memory };
 }
 
 /** Reads it all and remembers what it saw in `file`. Null without an owner or if the KVM withdrew permission. */

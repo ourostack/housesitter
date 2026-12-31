@@ -299,6 +299,17 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
 ASKED_MOST = 1 << 20  # a hundred things in the owner's own words, with their parts, are 40 KB
 
 
+def of_other(o):
+    """What a Mac says another of its agent's machines has, or None when it isn't that: one machine's odd word must not cost the Mac its own list."""
+    try:
+        parts = [{"ask": p["ask"], "part": p["part"], "now": p["now"], "next": p["next"]} for p in o["parts"]]
+        good = line(o["id"], 100) and " " not in o["id"] and line(o["name"], 64) and type(o["ago"]) is int and o["ago"] >= 0 and all(
+            line(p["ask"], 100) and type(p["part"]) is int and type(p["now"]) is bool and (p["next"] is None or type(p["next"]) is int) for p in parts)
+        return {"id": o["id"], "name": o["name"], "ago": o["ago"], "parts": parts} if good else None
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
 def of_asked(body):
     """What a Mac says its owner asked for (src/asked.mjs), with only the fields the app knows, or None when it isn't that."""
     text = lambda v, most=8000: isinstance(v, str) and 0 < len(v) <= most
@@ -321,16 +332,9 @@ def of_asked(body):
             if not line(w["id"], 200) or not (w["tool"] is None or line(w["tool"], 200)) or type(w["until"]) is not int:
                 return None
             leave.append({"id": w["id"], "tool": w["tool"], "until": w["until"]})
-        others = []
-        for o in body.get("others") or []:  # an older Mac says nothing of other machines
-            parts = [{"ask": p["ask"], "part": p["part"], "now": p["now"], "next": p["next"]} for p in o["parts"]]
-            if not line(o["id"], 100) or not line(o["name"], 64) or type(o["ago"]) is not int or o["ago"] < 0 or not all(
-                    line(p["ask"], 100) and type(p["part"]) is int and type(p["now"]) is bool and when(p["next"]) for p in parts):
-                return None
-            others.append({"id": o["id"], "name": o["name"], "ago": o["ago"], "parts": parts})
-        if not (body.get("machine") is None or line(body["machine"], 100)):
-            return None
-        return {"agent": body["agent"], "asks": asks, "leave": leave, "machine": body.get("machine"), "others": others}
+        others = [o for o in map(of_other, body.get("others") or []) if o]  # an older Mac says nothing of other machines
+        machine = body.get("machine") if line(body.get("machine"), 100) else None
+        return {"agent": body["agent"], "asks": asks, "leave": leave, "machine": machine, "others": others}
     except (KeyError, TypeError, AttributeError):
         return None
 
@@ -379,29 +383,26 @@ def asked_for(now=None):
 
 def on_other_machines(told, at, now):
     """The agent's other machines, as its Macs in `told` last heard them, each in the shape of a Mac that says so itself. One outside Tailscale can't
-    tell this KVM. Only the parts it has are its own word. The rest repeats the Mac that told of it, because the app joins Macs by ask and part."""
-    themselves = {(m["agent"], m.get("machine")): m for m in told}
-    words = {}
+    tell this KVM. Only the parts it has are its own word. The rest repeats the Mac that keeps the ask, because the app joins Macs by ask and part."""
+    themselves = {(m["agent"], m["machine"]): m for m in told if m.get("machine")}
+    newest = {}
     for m in told:
         for o in m.get("others", []):
-            own = themselves.get((m["agent"], o["id"]))
-            if not own or own["quiet"]:
-                heard = at.get(m["id"] + " " + o["id"], 0)
-                words.setdefault((m["agent"], o["id"]), []).append((heard, own["mac"] if own else o["name"], m["asks"], o["parts"]))
+            heard, key = at.get(m["id"] + " " + o["id"], 0), (m["agent"], o["id"])
+            if key not in newest or heard > newest[key][0]:  # its last word stands, also when that is that it has nothing
+                newest[key] = heard, o
     out = []
-    for (agent, machine), all_said in words.items():
-        all_said.sort(key=lambda w: w[0], reverse=True)
-        last, name = all_said[0][:2]
-        asks = {}
-        for heard, _, theirs, parts in all_said:
-            if last - heard > QUIET_MS:
-                continue  # too old to pass for its last word
-            has = {(p["ask"], p["part"]): {"now": p["now"], "next": p["next"]} for p in parts}
-            for a in theirs:
-                if a["id"] not in asks and any(ask == a["id"] for ask, _ in has):
-                    asks[a["id"]] = dict(a, waits=False, parts=[dict(p, who=None if p["done"] else has.get((a["id"], i + 1))) for i, p in enumerate(a["parts"])])
+    for (agent, machine), (heard, o) in newest.items():
+        own, quiet = themselves.get((agent, machine)), now - heard > QUIET_MS
+        if own and not own["quiet"]:
+            continue
+        has, asks = {(p["ask"], p["part"]): {"now": p["now"], "next": p["next"]} for p in o["parts"]}, []
+        for a in (a for m in told if m["agent"] == agent and m is not own and (quiet or not m["quiet"]) for a in m["asks"]):
+            parts = [dict(p, who=None if p["done"] else has.get((a["id"], i))) for i, p in enumerate(a["parts"], 1)]
+            if any(p["who"] for p in parts) and all(a["id"] != b["id"] for b in asks):
+                asks.append(dict(a, waits=False, parts=parts))
         if asks:
-            out.append({"agent": agent, "asks": list(asks.values()), "leave": [], "mac": name, "id": machine, "at": last, "quiet": now - last > QUIET_MS})
+            out.append({"agent": agent, "asks": asks, "leave": [], "mac": own["mac"] if own else o["name"], "id": machine, "at": heard, "quiet": quiet})
     return out
 
 

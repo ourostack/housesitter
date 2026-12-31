@@ -1080,7 +1080,8 @@ class Asked(ServerCase):
         self.assertEqual([m["mac"] for m in self.asked_for()], ["Studio"])
         self.assertEqual(list(page.load("asked-at.json", {})), [self.MAC])
         for wrong in ({"ago": -1}, {"ago": None}, {"name": "two\nlines"}, {"parts": [{"ask": "a1", "part": "2", "now": True, "next": None}]}):
-            self.assertEqual(self.tell_asked(others=[dict(self.elsewhere(), **wrong)])[0], 400)
+            self.assertEqual(self.tell_asked(others=[dict(self.elsewhere(), **wrong), self.elsewhere(id="m9")])[0], 200)
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, "m9"], "it costs neither the Mac's own list nor another machine's")
 
     def test_a_machine_that_speaks_for_itself_or_through_two_macs_comes_once(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
@@ -1095,6 +1096,8 @@ class Asked(ServerCase):
         self.tell_asked(self.OTHER, machine="m3", others=[self.elsewhere(ago=0)])
         [once] = [m for m in self.asked_for() if m["id"] == "m2"]
         self.assertEqual(once["asks"][0]["parts"][1]["who"], {"now": False, "next": None}, "the newer of the two words")
+        self.tell_asked(self.OTHER, machine="m3", others=[dict(self.elsewhere(ago=0), parts=[])])
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "also when that is that it has nothing now")
 
     def test_a_new_owner_never_reads_what_the_last_one_asked(self):
         new = "new@example.com"
