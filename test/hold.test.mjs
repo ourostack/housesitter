@@ -116,12 +116,12 @@ test('quiet hold reports a verified stopped Apple job and deploy sees a successf
 
 test("the memory job stays loaded until its press through the KVM is over", () => {
   const launchd = { disabledList: {}, jobs: { [WATCH]: stopped } }, hold = () => cli(['--quiet'], launchd, { label: WATCH });
-  heldOn().write({ at: 1, downs: 1 });
+  const press = heldOn().write({ at: 1, downs: 1 });
   const waits = hold();
   assert.equal(waits.status, 0, waits.stderr);
   assert.match(waits.stdout, /memory: left on for now, because its press through the KVM is not over/);
   assert.doesNotMatch(waits.stdout, /unload it/);
-  heldOn().clear({ at: 1, downs: 1 });
+  heldOn().clear(press);
   assert.match(hold().stdout, /memory: .*unload it/);
 });
 

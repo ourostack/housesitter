@@ -27,7 +27,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
   m.logged = [];
   const mac = {
     clock: () => m.now, pause: async (ms) => { m.now += ms; }, log: (action, d) => { m.log.push([action, d.x, d.y]); m.logged.push(d); },
-    held: { read: () => m.held, write: (press) => { at('on file', m); if (m.held) return false; m.held = press; return true; }, clear: (press) => { if (m.held?.at === press.at) m.held = null; } },
+    held: { read: () => m.held, write: (press) => { at('on file', m); if (m.held) return null; m.held = press; return press; }, clear: (press) => { if (m.held?.at === press.at) m.held = null; } },
     state: async () => {
       m.readings += 1; arrive(); at(`reading ${m.readings}`, m);
       m.readAt = m.now;
@@ -317,7 +317,7 @@ test('an attempt whose watcher has ended sends nothing more, except to let go', 
   const pressing = ends('down');
   assert.deepEqual([await pressing.go(), pressing.input, pressing.held, pressing.down], [{}, PRESSED, null, false]);
   const earlier = desk();
-  Object.assign(earlier, { watched: false, held: { at: 0, downs: 39 }, down: true });
+  Object.assign(earlier, { watched: false, held: { at: -5000, downs: 39 }, down: true });
   assert.match((await earlier.go()).no, why);
   assert.deepEqual([earlier.input, earlier.down, earlier.held], [['up'], false, null]);
 });
@@ -326,10 +326,15 @@ test('of two attempts at once, only the one that puts its press on file first pr
   const other = { at: 1, downs: 40 }, m = desk({ at: (step, m) => { if (step === 'on file') m.held = other; } });
   await refused(m, /another press may still be on its way/, ON);
   assert.equal(m.held, other, "the other one's press stays on file");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), file = path.join(dir, 'press.json'), [a, b] = [heldOn(file), heldOn(file)];
-  assert.deepEqual([a.write({ at: 1 }), b.write({ at: 2 }), b.read(), fs.readdirSync(dir)], [true, false, { at: 1 }, ['press.json']]);
-  a.clear({ at: 1 });
-  assert.deepEqual([b.write({ at: 2 }), a.read()], [true, { at: 2 }]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), [a, b] = [heldOn(dir), heldOn(dir)], first = a.write({ at: 1 });
+  assert.deepEqual([b.write({ at: 2 }), b.read(), fs.readdirSync(dir)], [null, first, [first.name]]);
+  a.clear(first);
+  assert.deepEqual([b.write({ at: 2 }).at, a.read().at], [2, 2]);
+});
+
+test('an attempt lets go of its own press when that is no longer on file', async () => {
+  const m = desk({ at: (step, m) => { if (step === 'down') m.held = null; } });
+  assert.deepEqual([await m.go(), m.input, m.down], [{}, PRESSED, false]);
 });
 
 test('letting go of one press leaves a newer one on file', async () => {
@@ -337,10 +342,10 @@ test('letting go of one press leaves a newer one on file', async () => {
   m.held = first;
   await m.letGo();
   assert.equal(m.held, newer);
-  const held = heldOn(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json'));
-  held.write(first);
-  await letGoWithKvm(null, held, async () => { held.clear(first); held.write(newer); return { down: false, downs: 40 }; });
-  assert.deepEqual(held.read(), newer);
+  const held = heldOn(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-'))), was = held.write(first);
+  await letGoWithKvm(null, held, async () => { held.clear(was); held.write(newer); return { down: false, downs: 40 }; });
+  held.clear(was);
+  assert.equal(held.read().at, newer.at);
 });
 
 test('the program sees that its watcher has ended, and a lock left by an older version stops nothing', () => {
@@ -357,25 +362,26 @@ test('the program sees that its watcher has ended, and a lock left by an older v
 });
 
 test('a press on file outlives the process, also one that cannot be read', async () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json'), held = heldOn(file);
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'on'), held = heldOn(dir);
   assert.equal(held.read(), null);
-  held.write({ at: 5, downs: 40 });
-  assert.deepEqual(heldOn(file).read(), { at: 5, downs: 40 });
-  fs.writeFileSync(file, '{"at');
+  const { name } = held.write({ at: 5, downs: 40 });
+  assert.deepEqual(heldOn(dir).read(), { at: 5, downs: 40, name });
+  fs.writeFileSync(path.join(dir, name), '{"at');
   assert.ok(Math.abs(held.read().at - Date.now()) < 60000);
   held.clear(held.read());
   assert.deepEqual([held.read(), await letGoWithKvm('studio', held)], [null, null]);
 });
 
 test('without a KVM in the config, a press on file ends once the button is up and the press has landed or is too old to', async () => {
-  const held = heldOn(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json')), OLD = Date.now() - 601000;
-  const says = (press, s) => { held.clear(held.read() ?? {}); held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return s; }); };
+  const held = heldOn(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-'))), OLD = Date.now() - 601000;
+  const says = (press, s) => { const last = held.read(); if (last) held.clear(last); held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return s; }); };
   for (const [press, s, why] of [
-    [{ at: Date.now(), downs: 40 }, { down: false, downs: 40 }, /has not reached this Mac, and still can, and this Mac has no KVM in the config/],
+    [{ at: Date.now(), downs: 40 }, { down: false, downs: 41 }, /has not reached this Mac, and still can/],
+    [{ at: Date.now() - 4000, downs: 40 }, { down: false, downs: 40 }, /has not reached this Mac, and still can, and this Mac has no KVM in the config/],
     [{ at: OLD, downs: 40 }, { down: true, downs: 41 }, /macOS says that it is down, and this Mac has no KVM/],
     [{ at: OLD, downs: 40 }, null, /could not be read, and this Mac has no KVM/],
   ]) { assert.match(await says(press, s), why); assert.ok(held.read()); }
-  for (const [at, downs] of [[Date.now(), 41], [OLD, 40]]) assert.deepEqual([await says({ at, downs: 40 }, { down: false, downs }), held.read()], [null, null]);
+  for (const [at, downs] of [[Date.now() - 4000, 41], [OLD, 40]]) assert.deepEqual([await says({ at, downs: 40 }, { down: false, downs }), held.read()], [null, null]);
 });
 
 test("the KVM's own picture is live only while video comes in", async () => {
