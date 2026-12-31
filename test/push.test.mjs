@@ -80,38 +80,65 @@ function report(address, id, ready, agent = 'a') {
   return post(macs(address), { agent: agent.repeat(32), copy, proof, ready }, json);
 }
 
-// The KVM's minute need not start with the Macs' last good check-in. Run alarms before
-// same-time arrivals too: the Worker can't count on a check-in exactly at the deadline.
-for (const phase of [0, 1, 15, 29, 30, 45, 59]) {
-  test(`neither Mac checks in: one alert at 900 seconds with the KVM offset by ${phase}s`, async (t) => {
-    const { jump, due, all } = houses(t), sent = [];
-    const calls = apple(t, () => { sent.push((Date.now() - start) / 1000); return new Response(null, { status: 200 }); });
-    const address = await register(), start = Date.now();
-    await post(here(address));
-    await report(address, '1', true);
-    await report(address, '2', true);
-    await jump(phase / 60);
-    for (let i = 0; i < 15; i++) {
-      await post(here(address));
-      await jump(i === 14 ? (59 - phase) / 60 : 1);
-    }
-    assert.deepEqual(sent, []);
-    assert.equal([...all.values()][0].at - start, 900000);
-    await jump(1 / 60);
-    assert.deepEqual(sent, [900]);
-    for (let i = 0; i < 10; i++) { await post(here(address)); await jump(1); }
-    await report(address, '2', true);
-    await due();
-    await report(address, '1', true);
-    await due();
-    assert.deepEqual(sent, [900, 1500]);
-    assert.deepEqual(kinds(calls), ['unavailable', 'available']);
-    const notices = calls.map((c) => JSON.parse(c.body));
-    assert.match(notices[0].aps.alert.title, /can't answer/);
-    assert.match(notices[1].aps.alert.title, /can answer again/);
-    for (const { aps, kind } of notices) assert.deepEqual([aps['mutable-content'], kind], [undefined, 'mac']);
-  });
-}
+test("Macs that say nothing are not Macs whose agent can't answer", async (t) => {
+  const { pass, due } = houses(t), calls = apple(t, () => new Response());
+  const address = await register();
+  const minutes = async (n, ...said) => { for (let i = 0; i < n; i++) { await post(here(address)); for (const ready of said) await report(address, '1', ready); await due(); await pass(1); } };
+  await minutes(1, true);
+  await report(address, '2', true);
+  await minutes(60);
+  await minutes(1, false);
+  await minutes(20);
+  await minutes(1, false);
+  await minutes(1, true);
+  assert.deepEqual(kinds(calls), [], 'one failure on each side of a silence is not a quarter of an hour of them');
+  await minutes(12, false);
+  await minutes(20);
+  assert.deepEqual(kinds(calls), [], 'it went silent before the 15 minutes were up');
+  await minutes(3, false);
+  assert.deepEqual(kinds(calls), []);
+  await minutes(2, false);
+  assert.deepEqual(kinds(calls), ['unavailable'], 'the 12 minutes before the silence still count');
+  await minutes(20);
+  assert.deepEqual(kinds(calls), ['unavailable'], 'silence is no recovery');
+  await minutes(1, true);
+  assert.deepEqual(kinds(calls), ['unavailable', 'available']);
+});
+
+test('a Mac that is mostly silent does not put off the notice for one that keeps saying no', async (t) => {
+  const { pass } = houses(t), calls = apple(t, () => new Response());
+  const address = await register();
+  await post(here(address));
+  for (let i = 0; i < 18; i++) { await report(address, '1', false); if (i % 7 === 0) await report(address, '2', false); await pass(1); }
+  assert.deepEqual(kinds(calls), ['unavailable']);
+});
+
+test('failures from before another Mac was ready count for nothing', async (t) => {
+  const { pass } = houses(t), calls = apple(t, () => new Response());
+  const address = await register();
+  const minutes = async (n, id, ready) => { for (let i = 0; i < n; i++) { await post(here(address)); if (id) await report(address, id, ready); await pass(1); } };
+  await minutes(12, '1', false);
+  await minutes(8);
+  await minutes(2, '2', true);
+  await minutes(18);
+  await minutes(14, '1', false);
+  assert.deepEqual(kinds(calls), []);
+  await minutes(1, '1', false);
+  assert.deepEqual(kinds(calls), ['unavailable']);
+});
+
+test('a failure kept by the Worker before this one does not make the next failure a notice', async (t) => {
+  const { all, pass } = houses(t), calls = apple(t, () => new Response());
+  const address = await register(), start = Date.now();
+  await post(here(address));
+  await report(address, '1', false);
+  await pass(1);
+  const { kept } = [...all.values()][0], agents = kept.get('agents');
+  agents['a'.repeat(32)].copies['1'.repeat(32)] = { at: start, ready: false };
+  for (let i = 0; i < 60; i++) { await post(here(address)); await pass(1); }
+  for (let i = 0; i < 15; i++) { assert.deepEqual(kinds(calls), []); await report(address, '1', false); await pass(1); }
+  assert.deepEqual(kinds(calls), ['unavailable']);
+});
 
 test('both Macs check in but neither agent answers: 15 minutes from the last copy going down', async (t) => {
   const { pass, due } = houses(t), calls = apple(t, () => new Response(null, { status: 200 }));
@@ -131,18 +158,23 @@ test('both Macs check in but neither agent answers: 15 minutes from the last cop
   await report(address, '2', false);
   await due();
   assert.deepEqual(kinds(calls), ['unavailable', 'available']);
+  const notices = calls.map((c) => JSON.parse(c.body));
+  assert.match(notices[0].aps.alert.title, /can't answer/);
+  assert.match(notices[1].aps.alert.title, /can answer again/);
+  for (const { aps, kind } of notices) assert.deepEqual([aps['mutable-content'], kind], [undefined, 'mac']);
 });
 
 for (const lost of [13, 14, 15]) {
-  test(`one lost KVM check-in, at minute ${lost}, does not put off the alert`, async (t) => {
+  test(`one lost check-in, at minute ${lost}, does not put off the alert`, async (t) => {
     const { pass } = houses(t), calls = apple(t, () => new Response());
     const address = await register();
     await post(here(address));
     await report(address, '1', true);
+    await report(address, '1', false);
     for (let i = 1; i <= 17; i++) {
       await pass(1);
       assert.equal(calls.length, i < 15 ? 0 : 1, `minute ${i}`);
-      if (i !== lost) await post(here(address));
+      if (i !== lost) { await post(here(address)); await report(address, '1', false); }
     }
   });
 }
@@ -193,7 +225,7 @@ test('two agents get a notice each, a KVM can send neither, and 16 is the most a
   const copy = '1'.repeat(32), proof = createHmac('sha256', new URL(address).pathname.slice(1)).update(`agent:${copy}`).digest('hex');
   assert.equal((await post(macs(address), { agent: '01'.repeat(16), copy, proof, ready: true }, json)).status, 429);
   assert.equal(Object.keys([...all.values()][0].kept.get('agents')).length, 16);
-  for (let i = 0; i < 15; i++) { await post(here(address)); for (const agent of '23456789abcdef') await report(address, '1', true, agent); await pass(1); }
+  for (let i = 0; i < 15; i++) { await post(here(address)); for (const agent of '0123456789abcdef') await report(address, '1', agent > '1', agent); await pass(1); }
   assert.equal(new Set(calls.map((c) => c.headers['apns-collapse-id'])).size, 2);
   assert.ok(calls.every((c) => c.headers['apns-collapse-id'].length <= 64), "Apple's limit");
 });
@@ -352,8 +384,8 @@ test('one answering copy suffices, including through a short update; another age
   await due();
   assert.deepEqual(kinds(calls), []);
   await report(address, '3', true, 'b');
-  for (let i = 0; i < 20; i++) { await report(address, '2', true); await pass(1); }
-  assert.deepEqual(kinds(calls), ['unavailable'], 'a one-Mac agent disappeared');
+  for (let i = 0; i < 20; i++) { await report(address, '2', true); await report(address, '3', false, 'b'); await pass(1); }
+  assert.deepEqual(kinds(calls), ['unavailable'], 'a one-Mac agent went down');
   await report(address, '3', true, 'b');
   await due();
   assert.deepEqual(kinds(calls), ['unavailable', 'available']);
@@ -381,7 +413,7 @@ test("a Mac too busy to find out whether its agent can answer is no reason to te
   await minutes(5, null, true);
   await pass(1);
   for (let i = 0; i < 20; i++) { await post(here(address)); await pass(1); }
-  assert.deepEqual(kinds(calls).slice(2), ['unavailable'], 'Macs that then stop checking in still count');
+  assert.deepEqual(kinds(calls).slice(2), [], 'nor do Macs that then stop checking in');
 });
 
 test('a Mac that has never found the agent does not enroll it by asking in vain', async (t) => {
