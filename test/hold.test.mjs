@@ -123,6 +123,19 @@ test("the memory job stays loaded until its press through the KVM is over", () =
   assert.match(hold().stdout, /memory: .*unload it/);
 });
 
+test('a memory job that is not loaded is disabled at once, whatever press is on file, and one that cannot be looked at is an error', () => {
+  const wait = () => 'it still lets go';
+  const fake = fakeLaunchctl({ disabledList: {}, jobs: {} }), hold = () => holdDisabled([WATCH], { wait, uid: UID, run: fake.run });
+  const [first, second] = [hold(), hold()];
+  assert.deepEqual([first[0].disabled_again, second[0].disabled_again], [true, false]);
+  assert.doesNotMatch(renderHold(first) + renderHold(second), /left on|lets go/);
+  const loaded = fakeLaunchctl({ disabledList: {}, jobs: {}, userJobs: { [WATCH]: running(77) } });
+  assert.equal(holdDisabled([WATCH], { wait, uid: UID, run: loaded.run })[0].waits, 'it still lets go');
+  const unread = fakeLaunchctl({ disabledList: {}, jobs: { [WATCH]: stopped }, printError: { status: 1, stderr: 'no answer' } });
+  assert.match(holdDisabled([WATCH], { wait, uid: UID, run: unread.run })[0].error, /no answer/);
+  assert.ok(!unread.calls.some((c) => c.startsWith('bootout')));
+});
+
 test('a refused Apple job must be seen stopped, and stay disabled', () => {
   const apple = 'com.apple.mediaanalysisd';
   for (const [name, before, after, label, disabledAfter, stopFails] of [

@@ -376,6 +376,9 @@ test('a press that may or may not have arrived: the message says so, never both 
   assert.match(said, /Orca ended after .* Whether that press reached this Mac is not known\./);
   assert.doesNotMatch(said, /still ran|may have closed it/);
   assert.match(await m.page(8), /Orca ended after .*whether that press reached this Mac is not known/);
+  m.held = null;
+  await m.look(9, OPTED);
+  assert.match(await m.page(9), /Orca ended after .*whether Orca ended before that press reached this Mac is not known/, 'macOS has counted it, but maybe only after Orca ended');
 
   const away = kvmMac(() => ({ why: LOST }));
   await away.look(0, OPTED);
@@ -389,6 +392,37 @@ test('a press that may or may not have arrived: the message says so, never both 
   await away.look(24 * 60 + 1, OPTED);
   assert.deepEqual(away.saved().kvm.ended, []);
   assert.doesNotMatch(away.sent.join(), /ended after/);
+});
+
+test('an app that was missing at the last look before the press landed is named with that doubt; one that ends after it, without', async () => {
+  for (const early of [true, false]) {
+    const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await m.look(0, OPTED);
+    m.held = STILL_CAN;
+    await m.look(1, OPTED);
+    if (early) delete m.apps.Orca;
+    await m.look(2, OPTED);
+    delete m.apps.Orca;
+    m.held = null;
+    for (const min of [3, 8]) await m.look(min, OPTED);
+    for (const text of [m.sent.join(), await m.page(8)]) {
+      assert.match(text, /Orca ended after/);
+      assert.equal(/whether Orca ended before that press reached this Mac is not known/i.test(text), early);
+    }
+  }
+});
+
+test('what a press did is said to be unknown when it was read too late, and that box is not pressed again', async () => {
+  const m = kvmMac((x) => { x.fails = x.looks + 1; return {}; }, { unmarks: true });
+  await m.look(0, OPTED);
+  m.fails = null;
+  delete m.apps.Orca;
+  for (const min of [12, 18]) await m.look(min, OPTED);
+  assert.equal(m.asked.length, 1);
+  const said = m.sent.join();
+  assert.match(said, /what that did could not be read in time\. Orca has ended since, which can have another cause\. That box is still open/);
+  assert.doesNotMatch(said, /Orca ended after/);
+  assert.match(await m.page(18), /what that did could not be read in time/);
 });
 
 test('the watcher of a job that is listed as off looks at nothing but a press that is not over', async () => {

@@ -18,7 +18,7 @@ const STOP_TRIES = 50; // 5 seconds, the exit timeout launchd itself gives an ag
 export const WONT_STOP_MS = 10 * 60000;
 
 // `asked` is what earlier runs left unfinished, { "<domain>/<label>": { pid, since } }, and is updated in place for the next run.
-// `wait` says why a job has to stay loaded for now, or null: a later run turns it off.
+// `wait` says why a job that is loaded has to stay so for now, or null: a later run turns it off.
 export function holdDisabled(labels, { wait = () => null, asked = {}, now = Date.now(), uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
   const lc = (op, target) => {
     const { status, stdout, stderr, signal, error } = run('/bin/launchctl', [op, target], { encoding: 'utf8', timeout: 10000 });
@@ -117,7 +117,9 @@ export function holdDisabled(labels, { wait = () => null, asked = {}, now = Date
   return (Array.isArray(labels) ? labels : []).map((label) => {
     if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
     const waits = wait(label);
-    if (waits) return { label, waits };
+    try {
+      if (waits && [`gui/${uid}`, `user/${uid}`].some((domain) => inspect(`${domain}/${label}`))) return { label, waits };
+    } catch (e) { return { label, error: `${e.message}. Check with housesitter hold --dry-run` }; }
     // Most agents load into the desktop session's domain, and some of Apple's (com.apple.geod) into the user's.
     const gui = holdIn(`gui/${uid}`, label), user = holdIn(`user/${uid}`, label, true);
     const row = user ? { ...gui, pid: gui.stopping ? gui.pid : user.pid ?? gui.pid } : gui;

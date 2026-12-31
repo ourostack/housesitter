@@ -54,10 +54,12 @@ const still = (a, b) => !!a && !!b && a.turns === b.turns;
 // A press through the KVM (st.kvm). `before`: the apps in the last reading known to be from before it landed. `ended`: those that have
 // ended since, missing until a look has read it. `late`: it can still land. `landed`: macOS counted it. `seen`: a reading that may be
 // from before it landed. `until`: what is seen later is not put down to it. `gone`: its box is gone. `told`: and that was said to be its doing.
+// `doubt`: of those that ended, the ones that may have done so before it landed. `unread`: what it did was not read in time.
 // It is open for as long as its outcome is not final.
 const open = (press) => !!press && (!press.ended || !!press.late);
 const LANDS = 10 * MIN, ATTEMPT = 16 * MIN; // how long a press can take to land, and an attempt in all (memory-box-kvm.mjs)
 const listed = (apps) => apps.map(({ app, pid, started }) => ({ app, pid, started }));
+const doubted = (press) => (press.landed && press.doubt?.length ? `whether ${and(press.doubt)} ended before that press reached this Mac is not known` : '');
 const kvmPressed = (st, now) => !!st.kvm && now - Date.parse(st.kvm.at) < 24 * HOUR;
 
 /** The events that the agent has yet to hear of: of each kind and app at most one message an hour. */
@@ -168,13 +170,22 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
     const known = st.kvm.ended ?? [], fresh = [...new Set(st.kvm.before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app))].filter((app) => !known.includes(app));
     st.kvm.ended = [...known, ...fresh];
     if (!fresh.length) return;
+    const last = st.kvm.seen?.apps, unsure = (app) => !st.kvm.landed || (last && st.kvm.before.some((x) => x.app === app && !same(last, x))); // `last`: read while the press had not arrived, or just as it did
+    st.kvm.doubt = [...(st.kvm.doubt ?? []), ...fresh.filter(unsure)];
     st.kvm.noticed = iso(now);
     if (st.kvm.told) { // or one message would say both that an app still ran and that it ended
       st.events = st.events.filter((e) => e.key !== 'closed');
       for (const k of ['closed', 'closedWith']) delete st[k];
     }
     const ended = st.events.some((e) => e.key === 'ended') ? st.kvm.ended : fresh; // an event not yet told is replaced, so its apps are named again
-    event('ended', `${and(ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}. That box ${after.boxes.includes(st.kvm.id) ? 'is still open, and Housesitter will not press it through the KVM again' : 'is gone'}.${st.kvm.landed ? '' : ' Whether that press reached this Mac is not known.'} Please see whether ${ended.length > 1 ? 'they have' : 'it has'} to be started again.`);
+    event('ended', `${and(ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}. That box ${after.boxes.includes(st.kvm.id) ? 'is still open, and Housesitter will not press it through the KVM again' : 'is gone'}.${st.kvm.landed ? '' : ' Whether that press reached this Mac is not known.'}${doubted(st.kvm) ? ` ${doubted(st.kvm).replace('w', 'W')}.` : ''} Please see whether ${ended.length > 1 ? 'they have' : 'it has'} to be started again.`);
+    recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
+  };
+  // Read too late to be put down to the press, or not at all.
+  const unread = (after, seen) => {
+    const press = st.kvm, lists = [seen, after?.boxes].filter(Boolean), missing = after ? [...new Set(press.before.filter((x) => !same(after.apps.at(-1), x)).map((x) => x.app))] : [];
+    Object.assign(press, { unread: true, noticed: iso(now), gone: press.gone || lists.some((l) => !l.includes(press.id)) });
+    event('unread', `Housesitter ${press.landed ? 'pressed' : 'may have pressed'} the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(press.at))}, and what that did could not be read in time.${missing.length ? ` ${and(missing)} ${missing.length > 1 ? 'have' : 'has'} ended since, which can have another cause.` : ''}${press.gone ? ' That box is gone.' : lists.length ? ' That box is still open, and Housesitter will not press it through the KVM again.' : ''} Please see whether an app has to be started again.`);
     recordIncident(state, { at: iso(now), kind: 'memory', evidence: st.events.at(-1).line });
   };
   const closed = (doubt, viaKvm) => {
@@ -205,7 +216,7 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
   const inTime = follows && now < Date.parse(press.until);
   if (after && notYet) Object.assign(press, { late: true, ended: press.ended ?? [], seen: { apps: listed(after.apps.at(-1)), boxes: after.boxes } });
   else if (follows && (after || !inTime)) {
-    if (inTime) judge(after);
+    if (inTime) judge(after); else if (!press.ended) unread(after, seen);
     press.ended ??= [];
     if (stuck && inTime) press.late = true; else { delete press.late; delete press.seen; }
     const there = after?.boxes.includes(press.id) && (seen ?? after.boxes).includes(press.id);
@@ -254,6 +265,7 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
           r = lost ? { no: 'whether that press arrived is not known, so the KVM was not used' }
             : !kvm ? { no: 'this Mac has no KVM in the config' }
             : st.kvm?.id === id && st.kvm.ended?.length ? { no: `${and(st.kvm.ended)} ended after the last press through the KVM; no KVM input was sent` }
+            : st.kvm?.id === id && st.kvm.unread ? { no: 'what the last press through the KVM did could not be read in time; no KVM input was sent' }
             : stuck !== null || open(st.kvm) ? { no: 'the last press through the KVM is not over; no KVM input was sent' }
             : !before ? { no: 'the apps could not be read first, so whether they still run after it could not be told; no KVM input was sent' }
               : await throughKvm(before);
@@ -410,7 +422,8 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
     shown.push(...up.map((b) => [`box ${b.id}`, b.since]));
   }
   button();
-  if (st.kvm?.ended?.length && recent(st.kvm.noticed)) { out.push(`${and(st.kvm.ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}${st.kvm.landed ? '' : ', and whether that press reached this Mac is not known'}`); shown.push(['ended', st.kvm.noticed]); }
+  if (st.kvm?.ended?.length && recent(st.kvm.noticed)) { out.push(`${and(st.kvm.ended)} ended after Housesitter pressed the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}${st.kvm.landed ? '' : ', and whether that press reached this Mac is not known'}${doubted(st.kvm) && `; ${doubted(st.kvm)}`}`); shown.push(['ended', st.kvm.noticed]); }
+  if (st.kvm?.unread && recent(st.kvm.noticed)) { out.push(`Housesitter ${st.kvm.landed ? 'pressed' : 'may have pressed'} the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}, and what that did could not be read in time`); shown.push(['unread', st.kvm.noticed]); }
   if (recent(st.kvm?.at) && open(st.kvm) && !st.kvm.ended?.length) out.push(`Housesitter began to press the close button of macOS's memory box through the KVM at ${hhmm(Date.parse(st.kvm.at))}, and whether the apps still run is not known yet`);
   if (recent(st.closed) && !out.length) { out.push(`it ran out of memory at ${hhmm(Date.parse(st.closed))}; ${st.closedWith ?? (kvmPressed(st, now) ? "macOS's box about it is gone" : 'no app was quit')}`); shown.push(['closed', st.closed]); }
   if (filling(st)) {
