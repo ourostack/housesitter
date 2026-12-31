@@ -321,7 +321,16 @@ def of_asked(body):
             if not line(w["id"], 200) or not (w["tool"] is None or line(w["tool"], 200)) or type(w["until"]) is not int:
                 return None
             leave.append({"id": w["id"], "tool": w["tool"], "until": w["until"]})
-        return {"agent": body["agent"], "asks": asks, "leave": leave}
+        others = []
+        for o in body.get("others") or []:  # an older Mac says nothing of other machines
+            parts = [{"ask": p["ask"], "part": p["part"], "now": p["now"], "next": p["next"]} for p in o["parts"]]
+            if not line(o["id"], 100) or not line(o["name"], 64) or type(o["ago"]) is not int or o["ago"] < 0 or not all(
+                    line(p["ask"], 100) and type(p["part"]) is int and type(p["now"]) is bool and when(p["next"]) for p in parts):
+                return None
+            others.append({"id": o["id"], "name": o["name"], "ago": o["ago"], "parts": parts})
+        if not (body.get("machine") is None or line(body["machine"], 100)):
+            return None
+        return {"agent": body["agent"], "asks": asks, "leave": leave, "machine": body.get("machine"), "others": others}
     except (KeyError, TypeError, AttributeError):
         return None
 
@@ -337,12 +346,13 @@ def hear_asked(body, device, now=None):
         if device not in macs:
             return "check in first"
         said["for"] = load("config.json", {}).get("owner")  # a KVM can be given a new owner, who must never read the last one's
-        # Mostly the same each minute, so the long part is written only when it changes.
+        # Mostly the same each minute, so the long part is written only when it changes. When each other machine was heard is kept with the rest of the times.
+        heard = dict({device: now}, **{device + " " + o["id"]: now - o.pop("ago") for o in said["others"]})
         kept, at = load("asked.json", {}), load("asked-at.json", {})
         now_kept = dict({k: v for k, v in kept.items() if k in macs and v.get("for") == said["for"]}, **{device: said})
         if now_kept != kept:
             save("asked.json", now_kept)
-        save("asked-at.json", dict({k: v for k, v in at.items() if k in macs}, **{device: now}))
+        save("asked-at.json", dict({k: v for k, v in at.items() if k.split(" ")[0] in macs and k.split(" ")[0] != device}, **heard))
     return None
 
 
@@ -351,7 +361,7 @@ def asked_for(now=None):
     One of the owner's that has an agent and doesn't say has no `at`, so nobody takes its silence for nothing."""
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
-    kept, out = load("asked.json", {}), []
+    kept, out, told = load("asked.json", {}), [], []
     for k, mac in macs.items():
         # A Mac that joined Tailscale again has a new address, first heard after the old one's last word. Two Macs of one name were both here.
         said = kept.get(k)
@@ -360,10 +370,39 @@ def asked_for(now=None):
         if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > last for o in macs.values()):
             continue
         if heard:
-            out.append(dict({f: v for f, v in said.items() if f != "for"}, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
+            told.append(dict(said, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
+            out.append(dict({f: told[-1][f] for f in ("agent", "asks", "leave", "mac", "id", "at", "quiet")}))
         elif mac.get("agent") and mac.get("for", owner) == owner:  # one last heard before `for` was kept may be the owner's
             out.append({"agent": mac["agent"], "asks": [], "leave": [], "mac": mac["name"], "id": k, "at": None, "quiet": True})
-    return {"macs": out}
+    return {"macs": out + on_other_machines(told, at, now)}
+
+
+def on_other_machines(told, at, now):
+    """The agent's other machines, as its Macs in `told` last heard them, each in the shape of a Mac that says so itself. One outside Tailscale can't
+    tell this KVM. Only the parts it has are its own word. The rest repeats the Mac that told of it, because the app joins Macs by ask and part."""
+    themselves = {(m["agent"], m.get("machine")): m for m in told}
+    words = {}
+    for m in told:
+        for o in m.get("others", []):
+            own = themselves.get((m["agent"], o["id"]))
+            if not own or own["quiet"]:
+                heard = at.get(m["id"] + " " + o["id"], 0)
+                words.setdefault((m["agent"], o["id"]), []).append((heard, own["mac"] if own else o["name"], m["asks"], o["parts"]))
+    out = []
+    for (agent, machine), all_said in words.items():
+        all_said.sort(key=lambda w: w[0], reverse=True)
+        last, name = all_said[0][:2]
+        asks = {}
+        for heard, _, theirs, parts in all_said:
+            if last - heard > QUIET_MS:
+                continue  # too old to pass for its last word
+            has = {(p["ask"], p["part"]): {"now": p["now"], "next": p["next"]} for p in parts}
+            for a in theirs:
+                if a["id"] not in asks and any(ask == a["id"] for ask, _ in has):
+                    asks[a["id"]] = dict(a, waits=False, parts=[dict(p, who=None if p["done"] else has.get((a["id"], i + 1))) for i, p in enumerate(a["parts"])])
+        if asks:
+            out.append({"agent": agent, "asks": list(asks.values()), "leave": [], "mac": name, "id": machine, "at": last, "quiet": now - last > QUIET_MS})
+    return out
 
 
 def may_control(login, address, run=subprocess.run):

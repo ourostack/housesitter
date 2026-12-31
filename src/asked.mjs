@@ -46,6 +46,7 @@ export function isPaused(saved, beside) {
 export function records(agent, { home = os.homedir(), run = spawnSync } = {}) {
   const sql = `select json_object('t', 'ask', 'b', json(body)) from obligations where json_valid(body) and json_extract(body, '$.status') = 'asked'
 union all select json_object('t', 'task', 'b', json(s.body), 'm', json(a.body)) from scheduled_tasks s left join arc_records a on a.kind = 'job_monitors' and a.id = s.id where s.body like '%Promise-Step: %' and json_valid(s.body) and json_extract(s.body, '$.enabled') and json_extract(s.body, '$.status') in ('active', 'running', 'watching')
+union all select json_object('t', 'other', 'id', id, 'b', json(body)) from arc_records where kind = 'copies_parts' and json_valid(body)
 union all select json_object('t', 'leave', 'b', json(body)) from approvals where json_valid(body)
 union all select json_object('t', 'machine', 'b', json(body)) from runtime_blobs where key = 'machine' and json_valid(body)
 union all select json_object('t', 'pause', 'b', json_object('paused', value = 1, 'at', changed_at_ms)) from control_flags where name = 'paused';`;
@@ -55,7 +56,7 @@ union all select json_object('t', 'pause', 'b', json_object('paused', value = 1,
   const of = (t) => rows.filter((x) => x.t === t);
   const dir = path.join(home, 'AgentBundles', `${agent}.ouro`, 'friends');
   const friends = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => readJson(path.join(dir, f))) : [];
-  return { asks: of('ask').map((x) => x.b), tasks: of('task').map((x) => ({ ...x.b, monitor: x.m })), leave: of('leave').map((x) => x.b), machine: of('machine')[0]?.b ?? null, paused: isPaused(of('pause')[0]?.b, readJson(path.join(path.dirname(ouroDb(agent, home)), 'pause.json'))), friends };
+  return { asks: of('ask').map((x) => x.b), tasks: of('task').map((x) => ({ ...x.b, monitor: x.m })), leave: of('leave').map((x) => x.b), others: of('other').map((x) => ({ ...x.b, id: x.id })), machine: of('machine')[0]?.b ?? null, paused: isPaused(of('pause')[0]?.b, readJson(path.join(path.dirname(ouroDb(agent, home)), 'pause.json'))), friends };
 }
 
 /** The status of the desk card that keeps an ask, from whichever of the agent's desks has the card, the latest word when more than one does. */
@@ -70,19 +71,36 @@ export function cardStatus(card, desks) {
   return found.sort((a, b) => b.at - a.at)[0]?.status ?? null;
 }
 
+/** Adds that a job has `part`, to what `has` already says of it. */
+function hold(has, part, now, next) {
+  const before = has.get(part);
+  has.set(part, { now: now || !!before?.now, next: [next, before?.next].filter(Boolean).sort((a, b) => a - b)[0] ?? null });
+}
+
+/** The unfinished parts of `asks` that the agent's other machines last said they have, and how long ago each was heard. The agent keeps
+ *  their word itself, so one outside Tailscale, which no KVM hears, is told of too. An ouro that keeps none leaves this empty. */
+function othersOf(others, asks, machine, now) {
+  const open = new Set(asks.flatMap((a) => a.parts.flatMap((p, i) => (p.done ? [] : [`${a.id}#${i + 1}`]))));
+  return others.filter((o) => o.id !== machine && o.name && Array.isArray(o.parts)).flatMap((o) => {
+    const has = new Map();
+    for (const p of o.parts) if (open.has(p.step)) hold(has, p.step, p.now === true, p.next_ms ?? null);
+    const parts = [...has].map(([step, who]) => ({ ask: step.slice(0, step.lastIndexOf('#')), part: Number(step.slice(step.lastIndexOf('#') + 1)), ...who }));
+    return parts.length ? [{ id: o.id, name: o.name.replace(/\.local$/i, ''), ago: Math.max(0, now - o.heard_ms), parts }] : [];
+  });
+}
+
 /** What to tell the KVMs, and what to remember for the next look. A part's finish has no time of its own in the records, only
  *  the ask's last change. So `at` is that change for a part seen to finish between two close looks, and `by`, the latest it
  *  can have been, for any other. */
-export function asked({ asks, tasks, leave, machine, paused, friends }, { was = null, now = Date.now(), status = () => null } = {}) {
+export function asked({ asks, tasks, leave, others = [], machine, paused, friends }, { was = null, now = Date.now(), status = () => null } = {}) {
   const owner = ownerOf(friends);
   if (!owner) return { report: null, memory: was };
   const close = !!was && now - was.looked < WATCHED_MS;
   const has = new Map();
   for (const t of tasks) {
-    if ((t.machine_id && machine && t.machine_id !== machine) || !live(t, t.monitor, { paused, now })) continue; // each Mac says only what it does itself
+    if ((t.machine_id && machine && t.machine_id !== machine) || !live(t, t.monitor, { paused, now })) continue; // another machine's jobs are told as it last said them
     for (const part of partsOf(t.prompt)) {
-      const next = t.status === 'active' && t.next_run_ms > now ? t.next_run_ms : null, before = has.get(part);
-      has.set(part, { now: t.status === 'running' || !!before?.now, next: [next, before?.next].filter(Boolean).sort((a, b) => a - b)[0] ?? null });
+      hold(has, part, t.status === 'running', t.status === 'active' && t.next_run_ms > now ? t.next_run_ms : null);
     }
   }
   const memory = { looked: now, asks: {} };
@@ -98,7 +116,7 @@ export function asked({ asks, tasks, leave, machine, paused, friends }, { was = 
     return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', parts };
   });
   const waiting = leave.filter((l) => (l.stage ?? 'pending') === 'pending' && l.expires_at_ms > now).map((l) => ({ id: l.id, tool: l.tool_call?.name ?? null, until: l.expires_at_ms }));
-  return { report: { asks: list, leave: waiting }, memory };
+  return { report: { asks: list, leave: waiting, machine, others: othersOf(others, list, machine, now) }, memory };
 }
 
 /** Reads it all and remembers what it saw in `file`. Null without an owner or if the KVM withdrew permission. */
