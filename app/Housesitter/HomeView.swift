@@ -96,8 +96,9 @@ struct HomeView: View {
                             front(beside: true) { path = [$0] }.frame(width: book.first.width)
                             ZStack {
                                 Wall()
-                                if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id) }
+                                if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id).transition(.opacity) }
                             }
+                            .ouroAnimation(.slow, value: path.last ?? facing) // the house stays, so the Mac beside it fades into the next
                         }
                         .modifier(Sky())
                         .background { Unspoken(hidden: covered).allowsHitTesting(false) }

@@ -1,3 +1,4 @@
+import OuroFeel
 import OuroHXTesting
 import XCTest
 
@@ -161,6 +162,11 @@ import XCTest
     /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
     /// The drag is measured from the app's window: an open Duo counts as turned, and one from the app's own corner moves nothing there.
     func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
+        scrollAboveTheBox(window, in: app)
+        window.tap()
+    }
+
+    func scrollAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         let box = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
         for _ in 0..<4 where window.frame.midY > box.frame.minY - 10 {
@@ -171,7 +177,6 @@ import XCTest
             finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -by)), withVelocity: .default, thenHoldForDuration: 0.3)
         }
         XCTAssertLessThan(window.frame.midY, box.frame.minY, "the window can be scrolled clear of the box")
-        window.tap()
     }
 }
 
@@ -360,6 +365,28 @@ extension DuoTests {
 
 /// The same houses on the shut and the open Duo.
 extension DuoTests {
+    /// Open like a book the house stays, and only the Mac beside it becomes another: its window moves or fades into the next.
+    func testTheMacBesideTheHouseMovesOnToTheNext() throws {
+        // A busy Mac can be too slow to film it, so then it goes again from the start.
+        for take in 1...3 {
+            let hinge = try shutDuo(), app = XCUIApplication()
+            app.launchEnvironment = OuroFeel.injectedRecorderEnvironment ?? [:]
+            openStudio(try launchHouse(app, on: hinge, hour: "13"), in: app)
+            try open(hinge, until: app.buttons["Ask Housesitter"].firstMatch)
+            XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20), "the Mac is beside the house")
+            let garage = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Garage mini'")).firstMatch
+            XCTAssertTrue(garage.waitForExistence(timeout: 20))
+            scrollAboveTheBox(garage, in: app)
+            sleep(3)
+            let feel = OuroFeel(app), moved = feel.picturesMoveOn(for: 3) { garage.tap() }
+            feel.expect(moved)
+            XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 20), "the other Mac didn't open, so nothing was checked")
+            if moved.measures["too slow to tell"] == 0 { return }
+            print("take \(take) was too slow to judge")
+        }
+        XCTFail("too slow to judge three times, so nothing was checked")
+    }
+
     func testHousesOnTheFoldingPhone() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge(), app = XCUIApplication()
