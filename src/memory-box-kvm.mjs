@@ -174,10 +174,10 @@ async function press({ mine, state, kvm, held, clock, pause, log, until, say }) 
 /** Said while macOS shows that the press has not arrived. The watcher looks for these words. */
 export const NOT_YET = 'the press has not reached this Mac, and still can';
 // Why the press `was` is not over by this reading of the Mac, or null. While it can still be sent, only the attempt whose own (`mine`)
-// it is can tell: a click of somebody else's counts as well.
-const notOver = (was, s, now, mine) => (s.down !== false ? 'macOS says that it is down'
-  : !mine && now - was.at < READING ? NOT_YET
-  : s.downs > was.downs || now - was.at >= ON_ITS_WAY ? null : NOT_YET);
+// it is can tell: a click of somebody else's counts as well. Its age is that at the reading, whose answer can come much later.
+const notOver = (was, s, mine) => (s.down !== false ? 'macOS says that it is down'
+  : !mine && !(s.at - was.at >= READING) ? NOT_YET
+  : s.downs > was.downs || s.at - was.at >= ON_ITS_WAY ? null : NOT_YET);
 
 /**
  * Tells the KVM to let go of the mouse button until the press on file is over: macOS has seen it, or it is so old that it must be
@@ -194,7 +194,7 @@ export async function letGo({ mine, state, kvm, held, clock = Date.now, pause = 
       await kvm.button({ button: 'left', down: false, timeoutMs: UP });
       await pause(200);
       const s = await state(0);
-      why = notOver(was, s, clock(), mine);
+      why = notOver(was, s, mine);
       if (!why) { held.clear(was); return null; }
     } catch (e) { why = `letting go failed: ${e.message}`; }
     if (clock() - from >= patience) return why;
@@ -291,7 +291,7 @@ export async function letGoWithKvm(mac, held = heldOn(), state = readState) {
   const was = held.read();
   if (!was) return null;
   if (!mac) {
-    const why = await state(0).then((s) => notOver(was, s, Date.now()), (e) => e.message);
+    const why = await state(0).then((s) => notOver(was, s), (e) => e.message);
     if (!why) held.clear(was);
     return why && `${why}, and this Mac has no KVM in the config, so Housesitter can't let go of it`;
   }

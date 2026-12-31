@@ -18,7 +18,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
     points: [2560 / scale, 1440 / scale], pixels: [2560, 1440], picture: { width: 2560, height: 1440 }, real: { width: 2560, height: 1440 }, pointer: [900, 700],
     box: { id: 7, owner: 'loginwindow', layer: 8, alpha: 1, x: 500, y: 200, w: 392, h: 458 },
     over: [{ id: 1, owner: 'Window Server', layer: 2147483630, alpha: 1, x: 510, y: 210, w: 20, h: 20 }, { id: 2, owner: 'Dock', layer: 20, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }],
-    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, watched: true, random: 0.5, ups: [],
+    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, watched: true, random: 0.5, ups: [], cleared: [],
   };
   m.windows = () => [...m.over, m.box, { id: 3, owner: 'Finder', layer: 0, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }].filter(Boolean).map((w) => ({ ...w }));
   const press = ({ down, timeoutMs, until }) => { arrive(); if (down) m.limits = [timeoutMs, until - m.readAt]; else m.ups.push([m.now, timeoutMs]); m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); if (!m.stalled) m.left(down); };
@@ -27,7 +27,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
   m.logged = [];
   const mac = {
     clock: () => m.now, pause: async (ms) => { m.now += ms; }, log: (action, d) => { m.log.push([action, d.x, d.y]); m.logged.push(d); },
-    held: { read: () => m.held, write: (press) => { at('on file', m); if (m.held) return null; m.held = press; return press; }, clear: (press) => { if (m.held?.at === press.at) m.held = null; } },
+    held: { read: () => m.held, write: (press) => { at('on file', m); if (m.held) return null; m.held = press; return press; }, clear: (press) => { m.cleared.push(press); if (m.held?.at === press.at) m.held = null; } },
     state: async () => {
       m.readings += 1; arrive(); at(`reading ${m.readings}`, m);
       m.readAt = m.now;
@@ -337,13 +337,20 @@ test('an attempt lets go of its own press when that is no longer on file', async
   assert.deepEqual([await m.go(), m.input, m.down], [{}, PRESSED, false]);
 });
 
+test("a reading from while another attempt's press could still be sent does not end it, however late its answer", async () => {
+  const m = desk(), press = { at: 0, downs: 39 };
+  Object.assign(m, { held: press, slow: 5000 });
+  assert.match(await m.letGo(), /has not reached this Mac, and still can/);
+  assert.equal(m.held, press);
+  assert.deepEqual([await m.letGo(), m.held], [null, null]);
+});
+
 test('letting go of one press leaves a newer one on file', async () => {
-  const first = { at: 0, downs: 39 }, newer = { at: 900, downs: 40 }, m = desk({ at: (step, m) => { if (step === 'reading 1') m.held = newer; } });
-  m.held = first;
-  await m.letGo();
-  assert.equal(m.held, newer);
+  const old = { at: -5000, downs: 39 }, first = { at: 0, downs: 39 }, newer = { at: 900, downs: 40 }, m = desk({ at: (step, m) => { if (step === 'reading 1') m.held = newer; } });
+  m.held = old;
+  assert.deepEqual([await m.letGo(), m.held, m.cleared], [null, newer, [old]]);
   const held = heldOn(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-'))), was = held.write(first);
-  await letGoWithKvm(null, held, async () => { held.clear(was); held.write(newer); return { down: false, downs: 40 }; });
+  await letGoWithKvm(null, held, async () => { held.clear(was); held.write(newer); return { at: Date.now(), down: false, downs: 40 }; });
   held.clear(was);
   assert.equal(held.read().at, newer.at);
 });
@@ -374,7 +381,7 @@ test('a press on file outlives the process, also one that cannot be read', async
 
 test('without a KVM in the config, a press on file ends once the button is up and the press has landed or is too old to', async () => {
   const held = heldOn(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-'))), OLD = Date.now() - 601000;
-  const says = (press, s) => { const last = held.read(); if (last) held.clear(last); held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return s; }); };
+  const says = (press, s) => { const last = held.read(); if (last) held.clear(last); held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return { at: Date.now(), ...s }; }); };
   for (const [press, s, why] of [
     [{ at: Date.now(), downs: 40 }, { down: false, downs: 41 }, /has not reached this Mac, and still can/],
     [{ at: Date.now() - 4000, downs: 40 }, { down: false, downs: 40 }, /has not reached this Mac, and still can, and this Mac has no KVM in the config/],
