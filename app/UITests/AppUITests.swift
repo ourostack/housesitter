@@ -718,8 +718,7 @@ private extension XCUIElementQuery {
     func testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose() async throws {
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch(adding: true, ["-looked", "NO"])
-        _ = see("Studio")
-        app.buttons["Studio"].firstMatch.tap()
+        tapAboveTheBox(see("Studio"), in: app)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
 

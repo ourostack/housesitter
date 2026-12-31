@@ -159,7 +159,7 @@ import XCTest
     }
 
     func testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook() {
-        house(4188, ["-hour", "13"], looked: false)
+        house(4193, ["-hour", "13"], looked: false)
         says("3 Macs need a look")
         let empty = button("New Housesitter")
         for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
