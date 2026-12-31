@@ -183,7 +183,7 @@ async function watchKvm(mac) {
     if (r.status !== 0) throw new Refusal('action-failed', `launchctl bootstrap of ${label} failed: ${String(r.stderr).trim() || `exit ${r.status}`}. Run housesitter watch-kvm ${name} --install again, or read the log in ~/Library/Logs`);
     const messages = destination(mac.notify)
       ? `configured to send a message if it's silent for ${silentMin} min and when it's back${test ? ' (TEST messages)' : ''}`
-      : `no ntfy topic configured for this watch, so it cannot notify you; run housesitter adopt ${name} --notify ntfy`;
+      : `no usable ntfy topic configured for this watch, so it cannot reliably notify you; run housesitter adopt ${name} --notify ntfy`;
     say(`✓ this Mac now checks ${name}'s KVM every minute (${label}); ${messages}`);
     return 0;
   }
