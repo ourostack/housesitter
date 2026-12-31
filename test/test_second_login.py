@@ -104,6 +104,8 @@ class TwoLogins:
             self.typed.append((self.who if self.screen == "form" else self.screen, self.buffer))
             if self.screen == "form" and self.buffer != self.words[self.who]:
                 self.screen = self.refusal
+                if self.refusal == "desktop":
+                    self.who = "agent"
             elif self.screen == "form":
                 self.open.add(self.who)
                 if self.who == "second" and self.slow:
@@ -320,6 +322,78 @@ class WhenItGoesWrong(Base):
         self.tick()
         self.assertEqual(self.mac.typed, [], "somebody else opening it says nothing about this password")
 
+    def test_the_agents_desktop_is_no_proof_that_the_password_worked(self):
+        self.mac.words["second"], self.mac.refusal = "changed since", "desktop"
+        self.restarted()
+        self.tick()
+        self.mac.open.add("second")
+        self.tick()
+        self.mac.restart("boot-3")
+        self.tick()
+        self.assertEqual(self.mac.typed, [])
+        self.assertIn("never typed again", self.status()["text"])
+
+    def test_a_login_that_opens_after_the_way_back_is_neither_told_nor_a_refused_password(self):
+        self.restarted()
+        st = {"user": "dad", "boot": "boot-2", "bound": [W.second_stamp(), "this-mac"], "phase": "away", "since": self.now, "started": self.now,
+              "goes": 1, "typed": True, "unproven": True, "refused_cred": W.second_cred(), "fail": "it didn't open in time"}
+        for opens in (True, False):
+            with self.subTest(opens=opens):
+                W.save("second.json", st)
+                self.now = st["started"]
+                self.mac.open.discard("second")
+                self.tick()
+                self.assertEqual(self.said, [], "it may still be opening")
+                if opens:
+                    self.mac.open.add("second")
+                for _ in range(20):
+                    self.tick()
+                self.assertEqual(self.status()["state"], "open" if opens else "failed")
+                self.assertEqual("refused_cred" in W.load("second.json", {}), not opens)
+                self.assertEqual(len(self.said), 0 if opens else 1)
+        self.assertNotIn("tries again", self.said[0][1])
+
+    def test_the_agents_password_is_typed_once_even_if_the_kvm_fails_halfway(self):
+        self.restarted()
+        typed, real = [], W.type_password
+
+        def halfway(kvmd, pw):
+            if pw == WORDS["agent"]:
+                typed.append(pw)
+                raise OSError("the KVM stopped answering")
+            real(kvmd, pw)
+        with patch.object(W, "type_password", halfway):
+            for _ in range(5):
+                self.tick()
+        self.assertEqual(len(typed), 1)
+
+    def test_a_menu_click_that_fails_counts_as_a_try(self):
+        self.restarted()
+        with patch.object(self.mac, "post", side_effect=OSError("no answer")):
+            for _ in range(4):
+                self.tick()
+        self.assertEqual(self.status()["state"], "failed")
+
+    def test_check_ins_that_stop_while_away_are_told_after_an_earlier_wait_was(self):
+        self.mac.dead_row = "second"
+        self.restarted()
+        for _ in range(33):
+            self.tick(idle=5)
+        self.assertEqual(len(self.said), 1)
+        self.tick()
+        self.assertTrue(W.second_out())
+        self.now += 31 * MIN
+        W.second_tick(self.CFG, self.mac, now=self.now, grab=self.mac.frame)
+        self.assertEqual(len(self.said), 2)
+
+    def test_a_clock_set_back_while_away_does_not_stall_it(self):
+        self.died(typed=True)
+        self.mac.who, self.mac.open = "second", {"agent", "second"}
+        self.now -= 600 * MIN
+        self.tick()
+        self.tick()
+        self.assertEqual((self.mac.screen, self.mac.who), ("desktop", "agent"))
+
     def test_the_agents_own_refused_password_is_typed_once_on_the_way_back(self):
         self.mac.words["agent"] = "changed since"
         self.restarted()
@@ -366,6 +440,21 @@ class AnotherMacOrPerson(Base):
         W.watch_check({"by": "laptop"}, st, self.now, "ssh", self.CFG)
         self.assertEqual(st["session"]["mac"], "this-mac")
         self.assertEqual(self.tick()["phase"], "next")
+
+    def test_two_computers_that_report_are_named_with_what_to_do(self):
+        self.tick()
+        st, other = self.state(), dict(self.mac.report(120), mac="a-laptop")
+        st["session"]["by"] = "mini"
+        W.watch_check({"by": "laptop", "session": other}, st, self.now, "ssh", self.CFG)
+        W.watch_check({"by": "mini", "session": self.mac.report(120)}, st, self.now, "ssh", self.CFG)
+        said = W.second_status(self.CFG, st, self.now)
+        self.assertEqual(said["state"], "not-ready")
+        self.assertRegex(said["text"], "goes by mini.*ignores laptop")
+        self.assertIn("watch-kvm mini --uninstall", said["fix"])
+        W.watch_check({"by": "mini", "stop": True}, st, self.now, "ssh", self.CFG)
+        W.watch_check({"by": "laptop", "session": other}, st, self.now, "ssh", self.CFG)
+        self.assertEqual(st["session"]["mac"], "a-laptop")
+        self.assertNotIn("not", st["session"])
 
     def test_a_different_person_needs_their_own_lessons_and_password(self):
         self.tick()
@@ -498,6 +587,44 @@ class OneAtATime(Base):
             self.mac.screen, self.mac.who = "desktop", "agent"
             self.tick()
             self.assertTrue(self.ask("screenshot")["ok"], "the agent's desktop is back")
+
+    def stuck_there(self):
+        self.mac.dead_row = "second"
+        self.restarted()
+        for _ in range(6):
+            self.tick()
+
+    def test_turning_it_off_or_naming_somebody_else_keeps_the_other_desktop_private(self):
+        for cfg in ({"name": "mini"}, dict(self.CFG, second_login="mum")):
+            with self.subTest(cfg=cfg), patch.object(W, "handle_op", return_value={"ok": True}):
+                self.setUp()
+                self.stuck_there()
+
+                def turn(mac, front):
+                    self.now += MIN
+                    self.mac.screen, self.mac.who = "desktop", front
+                    st = self.state()
+                    W.watch_check({"by": "mini", "session": dict(self.mac.report(120), mac=mac)}, st, self.now, "ssh", cfg)
+                    if cfg.get("second_login"):
+                        W.second_tick(cfg, self.mac, now=self.now, grab=self.mac.frame)
+                    else:
+                        W.second_off(self.state(), lambda m: None)
+                turn("this-mac", "second")
+                turn("a-laptop", "agent")
+                self.assertFalse(self.ask("screenshot", cfg)["ok"])
+                if not cfg.get("second_login"):
+                    self.assertFalse(os.path.exists(os.path.join(W.HOME, "second-login.cred")), "the password goes at once")
+                turn("this-mac", "agent")
+                self.assertTrue(self.ask("screenshot", cfg)["ok"])
+                self.assertEqual(os.path.exists(os.path.join(W.HOME, "second.json")), bool(cfg.get("second_login")))
+
+    def test_a_restart_the_boot_watch_proves_ends_the_block(self):
+        self.stuck_there()
+        for phase, blocked in (("starting", True), ("proved", False)):
+            with patch.object(W, "boot_tick", return_value=({"restart": {"phase": phase}}, None, None)), \
+                    patch.object(W, "usb_last_enum", return_value=0), patch.object(W, "hdmi_mode", return_value=None):
+                W.boot_watch(self.CFG, self.mac, lambda m: None, self.now)
+            self.assertEqual(W.second_out(), blocked)
 
     def test_its_password_is_never_typed_for_an_agent(self):
         got = self.ask("type_secret", name="second-login", prompt="a prompt", seen="1:x")
