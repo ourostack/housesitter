@@ -159,19 +159,22 @@ private struct ThingView: View {
 
     @ViewBuilder private func part(_ part: Wanted.Part, of thing: Wanted.Thing) -> some View {
         if !part.done, let open = chat(thing, part) {
-            Button(action: open) { line(part, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
+            Button(action: open) { line(part, old: thing.keepers.allSatisfy(\.quiet), opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
         } else {
-            line(part)
+            line(part, old: thing.keepers.allSatisfy(\.quiet))
         }
     }
 
-    private func line(_ part: Wanted.Part, opens: Bool = false) -> some View {
+    private func line(_ part: Wanted.Part, old: Bool, opens: Bool = false) -> some View {
         let house = Paint(scheme)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: part.done ? "checkmark.circle.fill" : part.who.isEmpty ? "circle.dashed" : "circle").foregroundStyle(house.soft).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(part.text).foregroundStyle(part.done ? house.soft : house.ink)
                 Text(part.how(fleet.macs))
+                if let wait = part.wait {
+                    Text(thingWait(wait, old: old))
+                }
             }
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             if opens { Image(systemName: "bubble.left").foregroundStyle(.tint).accessibilityHidden(true) }
@@ -179,6 +182,13 @@ private struct ThingView: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(minHeight: opens ? 44 : 0).contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+
+    private func thingWait(_ wait: Wanted.Wait, old: Bool) -> String {
+        let summary = (old ? "Last reported: " : "") + wait.summary
+        guard let since = wait.since else { return summary + ". Start time not recorded" }
+        if since > Date() { return summary + ". Recorded time is ahead of this phone’s clock" }
+        return summary + ". Since \(since.formatted(date: .abbreviated, time: .shortened)) (\(since.ago))"
     }
 
     /// Opens the chat with Housesitter, or nil when none can be reached.
@@ -225,7 +235,7 @@ private extension Wanted.Holder {
         let who = agent.name.typeset, place = "on \(macs.title(of: agent.mac))"
         if agent.quiet { return "\(who) had it \(place)" + (includeAge ? ", \(agent.since)" : "") }
         if now { return "\(who) is on it, \(place)" }
-        return next.map { "\(who) continues \($0.said), \(place)" } ?? "\(who) continues when what it waits for is ready, \(place)"
+        return next.map { "\(who) continues \($0.said), \(place)" } ?? "\(who) is listed, with no next time recorded, \(place)"
     }
 }
 

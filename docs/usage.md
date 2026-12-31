@@ -119,7 +119,7 @@ housesitter power-cycle <mac> --attended  you have looked: skip the frozen-deskt
 housesitter ls <mac>                     the Mac as state + the actions available now (Ouro Reins)
 housesitter do <mac> <action> ['<json>'] run one; refusals: action-unavailable, input-invalid, action-failed
 housesitter forget <mac> --yes           wipe the secrets from the KVM and stop the sitter
-housesitter peer send <text> [--re <id>] [--as <sender>] [--op root-key|seal-secret|signin] [--now]
+housesitter peer send <text> --why <reason> [--re <id>] [--as <sender>] [--op root-key|seal-secret|signin] [--now]
                                          Ouroboros to Housesitter, the agent on the KVM: free text through a secret gist,
                                          sent at once (only GitHub's rate limit can make it wait)
 housesitter peer authorize <mac> [--by <you>] [--ops root-key,seal-secret,signin] [--quote "<your words>"]

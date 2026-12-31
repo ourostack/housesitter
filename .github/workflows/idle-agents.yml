@@ -1,10 +1,10 @@
 name: Idle agents
-# What build-sweep removes of agents that sit idle, on a Mac's own file system, lsof and ps: made-up files only, plus output
+# What build-sweep removes of agents that sit idle, and the hourly compression of Agency logs, on a Mac's own file system, lsof and ps: made-up files only, plus output
 # Xcode, SwiftPM and Cargo make there. And that the hourly update adds Shepherd, which asks a real launchd. The same tests, without those builds, run on Linux in CI.
 on:
   push:
     branches: [main]
-    paths: &paths [src/idle-agents.mjs, src/session-images.mjs, test/session-images.test.mjs, src/disk-prune.mjs, test/idle-agents.test.mjs, src/shepherd-job.mjs, test/shepherd-job.test.mjs, bin/housesitter.mjs, .github/workflows/idle-agents.yml]
+    paths: &paths [src/idle-agents.mjs, src/session-images.mjs, test/session-images.test.mjs, src/disk-prune.mjs, test/idle-agents.test.mjs, test/disk-prune.test.mjs, src/shepherd-job.mjs, test/shepherd-job.test.mjs, bin/housesitter.mjs, .github/workflows/idle-agents.yml]
   pull_request:
     paths: *paths
   workflow_dispatch:
@@ -26,3 +26,4 @@ jobs:
       - run: node --test --test-reporter=spec test/idle-agents.test.mjs test/session-images.test.mjs test/shepherd-job.test.mjs
         env:
           REAL_BUILDS: '1'
+      - run: node --test --test-reporter=spec --test-name-pattern='Agency log' test/disk-prune.test.mjs

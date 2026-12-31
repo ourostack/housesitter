@@ -35,6 +35,16 @@ import XCTest
         see("What you asked for").tap()
         _ = see("Needs you")
         save("What you asked for")
+        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+        for _ in 0..<8 where !(garden.exists && garden.isHittable) { app.swipeUp() }
+        XCTAssertTrue(garden.exists && garden.isHittable)
+        garden.tap()
+        let review = see("Waiting: a review of the invitation")
+        XCTAssertTrue(review.label.contains("Since"), review.label)
+        _ = see("No one is listed for this")
+        _ = see("Waiting: a person to confirm the date. Start time not recorded")
+        _ = see("Wait ended: the sample review finished")
+        save("Recorded waits: reasons, starts and a completed dependency")
 
         // The moments before an answer and without one, which everybody meets and whoever builds it seldom does (ouro-ui-apple#744).
         start()
