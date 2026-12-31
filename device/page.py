@@ -422,16 +422,21 @@ def asked_for(now=None):
 
 def current_macs(macs, kept, at, owner, health=False):
     """Known identities survive a rejoin; older clients use their name, agent and recorded presence."""
-    out, last = {}, {}
+    out, last, identities = {}, {}, {}
     for k, mac in macs.items():
         said = kept.get(k)
         heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
         last[k] = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
+        if mac.get("mac_id"):
+            identities.setdefault((mac["name"], mac.get("agent")), set()).add(mac["mac_id"])
     rank = {k: ((m["at"], last[k]) if health else (last[k], m["at"])) + (m.get("since", 0), k) for k, m in macs.items()}
     for k, mac in macs.items():
         def replaces(key, other):
             if mac.get("mac_id") and other.get("mac_id"):
                 return mac["mac_id"] == other["mac_id"] and rank[key] > rank[k]
+            # A legacy address cannot pick between known same-name installations.
+            if mac.get("mac_id") and len(identities[(mac["name"], mac.get("agent"))]) > 1:
+                return False
             return (other["name"], other.get("agent")) == (mac["name"], mac.get("agent")) and other.get("since", 0) > last[k]
         if not any(replaces(key, other) for key, other in macs.items()):
             out[k] = mac
