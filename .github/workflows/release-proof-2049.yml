@@ -1,0 +1,47 @@
+name: Disposable release comparison 2049
+on:
+  push:
+    branches: [lane/devbox-housesitter-2049-r4d9588b85437b373fa289a0c]
+    paths: [.github/workflows/release-proof-2049.yml, scripts/release-proof-2049.mjs]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: ${{ matrix.tag }} ${{ matrix.mode }}
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tag: v0.6.309, mode: deploy }
+          - { tag: v0.6.310, mode: logs }
+          - { tag: v0.6.311, mode: cli }
+          - { tag: v0.6.312, mode: deploy }
+          - { tag: v0.6.312, mode: logs }
+          - { tag: v0.6.312, mode: cli }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Install published release into an isolated prefix
+        shell: bash
+        run: |
+          prefix=$(mktemp -d "$RUNNER_TEMP/consumer.XXXXXX")
+          echo "HOME=$prefix" >> "$GITHUB_ENV"
+          echo "RELEASE_PACKAGE=$prefix/lib/node_modules/@ouro.bot/housesitter" >> "$GITHUB_ENV"
+          echo "PROOF_OUTPUT=$RUNNER_TEMP/result.jsonl" >> "$GITHUB_ENV"
+          HOME="$prefix" npm_config_cache="$prefix/cache" npm install -g --prefix "$prefix" "github:ourostack/housesitter#${{ matrix.tag }}"
+          "$prefix/bin/housesitter" --version | tee "$RUNNER_TEMP/installed-version.txt"
+          test "$("$prefix/bin/housesitter" --version)" = "${TAG#v}"
+        env:
+          TAG: ${{ matrix.tag }}
+      - name: Exercise installed release with synthetic data
+        run: node scripts/release-proof-2049.mjs "${{ matrix.mode }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: comparison-${{ matrix.tag }}-${{ matrix.mode }}
+          path: |
+            ${{ runner.temp }}/result.jsonl
+            ${{ runner.temp }}/installed-version.txt
