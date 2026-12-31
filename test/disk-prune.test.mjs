@@ -12,7 +12,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenAmong, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -2258,7 +2258,7 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
     agency: [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }], openFiles: ['/l/a/open.log'],
   });
   d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }];
-  d.gzipLog = (f) => { if (f === '/l/a/open.log') throw new Error('a process has it open'); log.gz.push(f); return GIB; };
+  d.gzipLogs = (files) => new Map(files.map((f) => (f === '/l/a/open.log' ? [f, { error: 'a process has it open' }] : (log.gz.push(f), [f, { saved: GIB }]))));
   d.junk = () => ['/code/junk'];
   d.openFresh = (x) => x === '/l/a/open.log';
   d.laneBuildOutputs = () => [{ dir: '/lane/engine/target', runDir: '/lane', alive: false }];
@@ -2276,24 +2276,103 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
 test('the Agency log stage takes the biggest logs first and ends at its own budget', async () => {
   const { d, log } = fake({});
   d.agencyLogs = () => [{ path: '/l/small.log', size: 1 }, { path: '/l/big.log', size: GIB }, { path: '/l/mid.log', size: 5 }];
-  d.gzipLog = (f) => { log.gz.push(f); return 1; };
-  await pass({ force: true, t: { safeMode: true } }, d);
-  assert.deepEqual(log.gz.filter((x) => x.startsWith('/l/')), ['/l/big.log', '/l/mid.log', '/l/small.log']);
-  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLog = (f) => { g.log.gz.push(f); return 1; };
+  const batches = [], gzipLogs = (files) => { batches.push(files); return new Map(files.map((f) => [f, { saved: 1 }])); };
+  d.gzipLogs = gzipLogs;
+  await pass({ force: true, t: { safeMode: true, agencyLogBatch: 2 } }, d);
+  assert.deepEqual(batches, [['/l/big.log', '/l/mid.log'], ['/l/small.log']]);
+  batches.length = 0;
+  await pass({ force: true, t: { safeMode: true, agencyLogBatchBytes: 5 } }, d);
+  assert.deepEqual(batches, [['/l/big.log'], ['/l/mid.log'], ['/l/small.log']], 'a log over the limit goes alone');
+  batches.length = 0;
+  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLogs = gzipLogs;
   await pass({ force: true, t: { safeMode: true, agencyLogBudget: -1 } }, g.d);
-  assert.deepEqual(g.log.gz.filter((x) => x.startsWith('/l/')), [], 'a spent budget leaves the rest for the next pass');
+  assert.deepEqual(batches, [], 'a spent budget leaves the rest for the next pass');
 });
 
-test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
+// Quiet logs in a made-up home, biggest first, and the paths each lsof was asked about.
+function quietLogs(count, { openAmong = realOpenAmong } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-logs-')), dir = path.join(home, '.local/agency/logs/session_1'), asked = [];
+  fs.mkdirSync(dir, { recursive: true });
+  const old = new Date(NOW - 3 * DAY);
+  const files = Array.from({ length: count }, (_, i) => {
+    const f = path.join(dir, `${String(i).padStart(3, '0')}.log`);
+    fs.writeFileSync(f, `line ${i}\n`.repeat(2000)); fs.utimesSync(f, old, old);
+    return f;
+  });
+  const deps = realDiskDeps({ home, openFresh: () => { throw new Error('one lsof per log'); }, openAmong: (list) => { asked.push(list); return openAmong(list, asked.length); } });
+  return { dir, files, asked, deps, names: () => fs.readdirSync(dir).sort(), done: () => fs.rmSync(home, { recursive: true }) };
+}
+
+test('Agency logs: a pass over many quiet logs runs lsof a handful of times, and a log opened while its batch is compressed is kept', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+  let fd = null;
+  const q = quietLogs(120, { openAmong: (list, n) => { if (n === 2) fd = fs.openSync(q.files[7], 'r'); return realOpenAmong(list); } });
+  try {
+    const { d } = fake({});
+    Object.assign(d, { agencyLogs: q.deps.agencyLogs, gzipLogs: q.deps.gzipLogs, dropLogTemps: q.deps.dropLogTemps });
+    await pass({ force: true, t: { safeMode: true } }, d);
+    assert.ok(q.asked.length <= 4, `${q.asked.length} runs of lsof for 120 logs`);
+    assert.deepEqual(q.names(), q.files.map((f, i) => path.basename(f) + (i === 7 ? '' : '.gz')), 'only the opened log is as it was, with no copy beside it');
+  } finally { if (fd !== null) fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: a log that is open at the start is not compressed, and realOpenAmong knows it by another name', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(3), other = path.join(path.dirname(q.dir), 'other-name');
+  fs.linkSync(q.files[1], other);
+  const fd = fs.openSync(other, 'r');
+  try {
+    const r = q.deps.gzipLogs(q.files);
+    assert.match(r.get(q.files[1]).error, /open/);
+    assert.deepEqual(q.names(), ['000.log.gz', '001.log', '002.log.gz']);
+    assert.equal(realOpenAmong([q.files[1], path.join(q.dir, 'gone.log')]), null, 'a list lsof could not read whole gives no answer');
+  } finally { fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: when lsof gives no answer before the swap, every log of the batch stays and no copy is left', () => {
+  const q = quietLogs(3, { openAmong: (list, n) => (n === 1 ? () => false : null) });
+  const r = q.deps.gzipLogs(q.files);
+  assert.ok(q.files.every((f) => r.get(f).waiting && r.get(f).unanswered));
+  assert.deepEqual(q.names(), ['000.log', '001.log', '002.log']);
+  q.done();
+});
+
+test('Agency logs: what was compressed when time ran out is swapped in, and the rest waits', () => {
+  const q = quietLogs(3, { openAmong: () => () => false });
+  let asked = 0;
+  const r = q.deps.gzipLogs(q.files, { stop: () => ++asked > 2 });
+  assert.deepEqual(q.files.map((f) => Boolean(r.get(f).waiting)), [false, false, true]);
+  assert.deepEqual(q.names(), ['000.log.gz', '001.log.gz', '002.log']);
+  q.done();
+});
+
+test('Agency logs: a dry run asks lsof once and changes nothing', () => {
+  const q = quietLogs(3, { openAmong: () => (f) => f.endsWith('001.log') });
+  const r = q.deps.gzipLogs(q.files, { dry: true });
+  assert.deepEqual(q.files.map((f) => Boolean(r.get(f).error)), [false, true, false]);
+  assert.equal(q.asked.length, 1);
+  assert.deepEqual(q.names(), ['000.log', '001.log', '002.log']);
+  q.done();
+});
+
+test('Agency logs: a copy a killed pass left goes once it is a day old', () => {
+  const q = quietLogs(1), left = `${q.files[0]}.gz.123.tmp`;
+  fs.writeFileSync(left, 'x'); fs.writeFileSync(path.join(q.dir, 'mine.tmp'), 'x');
+  q.deps.dropLogTemps(Date.now() - DAY);
+  assert.ok(fs.existsSync(left), 'a fresh one may belong to a running pass');
+  q.deps.dropLogTemps(Date.now() + 1000);
+  assert.deepEqual(q.names(), ['000.log', 'mine.tmp']);
+  q.done();
+});
+
+test('Agency logs, on real files: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-logs-'));
   const sd = path.join(h, '.local/agency/logs/session_1'); fs.mkdirSync(sd, { recursive: true });
   const old = new Date(NOW - 3 * DAY), f = path.join(sd, 'a.log');
   fs.writeFileSync(f, 'line\n'.repeat(5000), { mode: 0o640 }); fs.utimesSync(f, old, old);
   fs.writeFileSync(path.join(sd, 'new.log'), 'x'); fs.writeFileSync(path.join(sd, 'keep.txt'), 'y'); fs.utimesSync(path.join(sd, 'keep.txt'), old, old);
-  const d = realDiskDeps({ home: h, openFresh: () => false });
+  const d = realDiskDeps({ home: h, openAmong: () => () => false });
   const found = d.agencyLogs(NOW - DAY);
   assert.deepEqual(found.map((x) => x.path), [f]);
-  d.gzipLog(f);
+  d.gzipLogs([f]);
   assert.equal(fs.existsSync(f), false);
   assert.equal(fs.statSync(`${f}.gz`).mtimeMs, old.getTime());
   assert.equal(fs.statSync(`${f}.gz`).mode & 0o777, 0o640);
@@ -2301,24 +2380,17 @@ test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byt
   fs.rmSync(h, { recursive: true });
 });
 
-test('safeMode fails closed when no fresh lsof is available, and gzipLog never overwrites a .gz or a log that changed', () => {
-  const { d, log } = fake({});
-  d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }];
-  d.gzipLog = (f) => { if (!d.openFresh) throw new Error('no fresh scan'); log.gz.push(f); return GIB; };
-  return pass({ force: true, t: { safeMode: true } }, d).then(() => {
-    assert.deepEqual(log.gz, [], 'no openFresh: counted as open');
-    const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-gz-'));
-    const f = path.join(h, 'a.log'); fs.writeFileSync(f, 'data\n'.repeat(100));
-    fs.writeFileSync(`${f}.gz`, 'other');
-    const rd = realDiskDeps({ home: h, openFresh: () => false });
-    assert.throws(() => rd.gzipLog(f), /already exists/);
-    assert.equal(fs.readFileSync(`${f}.gz`, 'utf8'), 'other');
-    assert.ok(fs.existsSync(f));
-    fs.rmSync(h, { recursive: true });
-  });
+test('Agency logs: a .gz that is already there is never overwritten', () => {
+  const q = quietLogs(1, { openAmong: () => () => false }), gz = `${q.files[0]}.gz`;
+  fs.writeFileSync(gz, 'other');
+  assert.match(q.deps.gzipLogs(q.files).get(q.files[0]).error, /already exists/);
+  assert.equal(fs.readFileSync(gz, 'utf8'), 'other');
+  assert.deepEqual(q.names(), ['000.log', '000.log.gz']);
+  assert.equal(q.asked.length, 0, 'and lsof is not asked about it');
+  q.done();
 });
 
-test('safeMode leaves gh cache alone; realOpenFresh fails closed; gzipLog keeps a log that changed during the open scan', async () => {
+test('safeMode leaves gh cache alone; realOpenFresh fails closed; an Agency log is kept when it changed during the open scan', async () => {
   const { d, log } = fake({ ghOld: [{ path: '/h/.cache/gh/00/x', size: GIB }] });
   await pass({ force: true, t: { safeMode: true } }, d);
   assert.ok(!log.cache.includes('/h/.cache/gh/00/x'));
@@ -2326,13 +2398,10 @@ test('safeMode leaves gh cache alone; realOpenFresh fails closed; gzipLog keeps 
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-race-'));
   const f = path.join(h, 'a.log'); fs.writeFileSync(f, 'data\n'.repeat(100));
   let calls = 0;
-  const rd = realDiskDeps({ home: h, openFresh: () => { if (++calls === 2) fs.appendFileSync(f, 'late write\n'); return false; } });
-  assert.throws(() => rd.gzipLog(f), /changed while compressing/);
+  const rd = realDiskDeps({ home: h, openAmong: () => { if (++calls === 2) fs.appendFileSync(f, 'late write\n'); return () => false; } });
+  assert.match(rd.gzipLogs([f]).get(f).error, /changed while compressing/);
   assert.ok(fs.existsSync(f) && !fs.existsSync(`${f}.gz`) && fs.readdirSync(h).length === 1, 'log kept, no gz, no temp left');
   assert.match(fs.readFileSync(f, 'utf8'), /late write/);
-  const rd2 = realDiskDeps({ home: h, openFresh: () => true });
-  assert.throws(() => rd2.gzipLog(f), /open/);
-  assert.ok(fs.existsSync(f));
   fs.rmSync(h, { recursive: true });
 });
 
