@@ -1396,6 +1396,23 @@ test('a first try that was only held does not silence the ordinary notice, but a
   assert.deepEqual(sent, [1, 2], 'it may have arrived the first time');
 });
 
+test('a log that cannot be written does not silence the ordinary notice', async (t) => {
+  const state = stateOf(t), log = path.join(state, 'told.log');
+  fs.mkdirSync(log);
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: undefined });
+  const config = process.env.HOUSESITTER_CONFIG;
+  process.env.HOUSESITTER_CONFIG = path.join(state, 'config.json');
+  t.after(() => { if (config === undefined) delete process.env.HOUSESITTER_CONFIG; else process.env.HOUSESITTER_CONFIG = config; });
+  fs.writeFileSync(process.env.HOUSESITTER_CONFIG, '{}');
+  const delivery = promptDelivery({ state, causes: [], now: T0 + 5 * MIN });
+  let ordinary = 0;
+  await delivery.send(delivery.groups([window(1)])[0], 'Synthetic prompt', async (text, o) => {
+    if (o.actionable) return tell(text, o);
+    ordinary++; return { ok: true };
+  });
+  assert.equal(ordinary, 1);
+});
+
 test('cause and prompt producers share one admission key in either order, with independent recurrence', async (t) => {
   for (const producerFirst of [true, false]) {
     const state = stateOf(t), notices = new Set(), key = 'synthetic-cause:first:incident';

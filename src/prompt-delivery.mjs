@@ -390,6 +390,7 @@ export function runPromptRecipient(program, request, timeoutMs = 20000) {
   });
 }
 
+// `blocked` promises that no deliver request was made: the ordinary notice may follow it.
 export function authorizedPromptTell({ recipient, agent, execute = runPromptRecipient, reserve }) {
   return async (text, { inboundKey } = {}) => {
     const program = recipient?.program;
