@@ -163,9 +163,11 @@ async function press({ state, kvm, held, clock, pause, log, until, say }) {
   } finally { for (const s of signals) process.off(s, stay); }
 }
 
+/** Said while macOS shows that the press has not arrived. The watcher looks for these words. */
+export const NOT_YET = 'the press has not reached this Mac, and still can';
 // Why the press `was` is not over by this reading of the Mac, or null.
 const notOver = (was, s, now) => (s.down !== false ? 'macOS says that it is down'
-  : s.downs > was.downs || now - was.at >= ON_ITS_WAY ? null : 'the press has not reached this Mac, and still can');
+  : s.downs > was.downs || now - was.at >= ON_ITS_WAY ? null : NOT_YET);
 
 /**
  * Tells the KVM to let go of the mouse button until the press on file is over: macOS has seen it, or it is so old that it must be
@@ -271,6 +273,8 @@ const ask = async (...args) => {
   const r = await run(process.execPath, [PROGRAM, ...args], { timeoutMs: 15 * 60000, env: { ...process.env, HOUSESITTER_ACTOR: 'housesitter-memory' } });
   try { return JSON.parse(r.stdout); } catch { return { why: `the program that closes it through the KVM gave no answer: ${r.stderr.trim().slice(-200) || r.code}` }; }
 };
+/** Whether a press is on file or an attempt is going on. */
+export const unfinished = (held = heldOn()) => going() || !!held.read();
 /** Asks a process of its own for one press through `mac`'s KVM. */
 export const closeWithKvm = (mac, id) => ask(mac, String(id));
 /** Lets go of the KVM's mouse button if a press is on file. Returns null, or why it may still be down; undefined while an attempt is going on. Without a KVM (`mac` null) it only reads whether the press is over. */

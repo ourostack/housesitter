@@ -10,6 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acted, holdDisabled, renderHold, WONT_STOP_MS } from '../src/hold.mjs';
 import { judgeAgent, parseAgent } from '../src/agent-health.mjs';
+import { heldOn } from '../src/memory-box-kvm.mjs';
+import { WATCH } from '../src/memory.mjs';
 
 const UID = 501;
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'housesitter.mjs');
@@ -108,6 +110,17 @@ test('quiet hold reports a verified stopped Apple job and deploy sees a successf
   assert.equal(parsed.rows[0].unloaded, false);
   const health = judgeAgent({ label: 'bot.ouro.housesitter.hold', a: parseAgent(`\tstate = not running\n\truns = 1\n\tlast exit code = ${result.status}\n`) });
   assert.equal(health.state, 'ok');
+});
+
+test("the memory job stays loaded until its press through the KVM is over", () => {
+  const launchd = { disabledList: {}, jobs: { [WATCH]: stopped } }, hold = () => cli(['--quiet'], launchd, { label: WATCH });
+  heldOn().write({ at: 1, downs: 1 });
+  const waits = hold();
+  assert.equal(waits.status, 0, waits.stderr);
+  assert.match(waits.stdout, /memory: left on for now, because it still lets go of the KVM's mouse button/);
+  assert.doesNotMatch(waits.stdout, /unload it/);
+  heldOn().clear();
+  assert.match(hold().stdout, /memory: .*unload it/);
 });
 
 test('a refused Apple job must be seen stopped, and stay disabled', () => {

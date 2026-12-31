@@ -261,7 +261,7 @@ async function holdCmd() {
   if (labels === null && !dry && !quiet) throw new Refusal('input-invalid', Hold.NO_LIST);
   const unfinished = path.join(Copilot.stateDir(), 'hold.json');
   const asked = Rec.readJson(unfinished, {});
-  const rows = labels ? Hold.holdDisabled(labels, { dry, asked }) : [];
+  const rows = labels ? Hold.holdDisabled(labels, { dry, asked, wait: Memory.waitsFor }) : [];
   const failed = rows.some((r) => r.error);
   const text = labels === null ? Hold.NO_LIST : Hold.renderHold(rows) || Hold.ALL_OFF(rows.length);
   if (dry) {

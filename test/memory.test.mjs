@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pressClose, readPicture, readState, target } from '../src/memory-box-kvm.mjs';
-import { keepWatching, look, lookAtBoxes, lookAtTable, memoryProblems, memoryUsers, QUIET, reading, realDeps, SPEAK, stopWatching, tableOf, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { keepWatching, look, lookAtBoxes, lookAtTable, memoryProblems, memoryUsers, QUIET, reading, realDeps, SPEAK, stopWatching, tableOf, tellAgent, WATCH, watch, watchThisMac } from '../src/memory.mjs';
 import { imageSize } from '../src/keys.mjs';
 import { SCREEN } from '../src/prompts.mjs';
 import { installAgent } from '../src/recovery.mjs';
@@ -345,6 +345,67 @@ test('the outcome of a press that can still land is not final: what a late one e
   }
 });
 
+test('what happens while macOS shows that the press has not arrived is not put down to it', async () => {
+  for (const what of ['app', 'box']) {
+    const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await m.look(0, OPTED);
+    m.held = STILL_CAN;
+    await m.look(1, OPTED);
+    if (what === 'app') delete m.apps.Orca; else m.boxes = [];
+    for (const min of [3, 4]) await m.look(min, OPTED);
+    assert.doesNotMatch(await m.page(4), /ended after|still ran/);
+    m.held = null; // it lands, and does no harm
+    for (const min of [5, 12]) await m.look(min, OPTED);
+    assert.doesNotMatch(m.sent.join() + await m.page(12), /ended after|may have closed it|still ran/);
+    assert.equal(m.asked.length > 1, what === 'app', 'an open box is not barred');
+  }
+});
+
+test('a press that may or may not have arrived: the message says so, never both that an app ran and that it ended, and only for ten minutes', async () => {
+  const LOST = 'letting go failed: timeout';
+  const m = kvmMac(() => ({ why: LOST }));
+  await m.look(0, OPTED);
+  m.held = LOST;
+  m.boxes = [];
+  await m.look(1, OPTED);
+  assert.match(m.saved().events.find((e) => e.key === 'closed').line, /may have closed it/);
+  assert.doesNotMatch(await m.page(1), /still ran/);
+  delete m.apps.Orca;
+  for (const min of [2, 8]) await m.look(min, OPTED);
+  const said = m.sent.slice(1).join();
+  assert.match(said, /Orca ended after .* Whether that press reached this Mac is not known\./);
+  assert.doesNotMatch(said, /still ran|may have closed it/);
+  assert.match(await m.page(8), /Orca ended after .*whether that press reached this Mac is not known/);
+
+  const away = kvmMac(() => ({ why: LOST }));
+  await away.look(0, OPTED);
+  away.held = LOST;
+  for (const min of [1, 11]) await away.look(min, OPTED);
+  away.apps.Orca = { pid: 30, started: '2.0', turns: 5 };
+  await away.look(24 * 60, OPTED);
+  assert.equal(away.asked.length, 1, 'no other press before the button is let go');
+  away.held = null;
+  away.deps.closeWithKvm = async () => ({ no: 'not now' });
+  await away.look(24 * 60 + 1, OPTED);
+  assert.deepEqual(away.saved().kvm.ended, []);
+  assert.doesNotMatch(away.sent.join(), /ended after/);
+});
+
+test('the watcher of a job that is listed as off looks at nothing but a press that is not over', async () => {
+  const looks = async (listed, press) => {
+    const m = kvmMac(() => ({ why: STILL_CAN })), did = { short: 0, table: 0 };
+    if (press) await m.look(0, OPTED);
+    m.letting = m.closing = 0;
+    const { short } = m.deps;
+    Object.assign(m.deps, { short: () => { did.short += 1; return short(); }, table: async () => { did.table += 1; return { used: 1, limit: 10 }; } });
+    await watchThisMac(m.state, { config: () => ({ launchd_disabled: listed ? [WATCH] : [], macs: {} }), deps: m.deps, tell: () => {}, turns: 1, sleep: async () => {} });
+    return [did.short, did.table, m.letting, m.closing];
+  };
+  assert.deepEqual(await looks(true, true), [0, 0, 1, 0]);
+  assert.deepEqual(await looks(true, false), [0, 0, 0, 0]);
+  assert.deepEqual(await looks(false, false), [1, 1, 1, 1]);
+});
+
 test('a look that fails as a late press lands leaves its outcome open', async () => {
   const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
   await m.look(0, OPTED);
@@ -381,6 +442,15 @@ test('a job that is switched off sees an earlier press through, and otherwise do
   assert.deepEqual([m.saved().held, m.saved().kvm.ended, m.letting, m.asked.length, m.closing], [undefined, ['Orca'], 3, 1, 1]);
   await off();
   assert.equal(m.letting, 3, 'it is over');
+
+  const long = kvmMac(() => ({ why: STILL_CAN })), at = (min) => lookAtBoxes({ state: long.state, deps: long.deps, now: T0 + min * MIN, kvm: 'fictional', off: true });
+  await long.look(0, OPTED);
+  long.held = 'letting go failed: timeout';
+  for (let min = 1; min <= 121; min += 30) await at(min);
+  assert.match(await long.page(121), /mouse button may be down, or go down late: letting go failed/, 'the page says it for as long as it is so');
+  long.held = null;
+  await at(122);
+  assert.equal(await long.page(122), '');
 });
 
 test('a job started again during an attempt waits its five minutes, and still judges the press', async () => {
