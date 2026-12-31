@@ -135,6 +135,7 @@ const loader = `
     if (file === '/usr/bin/osascript') return done(null, args.some((a) => a.includes('proc_pidinfo')) ? '{"apps":[],"boxes":[]}' : JSON.stringify(made.windows ?? []), '');
     note({ launchctl: args[0], what: args.at(-1) });
     if (args[0] === 'print' && made.loaded) return done(null, 'state = waiting', '');
+    if (args[0] === 'print' && made.printCode) return done(Object.assign(new Error('no answer'), { code: made.printCode }), '', '');
     if (args[0] === 'print') return done(Object.assign(new Error('not found'), { code: 113 }), '', 'Could not find service');
     if (made.failLoad && args[0] === 'bootstrap') return done(new Error('refused'), '', 'bootstrap refused');
     done(null, args[0] === 'print-disabled' ? 'disabled services = {\\n' + (made.off ? '"${LABEL}" => disabled\\n' : '') + '}\\n' : '', '');
@@ -321,16 +322,29 @@ test('a first manual check-in creates private state without installing anything'
 
 test('on a new Mac, --uninstall as the first command says there is nothing to uninstall', (t) => {
   const m = mac(t);
-  // Tailscale needn't be there either: nothing is sent.
-  for (const made of [{}, { offline: true }]) {
+  // Tailscale needn't be there either, nor (112) anybody logged in at the screen: nothing is sent.
+  for (const made of [{}, { offline: true }, { printCode: 112 }, { printCode: 112, offline: true }]) {
     const r = m.run(['--uninstall'], made);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.stdout, "Nothing to uninstall: this Mac doesn't check in\n");
     assert.equal(r.stderr, '');
     assert.deepEqual(r.all.filter((x) => x.launchctl !== 'print'), []);
   }
-  assert.deepEqual(JSON.parse(m.run(['--uninstall', '--json']).stdout), { told: [] });
+  const none = JSON.parse(m.run(['--uninstall', '--json']).stdout);
+  assert.deepEqual([none.told, none.nothing_installed, none.spotlight.ok, none.marks.ok], [[], true, true, true]);
   assert.ok(!fs.existsSync(path.join(m.dir, '.config')) && !fs.existsSync(path.join(m.dir, 'Library')), 'and it leaves nothing behind');
+
+  // The restart job's heartbeat adds the memory job too, and keeps it.
+  const agents = path.join(m.dir, 'Library', 'LaunchAgents'), jobs = ['heartbeat', 'memory'].map((n) => path.join(agents, `bot.ouro.housesitter.${n}.plist`));
+  fs.mkdirSync(agents, { recursive: true });
+  for (const f of jobs) fs.writeFileSync(f, '');
+  const r = m.run(['--uninstall'], { offline: true });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^Nothing to uninstall/);
+  assert.ok(jobs.every((f) => fs.existsSync(f)));
+  fs.rmSync(jobs[0]);
+  assert.equal(m.run(['--uninstall']).status, 0);
+  assert.ok(!fs.existsSync(jobs[1]), 'without the heartbeat, a check-in left it');
 });
 
 test('on a new Mac, --uninstall does not mistake an unreadable folder or a job left behind for nothing', (t) => {
@@ -339,7 +353,7 @@ test('on a new Mac, --uninstall does not mistake an unreadable folder or a job l
   assert.match(shut.stderr, /settings cannot be read/);
   assert.deepEqual(shut.all, []);
 
-  for (const made of [{ loaded: true }, { rootJob: true }]) {
+  for (const made of [{ loaded: true }, { rootJob: true }, { printCode: 1 }]) {
     const r = mac(t).run(['--uninstall'], made);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.ok(r.all.some((x) => x.launchctl === 'bootout'));
@@ -349,10 +363,11 @@ test('on a new Mac, --uninstall does not mistake an unreadable folder or a job l
   const m = mac(t);
   assert.equal(m.run(['--install']).status, 0);
   fs.rmSync(path.dirname(m.config), { recursive: true });
-  const r = m.run(['--uninstall']);
+  const r = m.run(['--uninstall', '--json'], { printCode: 112, peers: [] });
   assert.equal(r.status, 0, r.stdout + r.stderr);
+  const gone = JSON.parse(r.stdout);
+  assert.deepEqual([gone.told, gone.nothing_installed], [[], undefined], 'reaching no KVM is not the same answer');
   assert.ok(!fs.existsSync(m.plist));
-  assert.ok(r.all.some((x) => x.page === 'gone'));
 
   assert.equal(m.run([]).status, 0);
   assert.ok(m.run(['--uninstall']).all.some((x) => x.page === 'gone'), 'a check-in by hand is taken off the page');

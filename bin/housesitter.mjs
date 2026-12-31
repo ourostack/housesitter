@@ -361,10 +361,11 @@ async function keepHands(on) {
 }
 
 // Has this Mac a job a check-in adds, or the settings folder that even one by hand makes? A folder that can't be read is an
-// error, never a no. launchd may hold a job whose file is gone, and it says "no such job" only with 113.
+// error, never a no. The heartbeat adds the memory job too, and keeps it. launchd may hold a job whose file is gone.
 async function everCheckedIn() {
   const there = (f) => fs.lstatSync(f, { throwIfNoEntry: false });
-  const files = [path.dirname(configPath()), ...[CHECK_IN, Rec.SWEEP, MacJobs.HANDS, Memory.WATCH].map((l) => Rec.agentPath(l)), SPOTLIGHT_JOB, MARKS_JOB, PUSH_LINE_JOB];
+  const jobs = [CHECK_IN, Rec.SWEEP, MacJobs.HANDS, ...(there(Rec.agentPath(Rec.AGENTS.heartbeat.label)) ? [] : [Memory.WATCH])];
+  const files = [path.dirname(configPath()), ...jobs.map((l) => Rec.agentPath(l)), SPOTLIGHT_JOB, MARKS_JOB, PUSH_LINE_JOB];
   return files.some(there) || (await Rec.agentState(CHECK_IN)) !== 'none';
 }
 
@@ -379,7 +380,7 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.hands && !opt.install) throw new Refusal('input-invalid', `--hands ${opt.hands} is saved for the job that checks in every minute, so give it with --install`);
   const label = CHECK_IN;
   if (opt.uninstall && !await everCheckedIn()) {
-    if (json) emit({ told: [] }); else if (!opt.quiet) say("Nothing to uninstall: this Mac doesn't check in");
+    if (json) emit({ told: [], nothing_installed: true, spotlight: { ok: true, changed: false }, marks: { ok: true, changed: false } }); else if (!opt.quiet) say("Nothing to uninstall: this Mac doesn't check in");
     return 0;
   }
   if (opt.uninstall) {
