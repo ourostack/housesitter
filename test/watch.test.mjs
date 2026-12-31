@@ -70,8 +70,10 @@ test('the check-in says how the logins are once the sitter names a second one, a
 
 test('which login is in front, from what macOS lists', () => {
   const login = (name, front, done = true) => ({ kCGSSessionUserNameKey: name, kCGSSessionOnConsoleKey: front, kCGSessionLoginDoneKey: done });
-  const report = (logins) => sessionReport('ada', { me: 'agent', run: (cmd, args) => (cmd.endsWith('plutil') ? JSON.stringify(logins) : cmd.endsWith('sysctl') ? 'BOOT-1\n' : args.includes('HIDIdleTime') ? '  "HIDIdleTime" = 61900000000' : '<plist/>') });
-  assert.deepEqual(report([login('agent', true), login('ada', false)]), { boot: 'BOOT-1', front: 'agent', open: true, idle: 61 });
+  const report = (logins) => sessionReport('ada', { me: 'agent', run: (cmd, args) => (cmd.endsWith('plutil') ? JSON.stringify(logins) : cmd.endsWith('sysctl') ? 'BOOT-1\n' : args.includes('IOPlatformExpertDevice') ? '  "IOPlatformUUID" = "FAKE-UUID"' : args.includes('HIDIdleTime') ? '  "HIDIdleTime" = 61900000000' : '<plist/>') });
+  const { mac, ...agent } = report([login('agent', true), login('ada', false)]);
+  assert.match(mac, /^[0-9a-f]{16}$/, 'which Mac it is, without its own id');
+  assert.deepEqual(agent, { boot: 'BOOT-1', front: 'agent', open: true, idle: 61 });
   assert.deepEqual([report([login('agent', false), login('ada', true)]).front, report([login('agent', false), login('sam', true)]).front], ['second', 'other']);
   const starting = report([login('agent', false), login('ada', true, false)]);
   assert.deepEqual([starting.front, starting.open], ['login', false], 'a login that has not finished is not open yet');

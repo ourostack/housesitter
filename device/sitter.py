@@ -4526,7 +4526,9 @@ def watch_check(a, st, now, via, cfg={}):
     elif not a.get("probe"):
         st["watcher"] = {"by": by, "at": now}
         if cfg.get("second_login"):
-            st["session"] = session_report(a.get("session"), now)
+            r = session_report(a.get("session"), now, by)
+            if second_listens(r, by, st.get("session")):
+                st["session"] = r
     save_state(st, keys=("watcher", "session"))
     status = load("status.json", {})
     return {"ok": True, "result": {"status": status, "emails_today": emails_today(st.get("ledger"), now), "now": now,
@@ -4538,7 +4540,7 @@ def watch_check(a, st, now, via, cfg={}):
 # from the desktop's own user menu, types its password once, and comes back the same way. It reads nothing in it. The
 # Mac's own check-in says which login is in front, before and after. Every click and key waits for a screen an operator
 # taught (learn-prompt --switch-to), and both people's names are part of that, since their forms are otherwise the same.
-# second_login.json: the lessons. second.json: how far it is.
+# second_login.json: the lessons. second.json: how far it is; `out` in it means the other login may be in front.
 SECOND_SECRET = "second-login"
 SECOND_QUIET_SEC, SECOND_FRESH_SEC = 60, 20
 SECOND_RUN_SEC, SECOND_TRIES, SECOND_AWAY_MIN, SECOND_SAY_MIN = 240, 3, 15, 30
@@ -4577,18 +4579,52 @@ def note_own_input():
         pass
 
 
-def session_report(s, now):
-    """What the Mac says about its logins, or None: {boot, front: agent | second | login | other, open, idle}."""
+def session_report(s, now, by=None):
+    """What the Mac says about its logins, or None: {mac, boot, front: agent | second | login | other, open, idle}."""
     if not isinstance(s, dict) or not isinstance(s.get("boot"), str) or not s["boot"] or s.get("front") not in ("agent", "second", "login", "other"):
         return None
     if not isinstance(s.get("open"), bool) or isinstance(s.get("idle"), bool) or not isinstance(s.get("idle"), (int, float)) or not 0 <= s["idle"] < 1e9:
         return None
-    return {"at": now, "boot": s["boot"][:64], "front": s["front"], "open": s["open"], "idle": s["idle"]}
+    return {"at": now, "by": by, "mac": str(s.get("mac") or "")[:64], "boot": s["boot"][:64], "front": s["front"], "open": s["open"], "idle": s["idle"]}
 
 
 def second_lessons():
     les = load("second_login.json", {})
     return les if isinstance(les, dict) else {}
+
+
+def second_stamp():
+    """When a screen was last taught: the first Mac that reports after that is the one this is about."""
+    les = second_lessons()
+    return max([les[k]["at"] for k, _, _ in SECOND_SCREENS if les.get(k)] or [0])
+
+
+def second_listens(r, by, last):
+    """Another computer may run this Mac's watch too. Its logins and restarts aren't this Mac's."""
+    stamp, mac = (load("second.json", {}) or {}).get("bound") or (None, None)
+    if r and stamp == second_stamp():
+        return r["mac"] == mac
+    return bool(r) or not last or last.get("by") == by
+
+
+def second_out():
+    """The other login may be in front because the sitter went there: from its click on the person until the agent's
+    desktop is seen again, however long that takes."""
+    return bool((load("second.json", {}) or {}).get("out"))
+
+
+def second_off(st, log):
+    """second_login was taken out of the config: the other person's password and the pictures of names go with it."""
+    if not any(os.path.exists(os.path.join(HOME, n)) for n in ("second.json", "second_login.json")):
+        return
+    for n in (SECOND_SECRET + ".cred", "second_login.json", "second.json"):
+        try:
+            os.remove(os.path.join(HOME, n))
+        except FileNotFoundError:
+            pass
+    st["session"] = None
+    save_state(st, ("session",))
+    log("second login: turned off; its password and lessons are deleted")
 
 
 def drawn_text(lum, w, box, d):
@@ -4665,8 +4701,6 @@ def mark_find(m, f, mx, my, at=(0, 0), recall=PROMPT_RECALL):
 def mark_like(a, b):
     """Could the sitter take one of these names for the other? Then it can't tell the two logins apart."""
     for m, other in ((a, b), (b, a)):
-        if m["size"] != other["size"]:
-            return True
         w, h = other["size"]
         x0, y0, x1, y1, crop = other["crop"]
         raw = base64.b64decode(crop)
@@ -4726,7 +4760,7 @@ def switch_words(argv):
     return who, spot
 
 
-def learn_switch(who, spot, grab, click, session=None, now=None):
+def learn_switch(who, spot, grab, click, session=None, now=None, user=None):
     """Teach one of the four screens a switch goes through. With `spot`, the user menu is open: it learns the person's row,
     closes the menu with one click on its name, and learns that name. Otherwise that login's empty password form."""
     now = now if now is not None else int(time.time() * 1000)
@@ -4744,7 +4778,7 @@ def learn_switch(who, spot, grab, click, session=None, now=None):
     if spot:
         where = {"second": "agent", "agent": "second"}[who]
         if session and 0 <= now - session["at"] <= 90000 and session["front"] != where:
-            raise ValueError("the Mac says the %s login isn't in front, and that menu is taught on its desktop" % where)
+            raise ValueError("the Mac says the %s login isn't in front, and that menu is taught on its desktop. If you have just switched, wait a minute for its next check-in" % where)
         if any(classify_frame(f) != "desktop" for f in frames):
             raise ValueError("no desktop with its menu bar on the KVM's picture")
         item = mark(frames, text_box(frames[0], *spot[2:]))
@@ -4759,6 +4793,8 @@ def learn_switch(who, spot, grab, click, session=None, now=None):
         lesson, name = {"form": form, "name": mark(frames, lock_form(frames[0]["_lock"], *frames[0]["size"])["name"])}, "name"
     key, other = who + ("_menu" if spot else "_form"), ("agent" if who == "second" else "second") + ("_menu" if spot else "_form")
     les = second_lessons()
+    if les.get("user") != user or any(les[k]["title" if "menu" in k else "name"]["size"] != lesson[name]["size"] for k, _, _ in SECOND_SCREENS if les.get(k)):
+        les = {"user": user}  # another person, or another resolution: the earlier lessons are of no use
     if les.get(other) and mark_like(lesson[name], les[other][name]):
         raise ValueError("the sitter can't tell this name from the one it learned for the other login. Is the right login on the picture, and does the user menu show names (System Settings > Menu Bar)?")
     les[key] = dict(lesson, at=now)
@@ -4776,23 +4812,20 @@ def second_cred():
         return None
 
 
-def second_away(now):
-    m = load("second.json", {}) or {}
-    return m.get("phase") == "away" and 0 <= now - m.get("started", 0) <= SECOND_AWAY_MIN * 60000
-
-
 def second_not_ready(cfg, st, m, now):
     """Why it can't go there and back, and what to run: (why, fix), or None. The way back is checked before it leaves."""
     name, les = cfg.get("name", "<mac>"), second_lessons()
     for key, what, words in SECOND_SCREENS:
-        if not les.get(key):
+        if not les.get(key) or les.get("user") != cfg["second_login"]:
             return "not taught %s" % what, "housesitter learn-prompt %s --i-see-the-field --switch-to %s" % (name, words)
     if not lesson_counts()["grid"]:
         return "not taught the login window's list of users, which a refused password can leave showing", "housesitter learn-prompt %s --i-see-the-field --grid <x> <y>" % name
     if not has_secret(SECOND_SECRET):
         return "no password for the second login on the KVM", "housesitter secret %s %s --kvm" % (name, SECOND_SECRET)
+    if m.get("old_cred") and m["old_cred"] == second_cred():
+        return "the password on the KVM was stored before the second login was changed to another person", "housesitter secret %s %s --kvm" % (name, SECOND_SECRET)
     if m.get("refused_cred") and m["refused_cred"] == second_cred():
-        return "the second login refused its password, so that one is never typed again", "housesitter secret %s %s --kvm" % (name, SECOND_SECRET)
+        return "the second login didn't open with the password it was given, so that one is never typed again", "housesitter secret %s %s --kvm" % (name, SECOND_SECRET)
     if setup_mode(now):
         return "setup mode is on", "on the KVM, as root: sitter.py setup-mode off"
     if cfg.get("dry_run"):
@@ -4807,8 +4840,9 @@ def second_status(cfg, st, now):
     """One line for status and doctor: {state, text, fix}. The person isn't named: the status can leave the KVM."""
     m, r, name = load("second.json", {}) or {}, st.get("session"), cfg.get("name", "<mac>")
     say = lambda state, text, fix=None: dict({"state": state, "text": text}, **({"fix": fix} if fix else {}))  # noqa: E731
-    if m.get("phase") == "failed" and m.get("user") == cfg["second_login"]:
-        return say("failed", m["fail"], m.get("fix"))
+    renewed = m.get("refused_cred") and second_cred() not in (None, m["refused_cred"])
+    if m.get("phase") == "failed" and m.get("user") == cfg["second_login"] and (m.get("out") or not renewed):
+        return say("failed", m["fail"] + ("" if m.get("out") else "; it tries again after the next restart"), m.get("fix"))
     if m.get("phase") == "away":
         return say("away", "opening the second login and coming back")
     no = second_not_ready(cfg, st, m, now)
@@ -4829,21 +4863,31 @@ def second_tick(cfg, kvmd, log=lambda m: None, now=None, grab=None):
     now = now if now is not None else int(time.time() * 1000)
     st = load("state.json", {"mem": None, "ledger": []})
     r, m = st.get("session"), load("second.json", {}) or {}
-    if not r or m.get("read") == r["at"]:
-        return None
-    m["read"] = r["at"]
     if m.get("user") != cfg["second_login"]:
-        m = {"read": r["at"], "user": cfg["second_login"]}
-    if m.get("boot") != r["boot"]:
-        m = dict({k: m[k] for k in ("read", "user", "refused_cred") if m.get(k)}, phase="wait" if m.get("boot") else "next", boot=r["boot"], since=now)
+        m = dict({"user": cfg["second_login"]}, **({"old_cred": second_cred()} if m.get("user") else {}))
+        save("second.json", m)
+    if not r or m.get("read") == r["at"] or (m.get("phase") == "away" and r["at"] <= m["started"]):
+        if m.get("phase") in ("wait", "away") and not m.get("said") and now - m.get("read", now) > SECOND_SAY_MIN * 60000:
+            m.update(waiting="the Mac's own check-in stopped saying which logins are open", fix=None, said=True, tell=True)
+            second_tell(cfg, st, m, log, now)
+            save("second.json", m)
+        return None
+    m["read"], stamp = r["at"], second_stamp()
+    bound = m.get("bound") or [None, None]
+    if m.get("boot") != r["boot"] or bound[1] != r["mac"]:
+        restarted = m.get("boot") and bound[1] == r["mac"]
+        m = dict({k: m[k] for k in ("read", "user", "refused_cred", "old_cred") if m.get(k)}, phase="wait" if restarted else "next", boot=r["boot"], since=now)
+    m["bound"] = [stamp, r["mac"]]
     last, own = r["at"] - r["idle"] * 1000, (load("own_input.json", {}) or {}).get("at", 0)
     if m.get("input_at") is None or not -3000 <= last - own <= 15000:
         m["input_at"] = last
     quiet = now - m["input_at"] >= SECOND_QUIET_SEC * 1000
     fresh = 0 <= now - r["at"] <= SECOND_FRESH_SEC * 1000
-    if r["open"]:
-        m.pop("refused_cred", None)
+    if r["front"] == "agent":
+        m.pop("out", None)
     if m["phase"] == "away":
+        if r["open"] and m.pop("unproven", None):
+            m.pop("refused_cred", None)  # slow, but it opened with what was typed
         if r["front"] == "agent":
             if r["open"]:
                 m.update(phase="open")
@@ -4853,10 +4897,9 @@ def second_tick(cfg, kvmd, log=lambda m: None, now=None, grab=None):
             else:
                 second_failed(cfg, m, log)
         elif now - m["started"] > SECOND_AWAY_MIN * 60000 or m.get("backs", 0) >= SECOND_TRIES:
-            m["fail"] = "%s, and %s is in front" % (m.get("fail") or "it couldn't come back", {"second": "the second login's desktop", "login": "the login window"}.get(r["front"], "another login"))
-            m["fix"] = "housesitter screenshot %s, then switch back to the agent's login by hand" % cfg.get("name", "<mac>")
-            m["phase"], m["tell"] = "failed", True
-        elif quiet and fresh and not second_not_ready(cfg, st, dict(m, refused_cred=None), now):
+            m["fail"] = "%s. In front now: %s. Switch back to the agent's login by hand, at the Mac" % (m.get("fail") or "it couldn't come back", {"second": "the second login's desktop", "login": "the login window"}.get(r["front"], "another login"))
+            m.update(phase="failed", tell=True, fix=None)
+        elif quiet and fresh and not second_not_ready(cfg, st, {}, now):
             with Hands(alone=True) as free:
                 if free:
                     second_back(cfg, kvmd, st, m, log, grab or (lambda: grab_frame(kvmd)), Spent(SECOND_RUN_SEC))
@@ -4876,7 +4919,7 @@ def second_tick(cfg, kvmd, log=lambda m: None, now=None, grab=None):
                         second_go(cfg, kvmd, st, m, log, grab or (lambda: grab_frame(kvmd)))
                     else:
                         m["waiting"] = "a command is using the Mac"
-            if no and now - m["since"] > SECOND_SAY_MIN * 60000 and not m.get("said"):
+            if m["phase"] == "wait" and now - m["since"] > SECOND_SAY_MIN * 60000 and not m.get("said"):
                 m["said"], m["tell"] = True, True
     elif m["phase"] == "failed" and r["open"] and r["front"] == "agent":
         m.update(phase="open", tell=False)
@@ -4887,7 +4930,7 @@ def second_tick(cfg, kvmd, log=lambda m: None, now=None, grab=None):
 
 def second_failed(cfg, m, log):
     m.setdefault("fail", "the second login closed again")
-    m.setdefault("fix", "housesitter doctor %s, then restart the Mac to try again" % cfg.get("name", "<mac>"))
+    m.setdefault("fix", "housesitter doctor %s" % cfg.get("name", "<mac>"))
     m["phase"], m["tell"] = "failed", True
     log("second login: failed: %s" % m["fail"])
 
@@ -4896,9 +4939,12 @@ def second_tell(cfg, st, m, log, now):
     """One message for a restart that didn't end with both logins open. One that can't be sent is tried at the next check-in."""
     if not m.get("tell"):
         return
-    why, name = m.get("fail") if m["phase"] == "failed" else m.get("waiting"), cfg.get("name", "the Mac")
+    failed, name = m["phase"] == "failed", cfg.get("name", "the Mac")
+    why = m.get("fail") if failed else "it's still waiting: %s" % (m.get("waiting") or "the Mac's check-ins come too late to act on")
+    text = "%s.%s%s" % (why[:1].upper() + why[1:], " Next: %s." % m["fix"] if m.get("fix") else "",
+                        " It tries again after the next restart." if failed and not m.get("out") else "")
     try:
-        said = notify(cfg, "%s: the second login didn't open after the restart" % name, "%s.%s" % (str(why)[:1].upper() + str(why)[1:], " Next: %s" % m["fix"] if m.get("fix") else ""))
+        said = notify(cfg, "%s: the second login needs a hand after the restart" % name, text)
     except Exception as e:  # noqa: BLE001
         log("second login: message not sent: %s" % str(e)[:120])
         return
@@ -4959,9 +5005,9 @@ def second_go(cfg, kvmd, st, m, log, grab):
             second_failed(cfg, m, log)
         return
     now = int(time.time() * 1000)
-    for k in ("fail", "fix", "waiting", "typed", "backs"):
+    for k in ("fail", "fix", "waiting", "typed", "backs", "back_typed"):
         m.pop(k, None)
-    m.update(phase="away", started=now, goes=m.get("goes", 0) + 1, fail="the second login's password form didn't appear")
+    m.update(phase="away", out=True, started=now, goes=m.get("goes", 0) + 1, fail="the second login's password form didn't appear")
     save("second.json", m)
     entry = write_ahead(st, {"at": now, "kind": "second_login", "by": "second-login", "why": "open the second login after a restart"})
     click_at(kvmd, *person)
@@ -4976,40 +5022,41 @@ def second_go(cfg, kvmd, st, m, log, grab):
 
 
 def second_type(kvmd, m, form, grab, spent, cfg):
-    """The one try. This copy of the password counts as refused from before the first key until the form is gone."""
+    """The one try. This copy of the password counts as refused from before the first key until a desktop shows, or the
+    Mac says before the way back is over that the login is open."""
     pw = load_secret(SECOND_SECRET)
     if not pw:
         m["fail"] = "its password can't be read on the KVM"
         return
-    m.update(typed=True, refused_cred=second_cred(), fail="its password was typed, but the login didn't open in time",
-             fix="housesitter screenshot %s" % cfg.get("name", "<mac>"))
+    m.update(typed=True, unproven=True, refused_cred=second_cred(), fail="its password was typed, but the login didn't open in time",
+             fix="housesitter secret %s %s --kvm" % (cfg.get("name", "<mac>"), SECOND_SECRET))
     save("second.json", m)
     try:
         type_password(kvmd, pw)
     except Exception:  # noqa: BLE001
         m["fail"] = "the KVM couldn't finish typing its password"
         return
-    until, empty, gone = spent.used() + 60, 0, 0
+    until, refused, opened = spent.used() + 60, 0, 0
     while not spent.over(until):
         spent.pause(3)
         f = grab()
         if not f:
             continue
-        gone = 0 if form_name_on(form, f) else gone + 1
-        empty = empty + 1 if form_ready(form, f) else 0
-        if gone >= 2:
-            for k in ("refused_cred", "fail", "fix"):
+        opened = opened + 1 if classify_frame(f) == "desktop" else 0
+        refused = refused + 1 if form_ready(form, f) or grid_seen(f) else 0
+        if opened >= 2:
+            for k in ("refused_cred", "unproven", "fail", "fix"):
                 m.pop(k, None)
             return
-        if empty >= 2:  # macOS has cleared the field and asks again
-            m.update(fail="the second login refused its password", fix="housesitter secret %s %s --kvm, then restart the Mac" % (cfg.get("name", "<mac>"), SECOND_SECRET))
+        if refused >= 2:  # macOS asks again, in an empty field or with its list of users
+            m.pop("unproven")
+            m["fail"] = "the second login refused its password"
             return
-    m.pop("refused_cred", None)  # still working on it: slow, not refused
 
 
 def second_back(cfg, kvmd, st, m, log, grab, spent):
     """Back to the agent's desktop from wherever it is, one known screen at a time, until the run's time is up."""
-    les, typed, strange, tries = second_lessons(), False, 0, collections.Counter()
+    les, strange, tries = second_lessons(), 0, collections.Counter()
     m["backs"] = m.get("backs", 0) + 1
     save("second.json", m)
     why = "it didn't recognise the screen on the way back"
@@ -5018,6 +5065,7 @@ def second_back(cfg, kvmd, st, m, log, grab, spent):
         k = classify_frame(f)
         strange = strange + 1 if k == "prompt_like" else 0
         if title_at(les["second_menu"], f):
+            m.pop("out", None)
             log("second login: back on the agent's desktop")
             return True
         if k == "desktop" and title_at(les["agent_menu"], f):
@@ -5029,12 +5077,15 @@ def second_back(cfg, kvmd, st, m, log, grab, spent):
                     click_at(kvmd, *person)
         elif form_name_on(les["agent_form"], f) and k == "prompt_like":
             strange = 0
-            if not typed and form_ready(les["agent_form"], f):
+            if m.get("back_typed"):  # once a trip: typed again, a wrong one would only be refused again
+                why = "the agent's password was typed on the way back, but its desktop didn't show"
+            elif form_ready(les["agent_form"], f):
                 res = type_at_field(cfg, kvmd, st, int(time.time() * 1000), "back from the second login", "second-login", log, visible=(True, "the agent's login form", "frame"))
                 if not res.startswith("typed"):
                     why = "the way back: %s" % res
                     break
-                typed, why = True, "the agent's password was typed on the way back, but its desktop didn't show"
+                m["back_typed"] = True
+                save("second.json", m)
         elif second_form_on(f) and k == "prompt_like":
             strange = 0
             tries["busy"] += 1
@@ -5093,6 +5144,8 @@ def type_secret(a, cfg, kvmd, st, now, via, log=lambda m: None):
         except ValueError as e:
             return {"ok": False, "code": "input-invalid", "result": "args.region: %s" % e}
     prompt = prompt.strip()
+    if name == SECOND_SECRET:
+        return {"ok": False, "code": "action-unavailable", "result": "the second login's password is typed only by the sitter itself, at that login's own form"}
     if name in KVM_OWN_SECRETS:
         return {"ok": False, "code": "action-unavailable", "result": "%s is the KVM's own credential; the sitter uses it itself and never types it into the Mac" % name}
     if name == "mac":
@@ -5251,13 +5304,19 @@ def revive(cfg, kvmd, st, now, by, run=subprocess.run, log=lambda m: None, expir
 
 
 def handle(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, deadline=None):
-    """handle_op, unless the sitter is busy opening the second login: then nothing else clicks, types or takes a picture."""
-    op = cmd.get("op")
-    if not cfg.get("second_login") or op not in OPS or op in ("status", "watch_check", "notify"):
+    """handle_op, unless the sitter is busy opening the second login: then nothing else clicks, types or takes a picture.
+    If it couldn't come back, only what can bring the agent's desktop back is let through, or root's setup mode."""
+    op, a = cmd.get("op"), cmd.get("args") or {}
+    if not cfg.get("second_login") or op not in OPS or op in ("status", "watch_check") or (op == "notify" and not a.get("screenshot")):
         return handle_op(cmd, cfg, kvmd, power, log, now, st, via, expired, deadline)
     with Hands() as free:
-        if not free or (op in ("look", "observe_screen", "screenshot") and second_away(now)):
-            return {"ok": False, "code": "action-unavailable", "result": "the sitter is opening this Mac's second login and coming back, which takes a few minutes; nothing was sent. Try again after that: housesitter doctor %s says how it went" % cfg.get("name", "<mac>")}
+        why = None
+        if not free:
+            why = "the sitter is opening this Mac's second login and coming back, which takes a few minutes; nothing was sent. Try again after that"
+        elif second_out() and op not in ("revive", "unlock", "want_desktop", "power_cycle", "power_on") and not (via == "ssh" and setup_mode(now)):
+            why = "this Mac's second login may be in front, so no picture is taken and nothing is sent to it. Switch back to the agent's login at the Mac"
+        if why:
+            return {"ok": False, "code": "action-unavailable", "result": "%s: housesitter doctor %s says how it went" % (why, cfg.get("name", "<mac>"))}
         return handle_op(cmd, cfg, kvmd, power, log, now, st, via, expired, deadline)
 
 
@@ -5826,7 +5885,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
     if expired and expired():
         raise TimeoutError("request expired while taking a look")
     seen = {"glimpse": obs.pop("glimpse", None), "prompt": obs.pop("prompt", None)}
-    if cfg.get("second_login") and second_away(now):
+    if cfg.get("second_login") and second_out():
         seen["glimpse"] = None  # it may be the other person's desktop
     if obs.pop("desktop", False):
         st["desktop_at"] = now
@@ -5993,7 +6052,7 @@ def heartbeat(cfg, status, opener=urllib.request.urlopen):
 def forget():
     """Wipe the sitter's secrets and memory from this KVM (the files, not just their contents)."""
     gone = []
-    for p in [os.path.join(HOME, n + ".cred") for n in secret_names()] + [os.path.join(HOME, n) for n in ("state.json", "status.json", "second.json")]:
+    for p in [os.path.join(HOME, n + ".cred") for n in secret_names()] + [os.path.join(HOME, n) for n in ("state.json", "status.json", "second.json", "second_login.json")]:
         if os.path.exists(p):
             with open(p, "w") as f:
                 f.write("")
@@ -6129,6 +6188,9 @@ def main(argv):
     if argv[:1] == ["fingerprint"]:
         print(json.dumps(cert_fingerprint()))
         return 0
+    if argv[:1] in (["look"], ["frame"]) and "--from" not in argv and second_out():
+        print("%s: the second login may be in front, so no picture is taken" % argv[0], file=sys.stderr)
+        return 2
     kvmd_default = Kvmd(user="admin", passwd=load_secret("kvmd") or "")
     if argv[:1] == ["look"]:
         # Read-only, and fine before adopt: one frame, what it reads as, the taught prompt's match and a glimpse. It
@@ -6166,10 +6228,12 @@ def main(argv):
     if argv[:1] == ["learn-prompt"] and "--switch-to" in argv:
         try:
             who, spot = switch_words(argv)
+            if not cfg.get("second_login"):
+                raise ValueError("this Mac has no second login set. Add \"second_login\": \"<short name>\" to its entry in ~/.config/housesitter/config.json, then run housesitter adopt %s" % cfg.get("name", "<mac>"))
             with Hands() as free:
                 if not free:
                     raise ValueError("the sitter is opening the second login right now; try again in a few minutes")
-                print(json.dumps(learn_switch(who, spot, lambda: grab_frame(kvmd), lambda fx, fy: click_at(kvmd, fx, fy), load("state.json", {}).get("session"))))
+                print(json.dumps(learn_switch(who, spot, lambda: grab_frame(kvmd), lambda fx, fy: click_at(kvmd, fx, fy), load("state.json", {}).get("session"), user=cfg["second_login"])))
             return 0
         except ValueError as e:
             print("learn-prompt: %s" % e, file=sys.stderr)
@@ -6263,7 +6327,7 @@ def main(argv):
             return 1
     if argv[:1] == ["proof-frame"]:
         # One frame for `housesitter proof`: decoded and read here; a JPEG leaves the KVM only when it isn't a desktop.
-        print(json.dumps(proof_frame(kvmd, all_frames="--all-frames" in argv)))
+        print(json.dumps(proof_frame(kvmd, all_frames="--all-frames" in argv and not second_out())))
         return 0
     if argv[:1] == ["frame"]:
         sys.stdout.buffer.write(frame_jpeg(kvmd))
@@ -6327,6 +6391,8 @@ def main(argv):
     bs = record_boot_start()
     boot_note = "; boot +%ds%s" % (int(bs["uptime_sec"]), " via %s" % bs["via"] if bs.get("via") else "") if bs else ""
     log("start: sitter %s watching %s every %ss; unlock %s; outbox %s%s" % (VERSION, cfg.get("name"), cfg.get("interval_sec", 60), "ready" if has_secret("mac") else "NOT provisioned", "on" if gh else "off", boot_note))
+    if not cfg.get("second_login"):
+        second_off(load("state.json", {"mem": None, "ledger": []}), log)
     interval, poll = cfg.get("interval_sec", 60), o.get("poll_sec", 2)
     boot_every = dict(BOOT, **cfg.get("boot", {}))["tick_sec"]
     ing = {}

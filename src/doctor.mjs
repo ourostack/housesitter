@@ -278,7 +278,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   if (st?.second_login) {
     const { state, text, fix } = st.second_login;
     pItems.push({ dot: ['open', 'ready', 'away'].includes(state) ? 'ok' : state === 'failed' ? 'warn' : 'off', text: `second login: ${text}` });
-    if (fix) todo.push({ cmd: fix, why: 'so the second login opens after a restart' });
+    if (fix && fix !== `housesitter doctor ${name}`) todo.push({ cmd: fix, why: 'so the second login opens after a restart' });
   }
   if (pItems.length) sec.push({ label: 'PASSWORD', items: pItems });
 

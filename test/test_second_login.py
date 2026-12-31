@@ -53,7 +53,7 @@ class TwoLogins:
     def __init__(self):
         self.screen, self.who, self.open, self.boot = "desktop", "agent", {"agent"}, "boot-1"
         self.shift, self.busy, self.slow, self.words = 0, 0, 0, dict(WORDS)
-        self.dead_menu, self.dead_row = False, None
+        self.dead_menu, self.dead_row, self.refusal = False, None, "form"
         self.posts, self.typed, self.at, self.buffer = [], [], (0, 0), None
 
     def restart(self, boot):
@@ -75,7 +75,7 @@ class TwoLogins:
                      other=NAMES[OTHER[self.who]] if self.screen == "menu" else None, **look)
 
     def report(self, idle):
-        return {"boot": self.boot, "front": self.who if self.screen in ("desktop", "menu") else "login", "open": "second" in self.open, "idle": idle}
+        return {"mac": "this-mac", "boot": self.boot, "front": self.who if self.screen in ("desktop", "menu") else "login", "open": "second" in self.open, "idle": idle}
 
     def hit(self, spot):
         return abs(self.at[0] - spot[0] - self.shift / 1000) < 0.02 and abs(self.at[1] - spot[1]) < 0.02
@@ -102,7 +102,9 @@ class TwoLogins:
             self.screen = "list"
         elif q.get("key") == "Enter" and self.buffer is not None:
             self.typed.append((self.who if self.screen == "form" else self.screen, self.buffer))
-            if self.screen == "form" and self.buffer == self.words[self.who]:
+            if self.screen == "form" and self.buffer != self.words[self.who]:
+                self.screen = self.refusal
+            elif self.screen == "form":
                 self.open.add(self.who)
                 if self.who == "second" and self.slow:
                     self.busy = self.slow
@@ -126,9 +128,9 @@ class Base(unittest.TestCase):
             mac = TwoLogins()
             for who, front in (("second", "agent"), ("agent", "second")):
                 mac.screen, mac.who = "menu", front
-                W.learn_switch(who, [*TITLE, *ROW], mac.frame, lambda x, y: W.click_at(mac, x, y))
+                W.learn_switch(who, [*TITLE, *ROW], mac.frame, lambda x, y: W.click_at(mac, x, y), user="dad")
                 mac.screen, mac.who = "form", who
-                left = W.learn_switch(who, [], mac.frame, None)["left"]
+                left = W.learn_switch(who, [], mac.frame, None, user="dad")["left"]
         assert left == [], left
         cls.lessons = {n: W.load(n, None) for n in ("prompt_refs.json", "second_login.json")}
 
@@ -305,6 +307,43 @@ class WhenItGoesWrong(Base):
         self.assertIn("the second login's desktop is in front", self.said[0][1])
         self.assertIn("by hand", self.said[0][1])
 
+    def test_a_refusal_that_ends_on_the_list_of_users_is_still_a_refusal(self):
+        self.mac.words["second"], self.mac.refusal = "changed since", "list"
+        self.restarted()
+        self.tick()
+        self.tick()
+        self.assertIn("refused its password", self.said[0][1])
+        self.mac.open.add("second")  # they log in themselves, with the new one
+        self.tick()
+        self.assertEqual(self.status()["state"], "open")
+        self.mac.restart("boot-3")
+        self.tick()
+        self.assertEqual(self.mac.typed, [], "somebody else opening it says nothing about this password")
+
+    def test_the_agents_own_refused_password_is_typed_once_on_the_way_back(self):
+        self.mac.words["agent"] = "changed since"
+        self.restarted()
+        for _ in range(6):
+            self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+        self.assertIn("the login window", self.said[0][1])
+
+    def test_waiting_long_is_told_once_whatever_it_waits_for(self):
+        for waits_for, idle in (("somebody is using the Mac", 5), ("isn't in front", 120), ("stopped saying", None)):
+            with self.subTest(waits_for=waits_for):
+                self.setUp()
+                self.restarted()
+                self.mac.who = "agent" if idle != 120 else "second"
+                self.tick(idle=5)
+                for _ in range(40):
+                    if idle is None:
+                        self.now += MIN
+                        W.second_tick(self.CFG, self.mac, now=self.now, grab=self.mac.frame)
+                    else:
+                        self.tick(idle=idle)
+                self.assertEqual(len(self.said), 1)
+                self.assertIn(waits_for, self.said[0][1])
+
     def test_a_message_that_could_not_be_sent_is_tried_again(self):
         self.mac.dead_menu = True
         self.restarted()
@@ -315,6 +354,46 @@ class WhenItGoesWrong(Base):
         self.tick()
         self.tick()
         self.assertEqual(len(self.said), 1)
+
+
+class AnotherMacOrPerson(Base):
+    def test_another_computer_that_runs_this_macs_watch_is_not_a_restart(self):
+        self.tick()
+        st = self.state()
+        other = dict(self.mac.report(120), mac="a-laptop", boot="its-own-boot")
+        W.watch_check({"by": "laptop", "session": other}, st, self.now, "ssh", self.CFG)
+        self.assertEqual(st["session"]["mac"], "this-mac")
+        W.watch_check({"by": "laptop"}, st, self.now, "ssh", self.CFG)
+        self.assertEqual(st["session"]["mac"], "this-mac")
+        self.assertEqual(self.tick()["phase"], "next")
+
+    def test_a_different_person_needs_their_own_lessons_and_password(self):
+        self.tick()
+        mum = dict(self.CFG, second_login="mum")
+        self.tick(cfg=mum)
+        self.mac.restart("boot-2")
+        self.tick(cfg=mum)
+        self.assertIn("--switch-to second", self.status(mum)["fix"])
+        W.save("second_login.json", dict(self.lessons["second_login.json"], user="mum"))
+        self.tick(cfg=mum)
+        self.assertIn("another person", self.status(mum)["text"])
+        self.assertEqual(self.mac.posts, [])
+        self.seal("second-login", "2")
+        self.assertEqual(self.tick(cfg=mum)["phase"], "away")
+
+    def test_turning_it_off_deletes_the_password_and_the_restart_it_knew(self):
+        self.tick()
+        W.second_off(self.state(), lambda m: None)
+        self.assertEqual([n for n in ("second-login.cred", "second_login.json", "second.json") if os.path.exists(os.path.join(W.HOME, n))], [])
+        self.assertTrue(os.path.exists(os.path.join(W.HOME, "mac.cred")))
+        self.assertIsNone(self.state()["session"])
+        self.mac.restart("boot-2")
+        self.assertEqual(self.tick()["phase"], "next")
+
+    def test_a_password_stored_before_it_was_ever_on_is_left_alone(self):
+        os.remove(os.path.join(W.HOME, "second_login.json"))
+        W.second_off(self.state(), lambda m: None)
+        self.assertTrue(os.path.exists(os.path.join(W.HOME, "second-login.cred")))
 
 
 class NotReady(Base):
@@ -358,7 +437,7 @@ class TheAgentsPassword(Base):
             self.assertTrue(W.prompt_seen(agent)[0])
             self.assertFalse(W.prompt_seen(second)[0], kind)
             hidden = drawn(who=NAMES["second"], field=False)
-            self.assertTrue(W.field_hidden(drawn(who=NAMES["agent"], field=False)))
+            self.assertEqual(W.field_hidden(drawn(who=NAMES["agent"], field=False)), kind == "lock")
             self.assertFalse(W.field_hidden(hidden))
             with patch.object(W, "frame_raw", return_value=picture(who=NAMES["second"])):
                 self.assertFalse(W.see_field({}, self.mac, ("boot", "lock"))[0])
@@ -367,8 +446,12 @@ class TheAgentsPassword(Base):
 class Teaching(Base):
     def test_two_logins_it_cannot_tell_apart_are_refused(self):
         with self.assertRaisesRegex(ValueError, "can't tell this name"):
-            W.learn_switch("second", [], lambda: drawn(who=NAMES["agent"]), None)
+            W.learn_switch("second", [], lambda: drawn(who=NAMES["agent"]), None, user="dad")
         self.assertEqual(W.second_lessons(), self.lessons["second_login.json"])
+
+    def test_another_resolution_starts_the_lessons_again(self):
+        got = W.learn_switch("second", [], lambda: drawn(who=NAMES["second"], scale=2), None, user="dad")
+        self.assertEqual(got["left"], ["second_menu", "agent_menu", "agent_form"])
 
     def test_the_menus_name_has_to_close_the_menu(self):
         self.mac.screen = "menu"
@@ -401,8 +484,25 @@ class OneAtATime(Base):
         self.assertEqual(self.mac.typed, THERE_AND_BACK)
 
     def test_no_picture_leaves_the_kvm_while_the_other_desktop_may_be_showing(self):
-        W.save("second.json", {"phase": "away", "started": self.now})
-        self.assertFalse(self.ask("screenshot")["ok"])
+        self.mac.dead_row = "second"
+        self.restarted()
+        for _ in range(6):
+            self.tick()
+        self.assertEqual(self.status()["state"], "failed")
+        with patch.object(W, "handle_op", return_value={"ok": True}) as through:
+            for op, args in (("screenshot", {}), ("look", {}), ("click", {}), ("type", {}), ("key", {}), ("type_secret", {}), ("notify", {"screenshot": True})):
+                self.assertFalse(self.ask(op, **args)["ok"], op)
+            through.assert_not_called()
+            for op in ("notify", "status", "unlock", "power_cycle"):
+                self.assertTrue(self.ask(op)["ok"], op)
+            self.mac.screen, self.mac.who = "desktop", "agent"
+            self.tick()
+            self.assertTrue(self.ask("screenshot")["ok"], "the agent's desktop is back")
+
+    def test_its_password_is_never_typed_for_an_agent(self):
+        got = self.ask("type_secret", name="second-login", prompt="a prompt", seen="1:x")
+        self.assertFalse(got["ok"])
+        self.assertEqual(self.mac.posts, [])
 
     def test_the_check_in_names_the_login_only_when_one_is_configured(self):
         report = self.mac.report(9)
@@ -412,7 +512,7 @@ class OneAtATime(Base):
         self.assertNotIn("session", st)
         answer = W.watch_check({"by": "mini", "session": report}, st, self.now, "ssh", self.CFG)
         self.assertEqual(answer["result"]["second_login"], "dad")
-        self.assertEqual(st["session"], dict(report, at=self.now))
+        self.assertEqual(st["session"], dict(report, at=self.now, by="mini"))
 
 
 if __name__ == "__main__":

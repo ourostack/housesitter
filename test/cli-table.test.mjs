@@ -309,7 +309,7 @@ const VERBS = [
 
 test('every verb\'s arguments still parse into the words and flags its code reads', async () => {
   const { parseCall, COMMAND_WORDS } = await import('../src/cli-table.mjs');
-  assert.deepEqual(VERBS.map((v) => v[1]).sort(), [...COMMAND_WORDS].sort());
+  assert.deepEqual([...new Set(VERBS.map((v) => v[1]))].sort(), [...COMMAND_WORDS].sort());
   for (const [line, command, want] of VERBS) {
     const call = parseCall(line.split(' '));
     assert.equal(call.command.name, command, line);

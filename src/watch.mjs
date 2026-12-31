@@ -5,6 +5,7 @@
 // through it), same daily email cap: the Mac's sends are handed to the sitter's ledger when it answers again.
 
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,7 +68,10 @@ export function sessionReport(second, { run = read, me = os.userInfo().username 
   const front = logins.filter((l) => l.kCGSSessionOnConsoleKey === true).map(name).find(Boolean);
   const idle = /"HIDIdleTime"\s*=\s*(\d+)/.exec(run('/usr/sbin/ioreg', ['-c', 'IOHIDSystem', '-d', '4', '-r', '-k', 'HIDIdleTime']));
   if (!idle) throw new Error('ioreg gave no idle time');
+  const id = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(run('/usr/sbin/ioreg', ['-r', '-d1', '-c', 'IOPlatformExpertDevice']));
+  if (!id) throw new Error('ioreg gave no id for this Mac');
   return {
+    mac: crypto.createHash('sha256').update(id[1]).digest('hex').slice(0, 16),
     boot: run('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']).trim(),
     front: !front ? 'login' : front === me ? 'agent' : front === second ? 'second' : 'other',
     open: logins.some((l) => name(l) === second),
