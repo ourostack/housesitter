@@ -105,7 +105,7 @@ struct HomeView: View {
                     }
                 } else {
                     NavigationStack(path: $path) {
-                        Group { if fleet.macs.isEmpty { Arrival() } else { front { path.append($0) } } }
+                        Group { if fleet.macs.isEmpty, !fleet.hasOffNetworkReports, fleet.wantedTrouble == nil { Arrival() } else { front { path.append($0) } } }
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
                                 PushedPage {
@@ -157,7 +157,7 @@ struct HomeView: View {
                     if needs > 0 { asked }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.identityTrouble.isEmpty ? fleet.reachedAny == false : fleet.identityTroubleEverywhere) { looked = true; open($0) }
                     // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
-                    if looked, needs == 0 { asked }
+                    if needs == 0, looked || fleet.hasOffNetworkReports || fleet.wantedTrouble != nil { asked }
                     if alerts.allowed == false { desk }
                     if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: { $0.mayControl || $0.unheard }) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
@@ -179,13 +179,15 @@ struct HomeView: View {
         .ignoresSafeArea(.keyboard) // nothing is typed here
     }
 
-    private var needs: Int { fleet.reachedAny == false ? 0 : fleet.wanted?.needsYou ?? 0 }
+    private var needs: Int { fleet.reachedAny == false && !fleet.hasOffNetworkReports ? 0 : fleet.wanted?.needsYou ?? 0 }
 
     /// What you asked your agents for: what needs you, else how many things are at each point.
     @ViewBuilder private var asked: some View {
-        if fleet.reachedAny != false, let wanted = fleet.wanted, wanted.told {
+        if let trouble = fleet.wantedTrouble, !fleet.hasOffNetworkReports {
+            HouseNote(lead: "Can’t read off-network reports", text: trouble, alarm: true) { atAsked = true }
+        } else if fleet.reachedAny != false || fleet.hasOffNetworkReports, let wanted = fleet.wanted, wanted.told {
             if needs > 0 {
-                HouseNote(lead: "What you asked for", text: needs == 1 ? "One thing needs you" : "\(needs) things need you", more: wanted.things(.needsYou).first?.words, alarm: true) { atAsked = true }
+                HouseNote(lead: "What you asked for", text: needs == 1 ? "One thing needs you" : "\(needs) things need you", more: wanted.first, alarm: true) { atAsked = true }
             } else {
                 HouseNote(lead: "What you asked for", text: wanted.counts, more: wanted.nothingWaits(fleet.macs)) { atAsked = true }
             }

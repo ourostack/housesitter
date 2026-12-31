@@ -111,6 +111,29 @@ class CheckIn(PageCase):
         self.see("hung")
         self.assertEqual([m["word"] for m in page.macs(NOW)], ["Frozen"])
 
+    def test_a_character_this_python_does_not_know_costs_no_check_in(self):
+        # U+1FAE9 is newer than Python 3.12, and U+0378 is in no Unicode yet: each is any character added later.
+        for c in ("\U0001fae0", "\U0001fae9", "\u0378", "\u200e", "\u00a0"):
+            said = {"name": "Studio " + c + "x", "agent": "Birch" + c + "x", "problems": [c + "Melt is waiting"]}
+            self.assertIsNone(page.check_in(said, "s", NOW), ascii(c))
+            self.assertEqual(page.load("macs.json", {})["s"]["problems"], said["problems"])
+            self.assertIsNone(page.hear_asked({"agent": said["agent"], "asks": [], "leave": []}, "s", NOW), ascii(c))
+        for c in ("\n", "\u2028", "\x1b", "\ud83d"):
+            self.assertIsNotNone(page.check_in({"name": "Studio", "problems": ["two" + c + "lines"]}, "s", NOW), ascii(c))
+
+    def test_a_mac_whose_name_was_cleaned_for_older_kvms_is_one_row_with_its_kvm(self):
+        for own, clean in (("The Work\u00a0shop\u200e", "The Work shop"), ("\u0378 Studio", "Studio"), ("\uf8ff Studio", "Studio"), ("x" * 75, "x" * 64)):
+            self.put("config.json", {"name": "mini", "about": {"name": own, "kind": "work", "agent": "Birch\u200e"}})
+            page.check_in({"name": clean, "full": {"name": own, "agent": "Birch\u200e"}, "agent": "Birch", "display_names": ["Shop"], "problems": ["disk 3 GB free"]}, "m", NOW)
+            page.check_in({"name": clean, "full": {"name": "two\nlines"}}, "n", NOW)
+            self.assertEqual([(m["name"], m["word"], m.get("display_names")) for m in page.macs(NOW)], [(own, "Needs a look", ["Shop"]), (clean, "Awake", None)])
+
+    def test_a_line_with_nothing_to_read_in_it_is_not_one(self):
+        self.assertEqual([page.line(v, 64) for v in ("\u200b", " ", "\u00a0\u200e", "\u200bx", "\uf8ff")], [False, True, False, True, True])
+        self.assertIsNone(page.check_in({"name": "Studio", "agent": " ", "problems": ["disk 3 GB free"]}, "s", NOW), "an older Mac says this")
+        self.assertIsNone(page.check_in({"name": " ", "problems": ["disk 3 GB free"]}, "t", NOW))
+        self.assertEqual([(m["name"], m["agent"]) for m in page.load("macs.json", {}).values() if m["problems"] == ["disk 3 GB free"]], [("Studio", None), ("A Mac with no name", None)])
+
     def test_memory_usage_stays_visible_without_replacing_the_kvms_status(self):
         problems = ["macOS's box saying that memory ran out is open on its screen", "most memory now: copilot 24.0 GB, claude 6.0 GB"]
         for state in ("healthy", "degraded", "hung", "unknown"):
@@ -949,6 +972,34 @@ class Asked(ServerCase):
     def asked_for(self):
         return json.loads(self.ask("GET", "/api/asked")[1])["macs"]
 
+    def test_list_check_in_needs_the_owner_and_does_not_refresh_health(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        probe = {"asked_from": "Studio", "kind": "personal", "agent": "Ada", "takes": True, "full": {"name": "Studio\u200e"}}
+        other = dict(ME, **{"Tailscale-User-Login": "guest@example.com", "X-Forwarded-For": self.OTHER})
+        code, body, _ = self.ask("POST", "/api/check-in", json.dumps(probe), other)
+        self.assertEqual((code, json.loads(body)["asked"]), (200, False))
+        self.assertEqual(page.load("macs.json", {}), {})
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], True)
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.assertEqual(self.asked_for()[0]["asks"][0]["words"], "paint\nthe shed")
+        self.assertEqual(self.asked_for()[0]["mac"], "Studio\u200e")
+        self.assertEqual(page.other_macs(NOW), [], "no health reading yet")
+        self.assertEqual(self.post("/api/jobs", self.MAC)[0], 404)
+        self.post("/api/check-in", self.MAC, name="Studio", agent="Ada", takes=True, sleeps=True, problems=["space is low"])
+        before = page.load("macs.json", {})
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], True)
+        self.assertEqual(page.load("macs.json", {}), before)
+        before[self.MAC]["at"] = 1
+        self.put("macs.json", before)
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], True)
+        self.assertEqual(page.other_macs(NOW), [])
+        self.assertIsNone(self.asked_for()[0]["at"], "an expired address does not bring its old list back")
+        self.assertEqual(self.tell_asked()[0], 200)
+        before = page.load("macs.json", {})
+        self.put("config.json", {"owner": "new@example.com"})
+        self.assertIs(self.post("/api/check-in", self.MAC, **probe)[1]["asked"], False)
+        self.assertEqual(page.load("macs.json", {}), before)
+
     def test_what_the_owner_asked_for_is_kept_for_the_app_with_when_it_was_said(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.assertIs(self.post("/api/check-in", self.MAC, name="Studio", agent="Ada's agent", takes=True)[1]["asked"], True)
@@ -1020,8 +1071,13 @@ class Asked(ServerCase):
         self.put("macs.json", macs)
         self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both were here at once")
         macs[self.MAC]["at"] = macs[self.OTHER]["since"] - 1
+        at = page.load("asked-at.json", {})
+        at[self.MAC] = macs[self.MAC]["at"]
+        self.put("asked-at.json", at)
         self.put("macs.json", macs)
         self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
+        self.assertEqual(self.tell_asked()[0], 200)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both still send lists")
 
     def test_a_mac_whose_agent_does_not_say_is_never_taken_for_one_with_nothing(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})

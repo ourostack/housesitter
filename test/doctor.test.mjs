@@ -193,6 +193,7 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
     const peer = name => ({ DNSName: name + '.example.ts.net.', Tags: ['tag:kvm'], Online: true });
     child.spawnSync = (file, args) => {
       if (file === '/usr/bin/pmset') return { status: 0, stdout: '' };
+      if (file === '/usr/bin/profiles') return { status: 0, stdout: 'MDM enrollment: No' };
       if (file === '/bin/launchctl') {
         if (args[0] === 'print-disabled') return { status: 0, stdout: 'disabled services = {}' };
         if (args[1]?.endsWith('/bot.ouro.housesitter.check-in')) return { status: 0, stdout:
@@ -426,6 +427,9 @@ test('only confirmed automatic login skips boot advice, without hiding lock poli
     assert.doesNotMatch(text, /--trial|--filevault|secret studio mac-password/);
   }
   assert.match(show(true, { password: 'trial' }), /supervised try is armed/);
+  assert.match(show(true, { lock_policy: false, restart_login: true }), /stays locked unless you ask[\s\S]*after a restart: logs in once/);
+  assert.match(show(true, { lock_policy: false, restart_login: false }), /after a restart: waits for you/);
+  assert.doesNotMatch(show(true, { lock_policy: false }), /after a restart: /, 'an older sitter does not say');
   for (const automatic of [undefined, false]) assert.match(show(automatic), /--trial[\s\S]*--filevault/);
   assert.match(show(true, { state: 'filevault', obs: { screen: 'filevault' } }), /--trial[\s\S]*--filevault/);
 });
