@@ -705,6 +705,13 @@ test('readTailGz: returns complete tail lines from gzipped JSONL and rejects cor
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+// What an agent said at the end of each turn, and whether it still waits: both the hourly and the low-disk clean-up must agree.
+const SAID = [
+  [true, 'The build is still going.'], [true, 'Parked until Apple answers.'], [true, 'Alarm set for 07:30.'], [true, 'Nothing more to do here until the certificate arrives.'],
+  [false, 'Waiting for CI: passed.'], [true, 'Waiting for the release.', 'Merged the docs fix.'], [false, 'Waiting for the release.', 'The release is out.'],
+];
+const saidEvents = (said) => said.flatMap((content) => [['user.message', { content: 'Go on.' }], ['assistant.message', { content }], ['assistant.turn_end', {}]]).map(([type, data]) => JSON.stringify({ type, data }));
+
 test('sessionWaits: an answer, a shell after task_complete, a promise or an unreadable history; nothing for a finished or absent one', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-waits-'));
   const e = (type, data = {}) => JSON.stringify({ type, data });
@@ -715,6 +722,10 @@ test('sessionWaits: an answer, a shell after task_complete, a promise or an unre
     assert.match(await sessionWaits(put('shell', [...shell, e('session.task_complete')])), /background/);
     assert.match(await sessionWaits(put('words', [e('assistant.message', { content: "I'll look at 9am" })], true)), /still to come: "I'll look at 9am"/);
     assert.equal(await sessionWaits(put('done', [e('assistant.message', { content: 'Released.' }), e('session.task_complete')])), null);
+    for (const [i, [waits, ...said]] of SAID.entries()) for (const gz of [false, true]) {
+      const why = await sessionWaits(put(`said-${i}-${gz}`, saidEvents(said), gz));
+      if (waits) assert.match(why, /still to come/, said.join(' / ')); else assert.equal(why, null, said.join(' / '));
+    }
     assert.equal(await sessionWaits(path.join(root, 'none')), null);
     fs.mkdirSync(path.join(root, 'bad')); fs.writeFileSync(path.join(root, 'bad', 'events.jsonl.gz'), 'x');
     assert.match(await sessionWaits(path.join(root, 'bad')), /could not be read/);
@@ -741,7 +752,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     fs.writeFileSync(path.join(repo, 'a'), '1'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'a'); g(repo, 'push', '-q', 'origin', 'main');
     g(repo, 'remote', 'set-head', 'origin', 'main');
     const mkWt = (name) => { const d = path.join(root, `wt-${name}`); g(repo, 'worktree', 'add', '-q', d, '-b', name); return d; };
-    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), shell: mkWt('done-shell'), words: mkWt('gz-words'), done: mkWt('done-done'), badplain: mkWt('bad-plain'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir') };
+    const wts = { clean: mkWt('gz-clean'), wait: mkWt('gz-wait'), bad: mkWt('gz-bad'), shell: mkWt('done-shell'), words: mkWt('gz-words'), done: mkWt('done-done'), badplain: mkWt('bad-plain'), nodir: mkWt('no-dir'), empty: mkWt('empty-dir'), ...Object.fromEntries(SAID.map((_, i) => [`said${i}`, mkWt(`said-${i}`)])) };
     const copilotHome = path.join(root, '.copilot');
     const oldDate = new Date(NOW - 10 * H);
     const putGz = (id, content) => {
@@ -762,6 +773,7 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     fs.mkdirSync(path.join(copilotHome, 'session-state', 'bad-plain', 'events.jsonl'), { recursive: true });
     putPlain('done-done', [...shell, e('system.notification', { kind: { shellId: 'rel' } }), ...finish]);
     putGz('gz-words', zlib.gzipSync(`${[e('session.start'), e('assistant.message', { content: "Merged. I'll look at 9am." }), e('assistant.turn_end')].join('\n')}\n`));
+    SAID.forEach(([, ...said], i) => putPlain(`said-${i}`, saidEvents(said)));
     fs.mkdirSync(path.join(copilotHome, 'session-state', 'empty-dir'), { recursive: true });
     // no-dir intentionally has no session-state/no-dir folder at all
 
@@ -789,6 +801,10 @@ test('realHygieneDeps.sessions: reads events.jsonl.gz (clean, waiting, corrupt) 
     assert.match(whyKeepSession(byId['gz-wait'], NOW), /answer/, 'unanswered ask_user inside compressed history keeps session');
     assert.match(whyKeepSession(byId['done-shell'], NOW), /background/, 'a shell still open after task_complete keeps session');
     assert.match(whyKeepSession(byId['gz-words'], NOW), /still to come/, 'a promise in the last message keeps session');
+    SAID.forEach(([waits, ...said], i) => {
+      const why = whyKeepSession(byId[`said-${i}`], NOW);
+      if (waits) assert.match(why, /still to come/, said.join(' / ')); else assert.equal(why, null, said.join(' / '));
+    });
     assert.match(whyKeepSession(byId['bad-plain'], NOW), /could not be read/, 'a plain history that is there but gives nothing keeps session');
     assert.equal(whyKeepSession(byId['done-done'], NOW), null, 'a finished task whose shell ended is archiveable');
     assert.match(whyKeepSession(byId['gz-bad'], NOW), /history could not be read/, 'corrupt compressed history fails closed');
