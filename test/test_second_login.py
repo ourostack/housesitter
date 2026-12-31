@@ -72,7 +72,7 @@ class TwoLogins:
             return drawn(who=NAMES[self.who])
         look = {"wallpaper": 0, "bar_luma": 240} if self.who == "agent" else {"wallpaper": 1, "bar_luma": 20}
         return drawn(field=False, hint=False, name=False, desktop=True, bar=NAMES[self.who], bar_dx=self.shift,
-                     row=NAMES[OTHER[self.who]] if self.screen == "menu" else None, **look)
+                     other=NAMES[OTHER[self.who]] if self.screen == "menu" else None, **look)
 
     def report(self, idle):
         return {"boot": self.boot, "front": self.who if self.screen in ("desktop", "menu") else "login", "open": "second" in self.open, "idle": idle}

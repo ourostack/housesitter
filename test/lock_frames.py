@@ -26,8 +26,8 @@ FONT = {
 
 
 def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=False, scale=1, placeholder=True, field_width=140,
-            hint_text="Touch ID or Enter Password", name=True, who="Aunt Pat", bar=None, bar_dx=0, bar_luma=240, row=None):
-    """`bar` is the user menu's name in a desktop's menu bar, and `row` the other person in that menu, open."""
+            hint_text="Touch ID or Enter Password", name=True, who="Aunt Pat", bar=None, bar_dx=0, bar_luma=240, other=None):
+    """`bar` is the user menu's name in a desktop's menu bar, and `other` the other person in that menu, open."""
     w, h = 1000, 600
     y = bytearray(w * h)
     for row in range(h):
@@ -67,9 +67,9 @@ def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=F
                 y[row * w + col] = 250 if col % 8 else 0
     if bar:
         text(bar, 850 + bar_dx, 14, bar_luma)
-    if row:
+    if other:
         rect(780 + bar_dx, 44, 930 + bar_dx, 90, 205)
-        text(row, 850 + bar_dx, 62, 30)
+        text(other, 850 + bar_dx, 62, 30)
     if scale == 1:
         return bytes(y), w, h
     out = bytearray()
