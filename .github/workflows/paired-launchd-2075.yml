@@ -1,13 +1,13 @@
-name: Seven-job paired launchd probe (non-merging)
+name: Larger-state paired launchd probe (non-merging)
 on:
   push:
-    branches: [probe/paired-launchd-2075-attempt-1]
+    branches: [probe/larger-backlog-2075-attempt-1]
 permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-26
-    timeout-minutes: 8
+    runs-on: macos-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
         with:
@@ -17,7 +17,11 @@ jobs:
           node-version: 22
       - name: Install the pinned test dependencies
         run: npm install --omit=dev --no-audit --no-fund
+      - name: Smoke-test larger synthetic fixtures without load
+        timeout-minutes: 2
+        run: node --test --test-timeout=30000 --test-name-pattern='^larger .* read-only timing stand-in$' test/house-agent.test.mjs test/os-update.test.mjs
       - name: Verify launchd capability, then measure synthetic stand-ins
+        timeout-minutes: 9
         env:
           PROBE_OUTPUT: ${{ runner.temp }}/paired-launchd-2075
         run: python3 scripts/paired-launchd-2075.py

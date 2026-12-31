@@ -27,6 +27,38 @@ Software Update found the following new or updated software:
 `;
 const UPDATE = { label: 'macOS 27.2.2-26B140', title: 'macOS 27.2.2', version: '27.2.2', restart: true };
 
+for (const [count, logMiB] of [[20, 1], [200, 8]]) test(`larger pending updates ${count} read-only timing stand-in`, async () => {
+  const build = performance.now();
+  const now = new Date('2026-12-31T12:00:00Z').getTime();
+  const listing = Array.from({ length: count }, (_, i) =>
+    `* Label: macOS 27.2.2-synthetic-${i}\n\tTitle: macOS 27.2.2, Version: 27.2.2, Size: 1234KiB, Recommended: YES, Action: restart,\n`).join('');
+  const line = '2026-12-31 11:00:00+00 synthetic softwareupdated[1]: synthetic pending-update observation\n';
+  const log = line.repeat(Math.ceil(logMiB * 1024 * 1024 / line.length)) +
+    '2026-12-31 11:00:00+00 synthetic softwareupdated[1]: EnforcedInstallDate:2027-01-03T12:00:00Z|VersionString:27.2.2|\n';
+  const forbidden = () => { throw new Error('A read-only stand-in attempted a mutating or live operation'); };
+  const reads = [];
+  const deps = {
+    now: () => now, readState: () => ({}), bootTime: async () => 0,
+    listUpdates: async () => { reads.push('listing'); return { ok: true, text: listing }; },
+    version: async () => '27.2.1', compliance: async (since) => { assert.equal(since, undefined); return null; },
+    native: async () => ({ install: true, download: true }), installLog: () => { reads.push('log'); return log; },
+    hour: () => 12, idleMs: async () => 0, imminent: async () => false,
+    writeState: forbidden, status: forbidden, lastWrite: forbidden, tell: forbidden, expectReboot: forbidden,
+    open: forbidden, kill: forbidden, hk: forbidden, sql: forbidden,
+  };
+  const built = performance.now();
+  const result = await pass({ dry_run: true }, deps);
+  const ran = performance.now();
+  assert.deepEqual(reads, ['listing', 'log']);
+  assert.equal(result.decision.code, 'before-deadline');
+  assert.equal(result.decision.action, 'hold');
+  assert.equal(result.update.label, 'macOS 27.2.2-synthetic-0');
+  assert.equal(result.enforced.at, Date.parse('2027-01-03T12:00:00Z'));
+  console.log('PROBE_TIMING ' + JSON.stringify({ fixture: `updates-${count}`, updates: count, log_bytes: Buffer.byteLength(log),
+    build_seconds: (built - build) / 1000, command_seconds: (ran - built) / 1000,
+    assertion_seconds: (performance.now() - ran) / 1000 }));
+});
+
 test('parseUpdates reads softwareupdate -l and tells a restart from a plain update', () => {
   const u = parseUpdates(LISTING);
   assert.deepEqual(u.map((x) => [x.label, x.version, x.restart]), [['macOS 27.2.2-26B140', '27.2.2', true], ['Safari27.2-27.2', '27.2', false]]);

@@ -169,7 +169,7 @@ const loader = `
     if (file === '/usr/bin/sqlite3' && args.at(-1).includes('from obligations')) {
       note({ readList: true });
       if (made.badRead) return done(Object.assign(new Error('failed'), { code: 1 }), '', 'records unavailable');
-      const list = JSON.stringify({ t: 'ask', b: { id: 'one', words: 'paint ' + (sent() + 1), origin: { friendId: 'owner' }, steps: [] } });
+      const list = made.backlogFile ? fs.readFileSync(made.backlogFile, 'utf8') : JSON.stringify({ t: 'ask', b: { id: 'one', words: 'paint ' + (sent() + 1), origin: { friendId: 'owner' }, steps: [] } });
       if (pace) return pace(made.pace.read ?? 0, AbortSignal.timeout(opts.timeout)).then(() => done(null, list, ''), (e) => done(Object.assign(e, { killed: true }), '', ''));
       return done(null, list, '');
     }
@@ -323,7 +323,7 @@ function mac(t, fleet, configFields = {}) {
     for (const folder of Object.keys(made.folders || {})) fs.mkdirSync(path.join(dir, folder.slice(2)), { recursive: true });
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
-      encoding: 'utf8', timeout: 60000, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
+      encoding: 'utf8', timeout: made.backlogFile ? 20000 : 60000, maxBuffer: made.backlogFile ? 16 * 1024 * 1024 : undefined, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
@@ -443,6 +443,34 @@ function reportingMac(t) {
   }
   return m;
 }
+
+for (const count of [1000, 10000]) test(`larger scheduled backlog ${count} read-only timing stand-in`, (t) => {
+  const build = performance.now();
+  const m = reportingMac(t);
+  const backlogFile = path.join(m.dir, 'synthetic-backlog.ndjson');
+  const rows = [];
+  for (let i = 0; i < count; i++) {
+    rows.push(JSON.stringify({ t: 'ask', b: { id: `ask-${i}`, words: `Synthetic requested work ${i}`, origin: { friendId: 'owner' },
+      steps: Array.from({ length: 4 }, (_, part) => ({ step: `Synthetic part ${part}`, done: false })) } }));
+    rows.push(JSON.stringify({ t: 'task', b: { id: `task-${i}`, enabled: true, status: 'running', trust: 'family',
+      prompt: Array.from({ length: 4 }, (_, part) => `Promise-Step: ask-${i}#${part + 1}`).join('\n') }, m: null }));
+  }
+  fs.writeFileSync(backlogFile, rows.join('\n'));
+  const built = performance.now();
+  const r = m.job({ backlogFile });
+  const ran = performance.now();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.all.filter((x) => x.readList).length, 1);
+  const reports = r.all.filter((x) => x.listAt);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].report.asks.length, count);
+  assert.ok(reports[0].report.asks.every((a) => a.parts.length === 4 && a.parts.every((p) => p.who?.now === true)));
+  assert.ok(!r.all.some((x) => x.unexpected || x.measuring || x.denied));
+  console.log('PROBE_TIMING ' + JSON.stringify({ fixture: `backlog-${count}`, records: rows.length,
+    bytes: fs.statSync(backlogFile).size, child_pid: r.pid, child_deadline_seconds: 20,
+    build_seconds: (built - build) / 1000,
+    command_seconds: (ran - built) / 1000, assertion_seconds: (performance.now() - ran) / 1000 }));
+});
 
 test('the minute job refreshes requested work while windows are stuck and the full check-in fails', (t) => {
   const m = reportingMac(t);

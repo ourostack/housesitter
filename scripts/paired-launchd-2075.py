@@ -11,13 +11,10 @@ import time
 
 
 CASES = [
-    ("check-in", "house-agent", "^scheduled check-in read-only timing stand-in$"),
-    ("heartbeat", "heartbeat", "^a healthy app: both probes answer and nothing happens$"),
-    ("macOS updates", "os-update", "^outside every trigger, or with a person at the Mac overnight, nothing is touched$"),
-    ("steer", "steer", "^a healthy pass changes nothing and says nothing$"),
-    ("fleet run", "fleet-run", "^a request older than a day is not run, and is answered as expired; a future one waits$"),
-    ("hold", "hold", "^a dry run changes nothing and says what it would do$"),
-    ("calendar jobs", "calendar-jobs", "^dry run is read-only and reports actionable would-kick without reserving it$"),
+    ("scheduled backlog 1000", "house-agent", "^larger scheduled backlog 1000 read-only timing stand-in$"),
+    ("scheduled backlog 10000", "house-agent", "^larger scheduled backlog 10000 read-only timing stand-in$"),
+    ("pending updates 20 / 1 MiB log", "os-update", "^larger pending updates 20 read-only timing stand-in$"),
+    ("pending updates 200 / 8 MiB log", "os-update", "^larger pending updates 200 read-only timing stand-in$"),
 ]
 
 
@@ -31,22 +28,34 @@ def safe_text(text):
 
 def worker():
     output, name, file, pattern, gate, triggered = sys.argv[2:]
+    Path(output + ".worker-pid").write_text(str(os.getpid()))
+    signal.alarm(60)
     triggered = Path(triggered).read_text()
     ready = time.monotonic()
     Path(output + ".ready").write_text(str(ready))
-    while not Path(gate).exists():
+    gate_deadline = time.monotonic() + 20
+    while not Path(gate).exists() and time.monotonic() < gate_deadline:
         time.sleep(0.01)
+    if not Path(gate).exists():
+        raise TimeoutError("The shared barrier exceeded its 20-second deadline")
     start = time.monotonic()
-    command = [os.environ["PROBE_NODE"], "--test", "--test-timeout=10000",
+    command = [os.environ["PROBE_NODE"], "--test", "--test-timeout=30000",
                "--test-name-pattern=" + pattern, "test/" + file + ".test.mjs"]
     try:
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
-        text = result.stdout
-        code = result.returncode
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as child:
+            Path(output + ".pid").write_text(str(child.pid))
+            try:
+                text, _ = child.communicate(timeout=35)
+                code = child.returncode
+            except subprocess.TimeoutExpired:
+                child.kill()
+                text, _ = child.communicate(timeout=5)
+                text += "\nThe synthetic stand-in exceeded its 35-second deadline"
+                code = 124
     except subprocess.TimeoutExpired as error:
         captured = error.stdout or ""
         text = captured.decode(errors="replace") if isinstance(captured, bytes) else captured
-        text += "\nThe synthetic stand-in exceeded its 15-second deadline"
+        text += "\nThe synthetic stand-in exceeded its bounded deadline"
         code = 124
     except OSError as error:
         text = safe_text(error)
@@ -59,6 +68,7 @@ def worker():
         "work_start": start, "work_end": end, "code": code,
         "pass": re.search(r"^# pass 1$", text, re.M) is not None,
         "totals": re.findall(r"^# (?:tests|pass|fail|skipped) .*", text, re.M),
+        "timing": [json.loads(m) for m in re.findall(r"PROBE_TIMING (\{[^\n]+\})", text)],
         "diagnostic": safe_text(text) if code else "",
     }))
     temporary.replace(output)
@@ -68,7 +78,7 @@ def worker():
 
 
 def load():
-    end = time.monotonic() + 160
+    end = time.monotonic() + 500
     while time.monotonic() < end:
         start = time.monotonic()
         while time.monotonic() - start < 0.08:
@@ -77,7 +87,8 @@ def load():
 
 
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or sys.platform != "darwin":
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or sys.platform != "darwin"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise RuntimeError("This probe runs only on a disposable GitHub-hosted macOS runner")
     root = Path(os.environ["PROBE_OUTPUT"])
     root.mkdir()
@@ -87,14 +98,15 @@ def main():
     domain = "gui/" + str(os.getuid())
     owned = []
     loaders = []
+    loader_identities = {}
     rows = []
     gap = None
     cleanup = []
-    deadline = time.monotonic() + 140
+    deadline = time.monotonic() + 480
     def timed_out(_signum, _frame):
-        raise TimeoutError("The hard 140-second measurement deadline expired")
+        raise TimeoutError("The hard 480-second measurement deadline expired")
     signal.signal(signal.SIGALRM, timed_out)
-    signal.setitimer(signal.ITIMER_REAL, 140)
+    signal.setitimer(signal.ITIMER_REAL, 480)
 
     def lc(*args):
         return subprocess.run(["/bin/launchctl", *args], capture_output=True, text=True, timeout=5)
@@ -105,6 +117,13 @@ def main():
         for private in [repo, str(root), str(Path.home())]:
             text = text.replace(private, "<temporary>")
         return "exit %d: %s" % (result.returncode, text)
+
+    def identity(pid):
+        result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "pid=,lstart=,command="],
+                                capture_output=True, text=True, timeout=5)
+        if result.returncode not in [0, 1]:
+            raise RuntimeError("Could not verify an owned process identity")
+        return result.stdout.strip()
 
     def start(label, interactive, program, run_at_load=True):
         file = root / (label + ".plist")
@@ -156,7 +175,13 @@ def main():
         (root / "runner.json").write_text(json.dumps({
             "cpu_count": os.cpu_count(), "architecture": os.uname().machine,
             "runner_environment": os.environ.get("RUNNER_ENVIRONMENT"),
-            "measurement": "scheduled check-in; other six unchanged synthetic stand-ins",
+            "image": os.environ.get("ImageOS"), "image_version": os.environ.get("ImageVersion"),
+            "macos": subprocess.check_output(["/usr/bin/sw_vers"], text=True, timeout=5),
+            "node": subprocess.check_output([node, "--version"], text=True, timeout=5).strip(),
+            "python": sys.version, "commit": os.environ.get("GITHUB_SHA"),
+            "memory_bytes": subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"], text=True, timeout=5).strip(),
+            "domain": "gui/<synthetic-runner-uid>",
+            "measurement": "larger synthetic backlog and pending-update fixtures only; no scaling attribution against earlier runners",
         }))
         inspected = lc("print", domain)
         if inspected.returncode:
@@ -172,11 +197,18 @@ def main():
             raise RuntimeError("launchd did not distinguish omitted ProcessType from Interactive")
         # Both arms of every pair see the same two 80%-duty, self-expiring workers.
         for _ in range(min(2, os.cpu_count() or 1)):
-            loaders.append(subprocess.Popen([sys.executable, script, "load"]))
+            child = subprocess.Popen([sys.executable, script, "load"])
+            loaders.append(child)
+            loader_identities[child.pid] = identity(child.pid)
+            if not loader_identities[child.pid] or script not in loader_identities[child.pid]:
+                raise RuntimeError("Could not confirm the owned load process")
+        (root / "processes.json").write_text(json.dumps([
+            {"pid": c.pid, "identity": safe_text(loader_identities[c.pid]), "deadline_seconds": 500} for c in loaders
+        ], indent=2))
         time.sleep(5)
         for index, (name, file, pattern) in enumerate(CASES):
             for round_number in range(4):
-                if time.monotonic() + 40 > deadline:
+                if time.monotonic() + 65 > deadline:
                     raise RuntimeError("The bounded probe deadline left some pairs unmeasured")
                 before = measured_load()
                 pair = {"job": name, "round": round_number + 1, "before": before, "arms": {}}
@@ -210,17 +242,17 @@ def main():
                 if not all(Path(str(f) + ".ready").exists() for _, _, f, _ in labels):
                     raise RuntimeError(name + ": both launchd workers did not reach the shared start barrier")
                 gate.write_text("go")
-                limit = time.monotonic() + 17
+                limit = time.monotonic() + 40
                 while not all(f.exists() for _, _, f, _ in labels) and time.monotonic() < limit:
                     time.sleep(0.1)
                 for label, interactive, result_file, at in labels:
                     if not result_file.exists():
-                        raise RuntimeError(name + ": a stand-in did not complete within 17 seconds")
+                        raise RuntimeError(name + ": a stand-in did not complete within 40 seconds")
                     result = json.loads(result_file.read_text())
                     result["spawn_type"] = spawn_type(label)
                     if result["spawn_type"] != types[str(interactive)]:
                         raise RuntimeError(name + ": effective class changed during measurement")
-                    if result["code"] != 0 or not result["pass"]:
+                    if result["code"] != 0 or not result["pass"] or len(result["timing"]) != 1:
                         raise RuntimeError(name + ": the selected synthetic case did not pass")
                     pair["arms"][str(interactive)] = result
                     stop(label)
@@ -242,25 +274,44 @@ def main():
         for child in loaders:
             try:
                 if child.poll() is None:
+                    if identity(child.pid) != loader_identities.get(child.pid):
+                        raise RuntimeError("Load identity changed; refusing to signal it")
                     child.terminate()
                 try:
                     child.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     if child.poll() is None:
+                        if identity(child.pid) != loader_identities.get(child.pid):
+                            raise RuntimeError("Load identity changed; refusing to kill it")
                         child.kill()
                     child.wait(timeout=5)
                 cleanup.append({"load_pid": child.pid, "exited": child.poll() is not None})
-            except (OSError, subprocess.TimeoutExpired) as error:
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 cleanup.append({"load_pid": child.pid, "exited": False, "error": safe_text(error)})
+        for pid_file in root.glob("*.pid"):
+            pid = int(pid_file.read_text())
+            cleanup.append({"test_pid": pid, "exited": not identity(pid)})
+        for pid_file in root.glob("*.worker-pid"):
+            pid = int(pid_file.read_text())
+            limit = time.monotonic() + 5
+            while identity(pid) and time.monotonic() < limit:
+                time.sleep(0.1)
+            cleanup.append({"worker_pid": pid, "exited": not identity(pid)})
+        for pair in rows:
+            for arm in pair["arms"].values():
+                pid = arm["timing"][0].get("child_pid")
+                if pid:
+                    cleanup.append({"fixture_child_pid": pid, "exited": not identity(pid)})
         (root / "cleanup.json").write_text(json.dumps(cleanup, indent=2))
         lines = [
-            "# Seven-job launchd probe",
+            "# Larger-state launchd probe",
             "Read-only synthetic test stand-ins, not real installed observations. "
             "Durations include launch-to-worker latency plus the test harness and fixture; barrier waiting is excluded. No production classifications changed.",
             "Two bounded 80%-duty CPU workers; four concurrent matched pairs per job, alternating launch order.",
-            "Measurement has a hard 140-second deadline; load self-expires at 160 seconds. "
-            "At most two owned jobs and two load processes receive bounded cleanup; the workflow has an eight-minute hard deadline.",
-            "A slowdown requires all four pairs >=1.5x and >=1 second saved; noisy or incomplete results prove none.",
+            "Measurement has a hard 480-second deadline; load self-expires at 500 seconds; each worker has a 60-second alarm, "
+            "a 20-second barrier limit and a 35-second test deadline. The workflow has a twelve-minute hard deadline.",
+            "Material slowdown requires all four command-only pairs >=1.5x and >=1 second saved. "
+            "Any deadline, incomplete pair or unverified cleanup is inconclusive. Earlier small fixtures are not rerun, so scaling cannot be attributed.",
             "| Job | Omitted ProcessType, s | Interactive, s |",
             "| --- | --- | --- |",
         ]
@@ -272,6 +323,8 @@ def main():
         lines.append("Cleanup: " + ("verified" if all(r.get("absent", r.get("exited", False)) for r in cleanup) else "unverified"))
         (root / "summary.md").write_text("\n".join(lines) + "\n")
         print("\n".join(lines))
+        if gap or len(rows) != len(CASES) * 4 or not all(r.get("absent", r.get("exited", False)) for r in cleanup):
+            sys.exit(1)
 
 
 if __name__ == "__main__":
