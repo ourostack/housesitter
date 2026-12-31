@@ -4651,7 +4651,10 @@ def second_off(st, log):
     says that their login may be in front goes once the Mac says the agent's is, or has restarted."""
     if not any(os.path.exists(os.path.join(HOME, n)) for n in ("second.json", "second_login.json")):
         return
-    m, r = load("second.json", {}) or {}, st.get("session")
+    m, r, now = load("second.json", {}) or {}, st.get("session"), int(time.time() * 1000)
+    if m.get("started", 0) > now:  # the KVM's clock was set back
+        m["started"] = now
+        save("second.json", m)
     keep = m.get("out") and not (r and r["front"] == "agent" and r["at"] > m.get("started", 0))
     for n in (SECOND_SECRET + ".cred", "second_login.json", *([] if keep else ["second.json"])):
         try:
@@ -4879,6 +4882,8 @@ def second_status(cfg, st, now):
     m, r, name = load("second.json", {}) or {}, st.get("session"), cfg.get("name", "<mac>")
     say = lambda state, text, fix=None: dict({"state": state, "text": text}, **({"fix": fix} if fix else {}))  # noqa: E731
     renewed = m.get("refused_cred") and second_cred() not in (None, m["refused_cred"])
+    if m.get("out") and (m.get("phase") not in ("failed", "away") or m.get("user") != cfg.get("second_login")):
+        return say("failed", "the login it opened before the setting changed may still be in front, so pictures and input are refused until somebody switches back to the agent's login at the Mac, or the Mac restarts")
     if m.get("phase") == "failed" and m.get("user") == cfg["second_login"] and (m.get("out") or not renewed):
         return say("failed", m["fail"] + ("; it tries again after the next restart" if second_again(m) else ""), m.get("fix"))
     if m.get("phase") == "away":
@@ -4916,7 +4921,7 @@ def second_tick(cfg, kvmd, log=lambda m: None, now=None, grab=None):
     st = load("state.json", {"mem": None, "ledger": []})
     r, m = st.get("session"), load("second.json", {}) or {}
     if m.get("user") != cfg["second_login"]:
-        m = dict({"user": cfg["second_login"]}, **({"old_cred": second_cred()} if m.get("user") else {}), **({"out": True, "bound": m.get("bound")} if m.get("out") else {}))
+        m = dict({"user": cfg["second_login"]}, **({"old_cred": second_cred()} if m.get("user") else {}), **({k: m[k] for k in ("out", "bound", "started") if k in m} if m.get("out") else {}))
         save("second.json", m)
     late = {k: now for k in ("read", "since", "started", "input_at") if m.get(k, 0) > now}
     if late:  # the KVM's clock was set back
@@ -4927,19 +4932,23 @@ def second_tick(cfg, kvmd, log=lambda m: None, now=None, grab=None):
             m.update(waiting="the Mac's own check-in stopped saying which logins are open", fix=None, said=True, tell=True)
             second_tell(cfg, st, m, log, now)
             save("second.json", m)
+        elif m.get("phase") == "failed" and m.get("tell") and m.get("unproven") and not second_slow(m, now):
+            m.pop("unproven")  # no check-in came to say it opened after all
+            second_tell(cfg, st, m, log, now)
+            save("second.json", m)
         return None
     m["read"], stamp = r["at"], second_stamp()
     bound = m.get("bound") or [None, None]
     if m.get("boot") != r["boot"] or bound[1] != r["mac"]:
         restarted = m.get("boot") and bound[1] == r["mac"]
-        m = dict({k: m[k] for k in ("read", "user", "refused_cred", "old_cred", *([] if restarted else ["out"])) if m.get(k)}, phase="wait" if restarted else "next", boot=r["boot"], since=now)
+        m = dict({k: m[k] for k in ("read", "user", "refused_cred", "old_cred", *([] if restarted else ["out", "started"])) if m.get(k)}, phase="wait" if restarted else "next", boot=r["boot"], since=now)
     m["bound"] = [stamp, r["mac"]]
     last, own = r["at"] - r["idle"] * 1000, (load("own_input.json", {}) or {}).get("at", 0)
     if m.get("input_at") is None or not -3000 <= last - own <= 15000:
         m["input_at"] = last
     quiet = now - m["input_at"] >= SECOND_QUIET_SEC * 1000
     fresh = 0 <= now - r["at"] <= SECOND_FRESH_SEC * 1000
-    if r["front"] == "agent":
+    if r["front"] == "agent" and r["at"] > m.get("started", 0):
         m.pop("out", None)
     if r["open"] and second_slow(m, now):
         for k in ("unproven", "refused_cred"):
@@ -6064,7 +6073,7 @@ def once(cfg, kvmd, power, log, now=None, gh=None, resident=False, expired=None)
               "lock_policy": lock_policy(cfg), "restart_login": bool(caps["unlock"] and (lesson_counts()["lock"] or lesson_counts()["grid"]) and (st.get("watcher") or lesson_counts()["boot"])), "ingress": {k: v for k, v in (load("ingress.json", {}) or {}).items() if k != "next"} or None, "desktop_wanted": desktop_wanted(checked), "lessons": lesson_counts(), "streamer_forever": streamer_forever_set() and not os.path.exists(os.path.join(HOME, "streamer-restart.pending")), "setup": setup,
               "streamer_restarts_hour": note_streamer(st, now, ustreamer_pids()),
               "probes": {"health": bool((cfg.get("health") or {}).get("port") or (cfg.get("health") or {}).get("url")), "watched_by": bool((cfg.get("watched_by") or {}).get("url")) or bool((cfg.get("heartbeat") or {}).get("url"))},
-              **({"second_login": second_status(cfg, st, checked)} if cfg.get("second_login") else {}),
+              **({"second_login": second_status(cfg, st, checked)} if cfg.get("second_login") or second_out() else {}),
               **({"boot": bs} if bs is not None else {}),
               **({"tailscaled": st["tailscaled"]} if st.get("tailscaled") else {}),
               **({"agent": agent} if agent is not None else {}),

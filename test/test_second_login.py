@@ -352,6 +352,11 @@ class WhenItGoesWrong(Base):
                 self.assertEqual("refused_cred" in W.load("second.json", {}), not opens)
                 self.assertEqual(len(self.said), 0 if opens else 1)
         self.assertNotIn("tries again", self.said[0][1])
+        W.save("second.json", dict(st, phase="failed", tell=True, read=self.state()["session"]["at"]))
+        for minutes in (5, 20, 1):
+            self.now += minutes * MIN
+            W.second_tick(self.CFG, self.mac, now=self.now, grab=self.mac.frame)
+        self.assertEqual(len(self.said), 2, "told once even if the check-ins stop")
 
     def test_the_agents_password_is_typed_once_even_if_the_kvm_fails_halfway(self):
         self.restarted()
@@ -617,6 +622,24 @@ class OneAtATime(Base):
                 turn("this-mac", "agent")
                 self.assertTrue(self.ask("screenshot", cfg)["ok"])
                 self.assertEqual(os.path.exists(os.path.join(W.HOME, "second.json")), bool(cfg.get("second_login")))
+
+    def test_naming_somebody_else_while_it_is_away_keeps_the_other_desktop_private(self):
+        mum, st = dict(self.CFG, second_login="mum"), None
+        self.restarted()
+        self.tick(idle=5)
+        st = self.state()  # the last check-in from before it left says the agent's desktop is in front
+        W.save("second.json", dict(W.load("second.json", {}), phase="away", out=True, started=self.now + 1000, goes=1))
+        self.mac.who = "second"
+        W.save("state.json", st)
+        for _ in range(3):
+            self.now += 2000
+            W.second_tick(mum, self.mac, now=self.now, grab=self.mac.frame)
+            self.assertFalse(self.ask("screenshot", mum)["ok"])
+        self.assertIn("switches back", self.status(mum)["text"])
+        self.assertIn("switches back", self.status({"name": "mini"})["text"], "and after turning it off")
+        self.mac.who = "agent"
+        self.tick(cfg=mum)
+        self.assertFalse(W.second_out())
 
     def test_a_restart_the_boot_watch_proves_ends_the_block(self):
         self.stuck_there()
