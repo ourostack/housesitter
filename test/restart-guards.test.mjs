@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { openRequests, backgroundOf, promiseOf, draftText, tabDrafts, draftsOf, staleQueued, compareStates, gitState, FRESH_MS } from '../src/restart-guards.mjs';
+import { openRequests, backgroundOf, promiseOf, draftText, tabDrafts, draftsOf, staleQueued, compareStates, gitState, FRESH_MS, beforeResumes, recordRestart, settleSchedules, tellMissed } from '../src/restart-guards.mjs';
+import { readState, renderState } from '../src/copilot-app.mjs';
 
 const ev = (type, data = {}, extra = {}) => JSON.stringify({ type, data, timestamp: '2026-11-18T10:00:00Z', id: Math.random().toString(36), ...extra });
 const NOW = Date.parse('2026-11-19T02:00:00Z');
@@ -332,12 +333,211 @@ test('after a restart a missing session, a lost branch or an unarmed schedule is
   assert.equal(compareStates(before, before).ok, true);
 });
 
-test('after a restart a schedule that fell due and did not run is reported; one that ran or is not yet due is not', () => {
-  const at = '2026-12-05T01:00:00Z';
+test('after a restart a schedule that fell due has half an hour to run, from when it was due or the app came back (#2032)', () => {
   const au = (id, next) => ({ id, paused: false, next_run_at: next });
-  const before = { sessions: [], trees: {}, automations: [au('ran', '2026-12-05T00:50:00Z'), au('stuck', '2026-12-05T00:50:00Z'), au('later', '2026-12-05T01:30:00Z'), au('just', '2026-12-05T00:59:30Z')] };
-  const after = { at, sessions: [], trees: {}, automations: [au('ran', '2026-12-05T01:20:00Z'), au('stuck', '2026-12-05T00:50:00Z'), au('later', '2026-12-05T01:30:00Z'), au('just', '2026-12-05T00:59:30Z')] };
-  assert.deepEqual(compareStates(before, after).problems.map((p) => `${p.what} ${p.why.split(' ')[1]}`), ['schedule-missed stuck']);
+  const before = { sessions: [], trees: {}, automations: [au('ran', '2026-12-05T00:50:00Z'), au('waits', '2026-12-05T00:50:00Z'), au('during', '2026-12-05T01:05:00Z'), au('later', '2026-12-05T02:30:00Z')] };
+  const at = (time) => compareStates(before, { at: time, sessions: [], trees: {}, automations: [au('ran', '2026-12-05T01:20:00Z'), ...before.automations.slice(1)] }, { restartedAt: Date.parse('2026-12-05T01:00:00Z') });
+  const early = at('2026-12-05T01:06:00Z');
+  assert.equal(early.ok, true);
+  assert.deepEqual(early.catching_up, [{ id: 'waits', due: '2026-12-05T00:50:00Z', until: '2026-12-05T01:30:00Z' }, { id: 'during', due: '2026-12-05T01:05:00Z', until: '2026-12-05T01:35:00Z' }]);
+  const late = at('2026-12-05T01:30:00Z');
+  assert.deepEqual(late.problems.map((p) => `${p.what} ${p.why.split(' ')[1]}`), ['schedule-missed waits']);
+  assert.deepEqual(late.catching_up.map((c) => c.id), ['during']);
+});
+
+// One restart against made-up snapshots, histories, schedules and clock: Quit at 01:00, back at 01:01, resumed at 01:02, checked at 01:07.
+const at = (time) => Date.parse(`2026-12-05T${time.padEnd(8, ':00')}Z`);
+const P = 'cccccccc-0000-4000-8000-000000000003';
+function made(t, { trees, automations = [], sessions = [SID, P] }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-verify-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const w = { trees, automations, turns: {}, app: null, clock: at('01:00'), told: [], answers: [] };
+  const deps = {
+    restartDir: dir, now: () => w.clock, tell: async (text) => { w.told.push(text); const a = w.answers.shift(); if (a instanceof Error) throw a; return a ?? { ok: true }; },
+    history: (id) => ({ lines: (w.turns[id] || []).map((x) => (typeof x === 'string' ? ['assistant.turn_start', x] : x)).map(([type, time, data = {}]) => JSON.stringify({ type, data, timestamp: new Date(at(time)).toISOString() })) }),
+    sql: async () => w.automations.map((a) => ({ ...a, paused: a.paused ? 1 : 0 })),
+    restartSnapshot: async () => ({ at: new Date(w.clock).toISOString(), sessions: sessions.map((id) => ({ id })), trees: structuredClone(w.trees), automations: structuredClone(w.automations) }),
+  };
+  const restarted_at = new Date(at('01:01')).toISOString();
+  w.deps = deps;
+  w.saved = () => JSON.parse(fs.readFileSync(path.join(dir, 'restart-verified.json'))).verified;
+  // `back`: what is so once the app is back. `then`: what happens after the resumes.
+  w.check = async (back = () => {}, then = () => {}, { blind = false } = {}) => {
+    fs.writeFileSync(path.join(dir, 'restart-quit-state.json'), JSON.stringify({ ...await deps.restartSnapshot(), started: 'one', app_started: w.app }));
+    back(); w.clock = at('01:02');
+    const early = blind ? null : await beforeResumes(deps, 'one', restarted_at);
+    then(); w.clock = at('01:07');
+    const v = await recordRestart(deps, 'one', { restarted_at, resume: [{ id: SID, outcome: 'resumed' }] }, early);
+    fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify({ state: v.ok ? 'done' : 'failed', started: restarted_at, updated: new Date(w.clock).toISOString(), restarted_at }));
+    return v;
+  };
+  return w;
+}
+const tree = (branch, status = 'clean', dir = '/x') => ({ path: dir, branch, status });
+
+test('a resumed session that switches branch or edits files is not damage; the same change with no turn is (#2032)', async (t) => {
+  for (const [what, now] of [['branch-changed', tree('its-own')], ['files-changed', tree('main', 'dirty')]]) {
+    const world = () => made(t, { trees: { [SID]: tree('main') } });
+    const w = world();
+    assert.equal((await w.check(undefined, () => { w.turns[SID] = ['01:03']; w.trees[SID] = now; })).ok, true, what);
+    const none = world();
+    none.turns[SID] = ['00:59']; // only before the restart
+    assert.deepEqual((await none.check(undefined, () => { none.trees[SID] = now; })).problems.map((p) => p.what), [what]);
+    // Lost before anyone was resumed: the session's later work must not hide it, even when it does the lost work again.
+    for (const again of [now, tree('main')]) {
+      const lost = world();
+      assert.deepEqual((await lost.check(() => { lost.trees[SID] = now; }, () => { lost.turns[SID] = ['01:03']; lost.trees[SID] = again; })).problems.map((p) => p.what), [what]);
+    }
+  }
+});
+
+test('a turn counts for its own worktree: another session in the same folder, or the app reopening one, but no other folder (#2032)', async (t) => {
+  const shared = made(t, { trees: { [SID]: tree('main'), [P]: tree('main') } });
+  assert.equal((await shared.check(undefined, () => { shared.turns[P] = ['01:03']; for (const id of [SID, P]) shared.trees[id] = tree('its-own'); })).ok, true);
+  const reopened = made(t, { trees: { [SID]: tree('main') } });
+  assert.equal((await reopened.check(() => { reopened.turns[SID] = ['01:02']; reopened.trees[SID] = tree('its-own'); })).ok, true, 'it was at work before this run resumed anyone');
+  const apart = made(t, { trees: { [SID]: tree('main'), [P]: tree('main', 'clean', '/y') } });
+  assert.deepEqual((await apart.check(undefined, () => { apart.turns[P] = ['01:03']; apart.trees[SID] = tree('other'); })).problems.map((p) => p.session), [SID]);
+});
+
+test('schedules that catch up after the check are never a problem; one that misses its time is told once and fails --status (#2032)', async (t) => {
+  const au = (id) => ({ id, session_id: SID, paused: false, next_run_at: new Date(at('01:03')).toISOString() });
+  const w = made(t, { trees: {}, automations: ['runs', 'stuck', 'paused', 'removed'].map(au) });
+  assert.equal((await w.check()).ok, true);
+  const status = () => renderState(readState(w.deps.restartDir, w.clock, 0));
+  assert.match(status(), /restart-copilot DONE[\s\S]*4 schedules are due and yet to run/);
+  const up = at('01:01');
+
+  w.automations = [{ ...w.automations[0], next_run_at: new Date(at('02:03')).toISOString() }, w.automations[1], { ...w.automations[2], paused: true }];
+  w.clock = at('01:20');
+  await settleSchedules(w.deps, up); await tellMissed(w.deps);
+  assert.deepEqual([w.saved().ok, w.saved().catching_up.map((c) => c.id), w.told], [true, ['stuck'], []]);
+
+  w.clock = at('01:33');
+  await settleSchedules(w.deps, up); // as --status does; the heartbeat is what tells
+  assert.match(status(), /FAILED: failed at verify[\s\S]*schedule stuck was due at .* and has not run/);
+  assert.doesNotMatch(status(), /yet to run/);
+  for (let i = 0; i < 2; i++) { await settleSchedules(w.deps, up); await tellMissed(w.deps); }
+  assert.equal(w.told.length, 1);
+  assert.match(w.told[0], /schedule stuck was due/);
+});
+
+test('every problem is in what a restart reports, not only the first (#2032)', async (t) => {
+  const w = made(t, { trees: { [SID]: tree('main'), [P]: tree('main', 'clean', '/y') }, automations: [{ id: 'gone', session_id: SID, paused: false, next_run_at: null }] });
+  await w.check(() => { w.trees = { [SID]: tree('other', 'dirty'), [P]: tree('main', 'dirty', '/y') }; w.automations = []; });
+  const { why } = readState(w.deps.restartDir, w.clock, 0).failed;
+  assert.match(why, /^4 problems: .*branch main -> other; .*uncommitted files changed in \/x; .*uncommitted files changed in \/y; schedule gone is gone$/);
+});
+
+test('work a session did while the app waited to quit is its own; nobody is told it was damage (#2032)', async (t) => {
+  for (const now of [tree('its-own'), tree('main', 'committed')]) {
+    const w = made(t, { trees: { [SID]: tree('main') } });
+    const v = await w.check(() => { w.turns[SID] = ['01:00:30']; w.trees[SID] = now; });
+    assert.equal(v.ok, true);
+    assert.equal(v.unchecked.length, 1);
+    const none = made(t, { trees: { [SID]: tree('main') } });
+    assert.equal((await none.check(() => { none.trees[SID] = now; })).ok, false);
+  }
+});
+
+test('a worktree nobody could look at before its session worked is named, not passed over (#2032)', async (t) => {
+  const missed = made(t, { trees: { [SID]: tree('main') } });
+  const v = await missed.check(() => { missed.trees[SID] = tree('wrong'); }, () => { missed.turns[SID] = ['01:03']; }, { blind: true });
+  assert.deepEqual([v.ok, v.unchecked.map((p) => p.what)], [true, ['branch-changed']]);
+  const slow = (then) => { const w = made(t, { trees: { [SID]: tree('main') } }); return w.check(() => { w.trees = {}; }, () => { w.turns[SID] = ['01:03']; w.trees = then; }); };
+  assert.equal((await slow({ [SID]: tree('wrong') })).unchecked.length, 1);
+  assert.equal((await slow({ [SID]: tree('main') })).unchecked, undefined);
+  assert.deepEqual((await slow({})).problems.map((p) => p.what), ['worktree-missing']);
+});
+
+test('a schedule its session removed, paused or finished is not the restart\'s doing; one the restart lost is (#2032)', async (t) => {
+  const one = { id: 'one', session_id: SID, paused: false, next_run_at: new Date(at('09:00')).toISOString() };
+  for (const after of [[], [{ ...one, paused: true }], [{ ...one, next_run_at: null }]]) {
+    const own = made(t, { trees: {}, automations: [one] });
+    assert.equal((await own.check(undefined, () => { own.turns[SID] = ['01:03']; own.automations = after; })).ok, true);
+    const lost = made(t, { trees: {}, automations: [one] });
+    assert.equal((await lost.check(() => { lost.automations = after; }, () => { lost.turns[SID] = ['01:03']; })).problems.length, 1);
+    const person = made(t, { trees: {}, automations: [one] });
+    assert.equal((await person.check(undefined, () => { person.automations = after; })).ok, true, 'it had come back, so somebody changed it in the app');
+    const blind = made(t, { trees: {}, automations: [one] });
+    assert.equal((await blind.check(undefined, () => { blind.automations = after; }, { blind: true })).problems.length, 1);
+    const owned = made(t, { trees: {}, automations: [{ ...one, owner_session_id: P }] });
+    const v = await owned.check(() => { owned.turns[P] = ['01:00:30']; owned.automations = after; });
+    assert.deepEqual([v.ok, v.unchecked.length], [true, 1], 'the session that made it was still at work');
+  }
+});
+
+test('a command or shell under way at the quit can explain a change even if its end was never written (#2032)', async (t) => {
+  const start = (time, toolName, args = {}) => ['tool.execution_start', time, { toolCallId: 'c1', toolName, arguments: args }];
+  const end = (time, content = 'done') => ['tool.execution_complete', time, { toolCallId: 'c1', success: true, result: content }];
+  const shell = [['user.message', '00:49', { content: 'go' }], ['assistant.turn_start', '00:49'], start('00:50', 'bash', { command: 'make', mode: 'async', shellId: 's1' }), end('00:50', 'shellId: s1'), ['assistant.message', '00:51', { content: 'Started.' }], ['assistant.turn_end', '00:51']];
+  for (const [history, ok] of [[[start('00:59:55', 'bash')], true], [shell, true], [[start('00:58', 'bash'), end('00:59')], false], [[], false]]) {
+    for (const later of [[], ['01:03']]) {
+      const w = made(t, { trees: { [SID]: tree('main') } });
+      w.turns[SID] = history;
+      const v = await w.check(() => { w.trees[SID] = tree('other'); }, () => { w.turns[SID] = [...history, ...later]; });
+      assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify([history.at(-1), later]));
+    }
+  }
+});
+
+test('a command that outlasted its wait is still under way until the history says it ended (#2032)', async (t) => {
+  const call = (time, id, toolName, args, result) => [['tool.execution_start', time, { toolCallId: id, toolName, arguments: args }], ['tool.execution_complete', time, { toolCallId: id, success: true, result: { content: result } }]];
+  const begun = (mode, said) => [['user.message', '00:50', { content: 'go' }], ...call('00:51', 'c1', 'bash', { command: 'make', mode }, said), ['assistant.message', '00:52', { content: 'Started.' }], ['assistant.turn_end', '00:52']];
+  const running = '<command with shellId: 5 is still running after 30 seconds. It goes on.>';
+  const read = (result) => call('00:55', 'c2', 'read_bash', { shellId: '5' }, result);
+  const moved = '<command with shellId: 5 moved to background for a new user message. It is still running.>';
+  const done = 'ok\n<shellId: 5 completed with exit code 0>';
+  const hook = '\n\nTool "bash" succeeded. Additional guidance from postToolUse hooks:\nMind the budget.';
+  const cases = [
+    ['sync', running, [], true],
+    ['sync', running + hook, [], true],
+    ['sync', moved + hook, [], true],
+    ['sync', `${done}${hook}\n${running}`, [], true],
+    ['sync', running, read(done + hook), false],
+    ['sync', `shellId: 5 is still running\n${done}${hook}`, [], false],
+    ['sync', moved, [], true],
+    ['sync', `Step 1 has completed\n${running}`, [], true],
+    ['sync', running, read(`module not found\n${running}`), true],
+    ['async', '<command started in background with shellId: 5>', read(`module not found\n${running}`), true],
+    ['sync', running, read(done), false],
+    ['sync', running, call('00:55', 'c2', 'stop_bash', { shellId: '5' }, '<command with id: 5 stopped>'), false],
+    ['sync', running, [['system.notification', '00:55', { kind: { type: 'shell_completed', shellId: '5' } }]], false],
+    ['sync', `shellId: 5 is still running\n<shellId: 5 completed with exit code 0>`, [], false],
+  ];
+  for (const [mode, said, later, ok] of cases) {
+    const w = made(t, { trees: { [SID]: tree('main') } });
+    w.turns[SID] = [...begun(mode, said), ...later];
+    const v = await w.check(() => { w.trees[SID] = tree('other'); });
+    assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify([mode, said, later]));
+  }
+});
+
+test('what an earlier run of the app left open explains nothing (#2032)', async (t) => {
+  const tool = (time) => [['tool.execution_start', time, { toolCallId: 'c1', toolName: 'bash', arguments: { command: 'make' } }]];
+  const shell = (time) => [['tool.execution_start', time, { toolCallId: 'c1', toolName: 'bash', arguments: { command: 'make', mode: 'async' } }], ['tool.execution_complete', time, { toolCallId: 'c1', success: true, result: 'shellId: s1' }], ['assistant.turn_end', time]];
+  for (const left of [tool, shell]) {
+    for (const [time, ok] of [['00:10', false], ['00:40', true]]) {
+      const w = made(t, { trees: { [SID]: tree('main') } });
+      w.app = at('00:30');
+      w.turns[SID] = left(time);
+      assert.equal((await w.check(() => { w.trees[SID] = tree('other'); })).ok, ok, `${left.name} at ${time}`);
+    }
+  }
+});
+
+test('a schedule is missed only once the app has been open long enough, and the agent is told until it hears (#2032)', async (t) => {
+  const w = made(t, { trees: {}, automations: [{ id: 'due', session_id: SID, paused: false, next_run_at: new Date(at('01:03')).toISOString() }] });
+  await w.check();
+  const beat = async (time, up) => { w.clock = at(time); await settleSchedules(w.deps, up && at(up)); await tellMissed(w.deps); return w.saved().ok; };
+  assert.equal(await beat('01:40', null), true, 'closed');
+  assert.equal(await beat('01:41', '01:39'), true, 'open again for two minutes');
+  w.answers = [{ ok: false }, new Error('no daemon')];
+  await assert.rejects(beat('02:09', '01:39'), /tries again/);
+  await assert.rejects(beat('02:10', '01:39'), /no daemon/);
+  assert.equal(await beat('02:11', '01:39'), false);
+  await beat('02:12', '01:39');
+  assert.equal(w.told.length, 3);
 });
 
 test('per-session drafts inside workspace-tabs are drafts; empty ones are not', () => {

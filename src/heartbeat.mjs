@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appGeneration, appReady, appRestores, findMain, finishResumes, isDone, pendingRestart, restart, resumeSummary, runInProgress, skipOf, snapshot, stateDir, T, unheldResults, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
-import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
+import { readLocalStorage, realGuardDeps, settleSchedules, staleQueued, tellMissed } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, withoutMessages, writeJson } from './recovery.mjs';
 
 export const HB = {
@@ -356,7 +356,7 @@ export async function pass(opts, deps, say = () => {}) {
       const r = await restart({ ...opts, app, takeover: intent }, deps, out);
       if (r.retry) return { action: 'hold', code: 'restart-running' };
       if (r.failed?.stage === 'verify') await deps.tell(`The planned restart of the Copilot app failed verification: ${r.failed.why}. Read the report with housesitter restart-copilot --status.`);
-      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume, r.left_alone, r.held)}` : ''}.${r.ok ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
+      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume, r.left_alone, r.held)}` : ''}.${r.unchecked ? ` What changed in ${r.unchecked.length === 1 ? 'one place' : `${r.unchecked.length} places`} may be a session's own work or the restart's, and could not be checked.` : ''}${r.ok && !r.unchecked ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
       save({ app: null, bad: null });
       return { ...r, action: r.kind };
     }
@@ -367,6 +367,11 @@ export async function pass(opts, deps, say = () => {}) {
     Object.assign(res, r);
     if (!r.retry) save(r.state || {});
     return res;
+  }
+
+  // A schedule that was still to catch up when the last restart was checked.
+  if (!opts.dry_run) {
+    try { await settleSchedules(deps, g.startedAt); await tellMissed(deps); } catch (e) { out(`schedules since the last restart: ${e.message}`); }
   }
 
   // A different app process than the last run saw: whatever the streak was, it was about the old one.
