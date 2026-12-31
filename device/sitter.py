@@ -2512,9 +2512,83 @@ def longer(cmd):
     return cmd.replace("--count %d " % KEY_DUMP, "--count %d " % LONG_DUMP)
 
 
+LOOKS = "/run/housesitter-looks"  # in memory, for root only, and empty once everybody has their picture
+
+
+def alive(pid, proc="/proc"):
+    return os.path.exists(os.path.join(proc, str(pid)))
+
+
+def taken_together(what, take, folder=LOOKS, patience=8, running=alive):
+    """One decode for everybody who asked before it began. Each look is a process of its own and its decoder holds 65 MB, so eight at
+    once ran a KVM out of memory (2026-12-31, 02:22Z). Nobody holds anything here: each asker leaves a note, the one that has waited
+    longest and still runs takes the picture, and the others use it if it began after they asked, so nobody gets a screen from before
+    their own click. One that has died is passed over. After `patience` seconds a look is taken alone, as before."""
+    asked = time.monotonic_ns()
+    mine = os.path.join(folder, "%020d-%d.ask" % (asked, os.getpid()))
+    kind = hashlib.sha256(what.encode("utf-8")).hexdigest()[:8]
+
+    def notes(ending):
+        """(when, whose or what, path), oldest first."""
+        out = []
+        for n in sorted(os.listdir(folder)):
+            m = re.fullmatch(r"(\d{20})-(\w+)\.%s" % ending, n)
+            if m:
+                out.append((int(m[1]), m[2], os.path.join(folder, n)))
+        return out
+
+    def going(ending):
+        return [n for n in notes(ending) if running(int(n[1])) or remove(n[2])]
+
+    def remove(path):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with open(mine, "w"):
+            pass
+    except OSError:
+        return take()
+    try:
+        while time.monotonic_ns() - asked < patience * 1e9:
+            for began, of, path in notes("pic"):
+                if began >= asked and of == kind:
+                    try:
+                        with open(path, "rb") as f:
+                            return f.read()
+                    except FileNotFoundError:
+                        pass
+            if not going("now") and going("ask")[0][2] == mine:
+                now = os.path.join(folder, "%020d-%d.now" % (time.monotonic_ns(), os.getpid()))
+                with open(now, "w"):
+                    pass
+                os.unlink(mine)  # after the other note, so there is no moment in which nobody seems to be on it
+                try:
+                    began, got = time.monotonic_ns(), take()
+                    if got and going("ask"):
+                        path = os.path.join(folder, "%020d-%s.pic" % (began, kind))
+                        with os.fdopen(os.open(path + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                            f.write(got)
+                        os.replace(path + ".part", path)
+                    return got
+                finally:
+                    remove(now)
+            time.sleep(0.1)
+        return take()
+    finally:
+        remove(mine)
+        if not going("ask"):
+            for _began, _of, path in notes("pic"):
+                remove(path)
+
+
 def _dump_frame(kvmd, run, cmd=FRAME_RAW, **how):
-    with StreamWarm(kvmd):
-        return picture_bytes(run, ["sh", "-c", cmd], **how)
+    def take():
+        with StreamWarm(kvmd):
+            return picture_bytes(run, ["sh", "-c", cmd], **how)
+    return taken_together(cmd, take) if run is subprocess.run and sys.platform == "linux" else take()
 
 
 def frame_raw(kvmd, run=subprocess.run, nudge=True):
@@ -2651,8 +2725,7 @@ def frame_jpeg(kvmd, run=subprocess.run, width=None, nudge=True):
                 return out
     forget_frame()  # the pipeline below captures a different frame
     for cmd in (FRAME_JPEG, longer(FRAME_JPEG)):
-        with StreamWarm(kvmd):
-            out = picture_bytes(run, ["sh", "-c", cmd])
+        out = _dump_frame(kvmd, run, cmd)
         if is_jpeg(out):
             break
     if not is_jpeg(out):
