@@ -118,7 +118,9 @@ def sentences(problems):
 
 def other_macs(now):
     out = []
-    for m in load("macs.json", {}).values():
+    known, kept, at = load("macs.json", {}), load("asked.json", {}), load("asked-at.json", {})
+    owner = load("config.json", {}).get("owner")
+    for m in current_macs(known, kept, at, owner).values():
         if not m["at"]:  # only the list has checked in
             continue
         quiet = now - m["at"] > QUIET_MS
@@ -380,19 +382,27 @@ def asked_for(now=None):
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
     kept, out, told = load("asked.json", {}), [], []
-    for k, mac in macs.items():
-        # A Mac that joined Tailscale again has a new address, first heard after the old one's last word. Two Macs of one name were both here.
+    for k, mac in current_macs(macs, kept, at, owner).items():
         said = kept.get(k)
         heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
-        last = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
-        if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > last for o in macs.values()):
-            continue
         if heard:
             told.append(dict(said, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
             out.append(dict({f: told[-1][f] for f in ("agent", "asks", "leave", "mac", "id", "at", "quiet")}))
         elif mac.get("agent") and mac.get("for", owner) == owner:  # one last heard before `for` was kept may be the owner's
             out.append({"agent": mac["agent"], "asks": [], "leave": [], "mac": mac["name"], "id": k, "at": None, "quiet": True})
     return {"macs": out + on_other_machines(told, at, now)}
+
+
+def current_macs(macs, kept, at, owner):
+    """A new address replaces a name and agent only when their recorded presence never overlapped."""
+    out = {}
+    for k, mac in macs.items():
+        said = kept.get(k)
+        heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
+        last = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
+        if not any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > last for o in macs.values()):
+            out[k] = mac
+    return out
 
 
 def on_other_machines(told, at, now):
