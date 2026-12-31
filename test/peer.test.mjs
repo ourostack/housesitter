@@ -2,7 +2,7 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
@@ -158,6 +158,83 @@ test('a late keyed peer answer survives watcher restart and reuses its file afte
   assert.deepEqual(Object.values(gists[O_TO_H]).map((s) => JSON.parse(s).text), ['Yes, it is ready.']);
 });
 
+test('a peer turn that outlives its client, or pauses for approval, still answers once', async (t) => {
+  const { gists, gh, dir, time, make, patches } = await setup();
+  t.after(() => gh.close());
+  const { DatabaseSync } = await import('node:sqlite');
+  const state = path.join(dir, 'AgentBundles', 'ada.ouro', 'state');
+  fs.mkdirSync(state, { recursive: true });
+  const db = new DatabaseSync(path.join(state, 'ouro.db'));
+  t.after(() => db.close());
+  db.exec(`create table inbound_journal (seq integer primary key, idempotency_key text); create table turn_attempts (inbound_key text, status text, last_error text);
+    create table control_flags (name text, value integer); create table approvals (session_id text); create table runtime_blobs (key text primary key, body text)`);
+  const turns = [], shown = [];
+  let saved;
+  const watch = () => peerWatch({
+    p: make(), dir, home: dir, agent: 'ada', ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true,
+    exec: async (file, argv) => { shown.push(argv[argv.indexOf('--show') + 1]); return { code: 0, stdout: JSON.stringify({ data: { messages: [{ role: 'assistant', ...saved }] } }) }; },
+    turn: async ({ inboundKey: key, session }) => {
+      turns.push({ key, session });
+      db.prepare('insert into inbound_journal (idempotency_key) values (?)').run(key);
+      db.prepare("insert into turn_attempts values (?, 'running', null)").run(key);
+      return { code: 0 };
+    },
+  });
+  const ask = async (id) => {
+    gists[H_TO_O][`${stamp(time.now)}-${id}.json`] = JSON.stringify({ id, at: new Date(time.now).toISOString(), text: `Question ${id}?` });
+    await watch().tick();
+    return turns.at(-1);
+  };
+  const status = (key, s) => db.prepare('update turn_attempts set status = ? where inbound_key = ?').run(s, key);
+  const history = (session, ...content) => db.prepare('insert or replace into runtime_blobs values (?, ?)')
+    .run(`session_history:${session}`, JSON.stringify([{ role: 'user', content: [] }, { role: 'assistant', content }]));
+  const answers = () => Object.values(gists[O_TO_H]).map((s) => JSON.parse(s)).map(({ re, text }) => [re, text]);
+  const log = () => fs.readFileSync(path.join(dir, 'peer-watch.log'), 'utf8');
+
+  const cut = await ask('000000b1');
+  history(cut.session, { type: 'text', text: 'Looking.' });
+  await watch().tick();
+  assert.deepEqual(answers(), [], 'text saved while the turn still runs is not its answer');
+  saved = { text: 'It is ready.', clipped: false };
+  status(cut.key, 'completed');
+  await watch().tick();
+  assert.deepEqual(answers(), [], 'a client still there gets one more pass to write the whole answer');
+  await watch().tick();
+  await watch().tick();
+  assert.deepEqual(answers(), [['000000b1', 'It is ready.']]);
+  assert.deepEqual(shown, [cut.session]);
+
+  const paused = await ask('000000b2');
+  status(paused.key, 'completed');
+  history(paused.session, { type: 'text', text: 'I need to restart it.' }, { type: 'tool_use', id: 'x', name: 'restart', input: {} });
+  db.prepare('insert into approvals values (?)').run(paused.session);
+  await watch().tick();
+  await watch().tick();
+  assert.equal(log().match(/000000b2 waits for an approval/g).length, 1);
+  db.exec('delete from approvals');
+  await watch().tick();
+  assert.equal(patches().length, 1, 'an approved call that is still running is not an answer');
+  history(paused.session, { type: 'text', text: 'Restarted.' });
+  saved = { text: 'Restarted.', clipped: true };
+  await watch().tick();
+  await watch().tick();
+  assert.deepEqual(answers()[1], ['000000b2', `Restarted.… (cut; the whole answer is in ada's session ${paused.session})`]);
+
+  const quiet = await ask('000000b3');
+  status(quiet.key, 'completed');
+  history(quiet.session, { type: 'text', text: 'NO_REPLY.' });
+  saved = { text: 'NO_REPLY.', clipped: false };
+  await watch().tick();
+  await watch().tick();
+  status((await ask('000000b4')).key, 'abandoned');
+  await watch().tick();
+  assert.match(log(), /no peer reply needed for 000000b3/);
+  assert.match(log(), /peer turn for 000000b4 was abandoned/);
+  assert.equal(patches().length, 2);
+  assert.equal(turns.length, 4, 'no answer took a second turn');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'peer-watch.json'), 'utf8')).replies, {});
+});
+
 const nativeOuro = process.env.PEER_PROOF_OURO;
 const installed = process.env.PEER_PROOF_PACKAGE;
 const proofModule = (name) => installed ? import(pathToFileURL(path.join(installed, 'src', `${name}.mjs`))) : import(`../src/${name}.mjs`);
@@ -182,8 +259,8 @@ test('native peer proof: the original own-trust turn answers over the link once'
 
   const requests = [];
   const modelPaths = [];
-  let release;
-  const held = new Promise((resolve) => { release = resolve; });
+  const holds = [1, 3].map(() => { let release; return { held: new Promise((resolve) => { release = resolve; }), release }; });
+  const release = () => holds.forEach((h) => h.release());
   const model = http.createServer(async (req, res) => {
     modelPaths.push(`${req.method} ${req.url}`);
     if (req.method === 'GET' && req.url.endsWith('/models')) {
@@ -199,8 +276,9 @@ test('native peer proof: the original own-trust turn answers over the link once'
     if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
     const body = JSON.parse((await req.toArray()).join(''));
     requests.push(body);
-    const text = requests.length === 1 ? 'The synthetic fixture is ready.' : 'NO_REPLY';
-    if (requests.length === 1) await held;
+    const text = ['The synthetic fixture is ready.', 'NO_REPLY', 'The answer outlived its client.'][requests.length - 1];
+    if (requests.length === 1) await holds[0].held;
+    if (requests.length === 3) await holds[1].held;
     const base = { id: 'synthetic-completion', object: 'chat.completion.chunk', model: lane.model };
     const chunks = [
       { ...base, choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] },
@@ -312,7 +390,7 @@ test('native peer proof: the original own-trust turn answers over the link once'
   assert.deepEqual(gists.out, {}, 'the held turn has not answered yet');
   await tick();
   assert.deepEqual(journal().map((row) => row.idempotency_key), [key]);
-  release();
+  holds[0].release();
   await until('the original answer reaches the peer and its queued retry succeeds', async () => {
     await tick();
     return writes().length === 3;
@@ -339,7 +417,21 @@ test('native peer proof: the original own-trust turn answers over the link once'
   assert.equal(requests.length, 2);
   assert.equal(writes().length, 3, 'no more writes after the one logical answer and its transport retries');
   assert.match(fs.readFileSync(path.join(dir, 'peer-watch.log'), 'utf8'), /no peer reply needed for 000000a2/);
-  console.log(`Native peer proof: ${macCli ? 'installed watcher' : 'watcher modules'}; one original own-trust answer, identical outbox retry, no new turn after replay, intentional silence.`);
+
+  if (macCli) {
+    insert('000000a3', 'Does an answer survive losing its client?');
+    await tick();
+    await until('the third turn reaches the model', () => requests.length === 3);
+    const { session } = JSON.parse(journal()[2].payload);
+    assert.equal(spawnSync('/usr/bin/pkill', ['-KILL', '-f', `run-turn .*--session ${session}`]).status, 0, 'the turn\'s client was running');
+    holds[1].release();
+    await until('the saved answer reaches the peer', async () => { await tick(); return writes().length === 4; });
+    await tick();
+    assert.deepEqual(Object.values(gists.out).map((value) => JSON.parse(value)).filter((m) => m.re === '000000a3').map((m) => m.text), ['The answer outlived its client.']);
+    assert.equal(requests.length, 3, 'reading the saved answer starts no turn');
+    assert.equal(writes().length, 4);
+  }
+  console.log(`Native peer proof: ${macCli ? 'installed watcher' : 'watcher modules'}; one original own-trust answer, identical outbox retry, no new turn after replay, intentional silence${macCli ? ', an answer kept after its client was killed' : ''}.`);
 });
 
 test('peer send: the first goes at once, one immutable file in the Ouroboros-to-Housesitter gist; files over a day old go in the same PATCH', async () => {

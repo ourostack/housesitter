@@ -9,7 +9,7 @@
 // peer_bring_back_ouroboros tool) makes it run `ouro up` and report the result back. That is the one action it takes.
 //
 // State, beside the peer log: peer-watch.json {etag, woken[], waking[], unconfirmed[], read_until, daemon, down_ticks,
-// down_since, done[]}; peer-watch.log, one line per action.
+// down_since, done[], replies{}}; peer-watch.log, one line per action.
 
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { hasIt, ouroDb } from './check-in.mjs';
+import { hasIt, ouroDb, turnEnding } from './check-in.mjs';
 import { loadConfig } from './config.mjs';
 import { DRILL_NOTE, drillLabel, KEEP_MS, SEEN_MAX } from './peer.mjs';
 import { ON_V2, startTurn } from './recovery.mjs';
@@ -34,6 +34,7 @@ const RESTART_STALE_MS = 20 * 60000;
 const WAKE_STALE_MS = 60 * 60000; // after wakes have failed this long, the next one says the messages may be old
 const wakeKey = (ids) => `housesitter-peer:${createHash('sha256').update(JSON.stringify(ids)).digest('hex')}`;
 const silent = (text) => !text || /^NO_REPLY$/i.test(text);
+const sessionOf = (key) => `peer-${key.slice('housesitter-peer:'.length)}`;
 
 // The first executable called name on PATH, or null.
 export function which(name, PATH = process.env.PATH || '') {
@@ -70,7 +71,7 @@ export const localV2 = (agent, home) => fs.existsSync(ouroDb(agent, home)) || fs
   || fs.existsSync(path.join(home, 'Library', 'LaunchAgents', `bot.ouro.v2.${agent}.plist`));
 
 export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stableNode(process.execPath), every = 30, exec = runFile, turn = startTurn, keepOpen = () => loadConfig().keep_app_open === true, clock = Date.now, bootedAt = () => Date.now() - os.uptime() * 1000, print = () => {},
-  home = os.homedir(), has = (key) => hasIt(agent, key, { home }),
+  home = os.homedir(), has = (key) => hasIt(agent, key, { home }), ending = (key, session) => turnEnding(agent, key, session, { home }),
   socket = '/tmp/ouroboros-daemon.sock', probe = socketAnswers, host = os.hostname().replace(/\.local$/, ''),
   restartDir = path.join(home, 'Library', 'Caches', 'housesitter', 'restart-copilot') }) {
   const stateFile = path.join(dir, 'peer-watch.json');
@@ -152,7 +153,7 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     let taken = false;
     const accepted = () => taken ||= has(inboundKey);
     if (accepted()) { woke(st, batch); return; }
-    batch.session = `peer-${inboundKey.slice('housesitter-peer:'.length)}`;
+    batch.session = sessionOf(inboundKey);
     const re = messages.slice(-WAKE_SHOWN).findLast((m) => m.do !== 'ouro-up')?.id ?? null;
     let replyFile;
     if (re) {
@@ -176,30 +177,56 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     }
   }
 
+  // The answer Ouro saved, secrets hidden, for a turn whose run-turn client ended before it did. Ouro cuts it at 2,000 characters.
+  async function savedAnswer(session) {
+    const r = await exec(path.join(home, '.local', 'bin', 'ouro-v2'), ['sessions', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--show', session, '--limit', '1', '--json']);
+    let m;
+    try { m = JSON.parse(r.stdout).data.messages.at(-1); } catch { /* checked below */ }
+    if (r.code !== 0 || m?.role !== 'assistant' || typeof m.text !== 'string') { log(`could not read the saved answer in ${session}: exit ${r.code}`); return null; }
+    if (/^NO_REPLY(?!\w)/i.test(m.text.trim())) return 'NO_REPLY'; // Ouro's own rule, which run-turn has already applied to its text
+    return m.clipped ? `${m.text.trim()}… (cut; the whole answer is in ${agent}'s session ${session})` : m.text;
+  }
+
+  // {text, re, drill} once the turn has answered, {over} when it never will, else null.
+  async function answerOf(key, pending, results) {
+    if (!has(key)) return null;
+    const i = results.findIndex((r) => r?.ax === 'outcome/1' && r.state === 'done'
+      && r.data?.status === 'completed' && !r.data.approval && typeof r.data.text === 'string');
+    if (i !== -1) return { ...pending.attempts[i], text: results[i].data.text };
+    const last = pending.attempts.at(-1), end = ending(key, sessionOf(key));
+    if (end === 'answered') {
+      if (!pending.ended) { pending.ended = true; return null; } // a client still there writes the whole answer about now
+      const text = await savedAnswer(sessionOf(key));
+      return text === null ? null : { ...last, text };
+    }
+    if (['refused', 'abandoned', 'stopped'].includes(end)) return { over: `peer turn for ${last.re} was ${end}` };
+    if (end === 'approval' && !pending.told) {
+      pending.told = true;
+      log(`peer turn for ${last.re} waits for an approval; its answer goes out after that. See ouro-v2 approvals --agent ${agent}`);
+    }
+    return null;
+  }
+
   async function returnReplies(st) {
     for (const [key, pending] of Object.entries(st.replies || {})) {
       const files = pending.attempts.map((_, i) => replyPath(key, i + 1));
-      const results = files.map((file, i) => turnResult(file, pending.attempts[i].re));
-      const i = pending.delivery?.attempt ?? results.findIndex((r) => r?.ax === 'outcome/1' && r.state === 'done'
-        && r.data?.status === 'completed' && !r.data.approval && typeof r.data.text === 'string');
-      if (i !== -1 && results[i] && has(key)) {
-        const text = results[i].data.text.trim(), { re, drill } = pending.attempts[i];
-        if (silent(text)) log(`no peer reply needed for ${re}`);
-        else {
-          // Save the whole gist file identity before sending. If the watcher dies after a write, a retry
-          // still uses that same file, and flush() handles any retry already in the outbox.
-          pending.delivery ??= { at: clock(), id: randomUUID().slice(0, 8), attempt: i, drill: drillOf([]) || drill || null };
+      if (!pending.delivery) {
+        const answer = await answerOf(key, pending, files.map((file, i) => turnResult(file, pending.attempts[i].re)));
+        const last = pending.attempts.at(-1).re;
+        if (answer?.over) log(`${answer.over}; check ouro-v2 sessions --agent ${agent}`);
+        else if (answer && silent(answer.text.trim())) log(`no peer reply needed for ${answer.re}`);
+        else if (answer) {
+          // Save the message and its whole gist file identity before sending. If the watcher dies after a write, a retry
+          // still sends that same file, and flush() handles any retry already in the outbox.
+          pending.delivery = { at: clock(), id: randomUUID().slice(0, 8), re: answer.re, text: answer.text.trim(), drill: drillOf([]) || answer.drill || null };
           writeJson(stateFile, st);
-          const r = await p.send(text, { re, delivery: pending.delivery });
-          log(`peer reply for ${re}: ${r.status}${r.error ? '; check housesitter peer flush <mac> --why "retry the queued reply"' : ''}`);
-        }
-      } else if (results.length === 1 && results[0]?.ax === 'outcome/1'
-        && (results[0].state === 'failed' || results[0].state === 'needs_human') && has(key)) {
-        log(`peer turn for ${pending.attempts[0].re} did not complete; check ouro-v2 sessions --agent ${agent}`);
-      } else if (clock() - pending.since < KEEP_MS) {
-        continue;
-      } else {
-        log(`no completed peer reply for ${pending.attempts.at(-1).re}; check ouro-v2 sessions --agent ${agent}`);
+        } else if (clock() - pending.since < KEEP_MS) continue;
+        else log(`no completed peer reply for ${last}; check ouro-v2 sessions --agent ${agent}`);
+      }
+      if (pending.delivery) {
+        const { text, re, ...delivery } = pending.delivery;
+        const r = await p.send(text, { re, delivery });
+        log(`peer reply for ${re}: ${r.status}${r.error ? '; check housesitter peer flush <mac> --why "retry the queued reply"' : ''}`);
       }
       delete st.replies[key];
       writeJson(stateFile, st);

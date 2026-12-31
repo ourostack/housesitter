@@ -236,7 +236,7 @@ jobs:
           export TMPDIR="$(mktemp -d /tmp/peer.XXXXXX)"
           trap 'rmdir "$TMPDIR"' EXIT
           PEER_PROOF_PACKAGE="$prefix/node_modules/@ouro.bot/housesitter" PEER_PROOF_OURO="$prefix/native/ouro-v2" \
-            node --test --test-name-pattern='native peer proof|late keyed peer answer' test/peer.test.mjs | tee "$prefix/result.tap"
+            node --test --test-name-pattern='native peer proof|late keyed peer answer|outlives its client' test/peer.test.mjs | tee "$prefix/result.tap"
           grep -E '^# (Native peer proof:|tests |pass |fail )' "$prefix/result.tap" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
