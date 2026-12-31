@@ -223,7 +223,8 @@ test('ordinary check-ins label the matching windows, not another Mac with a simi
       return fetch(page.url + pathname, { ...opts, headers: { 'x-forwarded-host': hostname, 'x-forwarded-for': `100.64.0.${i + 1}` } });
     };
     const rec = record({ fleet: { agent }, hostname: `${names[i]}.local`, run, freeGb: 200 });
-    const answers = await checkIn(rec, await heardFrom(kvms, { fetchFn }), { fetchFn });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-window-mac-'));
+    const answers = await checkIn(rec, await heardFrom(kvms, { fetchFn }), { fetchFn, home });
     assert.ok(answers.every((a) => a.ok));
   }
   for (const [i, page] of pages.entries()) {
