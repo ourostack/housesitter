@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loopState, tookTurnSince } from '@ouro.bot/shepherd';
+import { loopState } from '@ouro.bot/shepherd';
 import { hhmm, iso, problemsText, readJson, short, writeJson } from './recovery.mjs';
 
 export const FRESH_MS = 24 * 3600000;
@@ -300,16 +300,18 @@ export function compareStates(before, after, { restartedAt = 0 } = {}) {
     const a = after.trees?.[id];
     if (archived.has(id)) continue;
     if (!a) problems.push({ what: 'worktree-missing', session: id, why: `${short(id)}: worktree ${b.path} is gone` });
-    else if (a.branch !== b.branch) problems.push({ what: 'branch-changed', session: id, why: `${short(id)}: branch ${b.branch} -> ${a.branch}` });
-    else if (a.status !== b.status) problems.push({ what: 'files-changed', session: id, why: `${short(id)}: uncommitted files changed in ${b.path}` });
+    else {
+      if (a.branch !== b.branch) problems.push({ what: 'branch-changed', session: id, why: `${short(id)}: branch ${b.branch} -> ${a.branch}` });
+      if (a.status !== b.status) problems.push({ what: 'files-changed', session: id, why: `${short(id)}: uncommitted files changed in ${b.path}` });
+    }
   }
   const auto = new Map((after.automations || []).map((a) => [a.id, a]));
   for (const a of before.automations || []) {
     const n = auto.get(a.id);
     if (!n && archived.has(a.session_id)) continue;
-    if (!n) problems.push({ what: 'schedule-missing', session: null, why: `schedule ${short(a.id)} is gone` });
-    else if (!a.paused && !n.paused && !n.next_run_at) problems.push({ what: 'schedule-unarmed', session: null, why: `schedule ${short(a.id)} has no next run` });
-    else if (!a.paused && n.paused) problems.push({ what: 'schedule-paused', session: null, why: `schedule ${short(a.id)} was paused by the restart` });
+    if (!n) problems.push({ what: 'schedule-missing', session: null, schedule: a.id, why: `schedule ${short(a.id)} is gone` });
+    else if (!a.paused && !n.paused && !n.next_run_at) problems.push({ what: 'schedule-unarmed', session: null, schedule: a.id, why: `schedule ${short(a.id)} has no next run` });
+    else if (!a.paused && n.paused) problems.push({ what: 'schedule-paused', session: null, schedule: a.id, why: `schedule ${short(a.id)} was paused by the restart` });
     else if (!a.paused && a.next_run_at && n.next_run_at === a.next_run_at && Date.parse(a.next_run_at) < Date.parse(after.at)) {
       const until = Math.max(Date.parse(a.next_run_at), restartedAt) + CATCH_UP_MS;
       if (Date.parse(after.at) >= until) problems.push(missed(a.id, a.next_run_at));
@@ -365,6 +367,7 @@ export const gitState = (dir) => {
 export function realGuardDeps({ app, now = () => Date.now(), localStorage = readLocalStorage, git = gitState } = {}) {
   const rows = () => app.sql(ID_COLS);
   const state = async () => {
+    const at = new Date(now()).toISOString(); // before the reads, which can take a while: later work counts as later
     const trees = {};
     const sessions = [];
     for (const r of await rows()) {
@@ -377,46 +380,68 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
     try { drafts = draftsOf(localStorage()); } catch { drafts = null; }
     let archived = [];
     try { archived = (await app.sql('SELECT id FROM sessions WHERE archived_at IS NOT NULL')).map((r) => r.id); } catch { /* none known */ }
-    return { at: new Date(now()).toISOString(), sessions, trees, automations, drafts, archived };
+    return { at, sessions, trees, automations, drafts, archived };
   };
   return { state };
 }
 
 const TREE = new Set(['branch-changed', 'files-changed', 'worktree-missing']);
+const SCHEDULE = new Set(['schedule-missing', 'schedule-paused', 'schedule-unarmed']);
+const DID = /"type":"(?:assistant\.turn_start|tool\.execution_(?:start|complete))"/;
+const workedSince = (lines, since) => lines.some((l) => l && DID.test(l.slice(0, 80)) && Date.parse(parse(l)?.timestamp || '') > since);
 
-// Compare one snapshot with the one at the quit. `worked(id)`: has a session, that one or another in the same folder, taken a turn
-// since the app came back? Agents switch branches and edit files, so there a difference no longer says anything about the restart.
-// Asked right after the snapshot, so no turn behind a change is missed.
+// Compare a snapshot with the one at the quit. Sessions switch branches, edit files and change their schedules, so each such
+// difference says whether its session `worked` since the first snapshot: one in the same folder, or the schedule's owner. Asked
+// right after the snapshot, so no work behind a change is missed.
 function look(deps, before, after, restartedAt) {
-  const turned = new Map();
-  const turn = (id) => { if (!turned.has(id)) turned.set(id, tookTurnSince(deps.history(id).lines, restartedAt)); return turned.get(id); };
-  const users = (dir) => [before, after].flatMap((s) => Object.entries(s.trees || {})).filter(([, t]) => t.path === dir).map(([id]) => id);
-  return { cmp: compareStates(before, after, { restartedAt }), worked: (id) => [id, ...users(before.trees[id].path)].some(turn) };
+  const since = Date.parse(before.at), seen = new Map();
+  const did = (id) => { if (!seen.has(id)) seen.set(id, workedSince(deps.history(id).lines, since)); return seen.get(id); };
+  const owner = new Map((before.automations || []).map((a) => [a.id, a.session_id]));
+  const inFolder = (dir) => [before, after].flatMap((s) => Object.entries(s.trees || {})).filter(([, t]) => t.path === dir).map(([id]) => id);
+  const worked = (p) => (p.schedule ? [owner.get(p.schedule)].filter(Boolean) : [p.session, ...inFolder(before.trees[p.session].path)]).some(did);
+  const cmp = compareStates(before, after, { restartedAt });
+  const own = cmp.problems.filter((p) => TREE.has(p.what) || SCHEDULE.has(p.what));
+  return { cmp, worked, own, others: cmp.problems.filter((p) => !own.includes(p)) };
 }
 
 const atQuit = (deps, started) => { const s = readJson(path.join(deps.restartDir, 'restart-quit-state.json')); return s?.started === started ? s : null; };
 
-/** Before this run resumes anyone: what the restart did to the branches and files, for `recordRestart`, which looks once the
- *  sessions are at work again. Null when it couldn't look. */
+/** Before this run resumes anyone: what is different already, for `recordRestart`, which looks once the sessions are at work
+ *  again. Null when it couldn't look. */
 export async function beforeResumes(deps, started, restartedAt) {
   const before = atQuit(deps, started);
   if (!before) return null;
   try {
-    const { cmp, worked } = look(deps, before, await deps.restartSnapshot(), Date.parse(restartedAt));
-    return cmp.problems.filter((p) => TREE.has(p.what) && !worked(p.session));
+    const { own, worked } = look(deps, before, await deps.restartSnapshot(), Date.parse(restartedAt));
+    return own.map((p) => ({ ...p, worked: worked(p) }));
   } catch { return null; }
 }
 
+// What the restart did, and what can't be told from the sessions' own work. With no work, every difference is the restart's. With
+// work, the look before the resumes decides: what was already lost then still is a problem, even if a worktree looks right again.
+function judge({ own, worked }, early, before, after) {
+  const problems = [], unchecked = [];
+  const key = (p) => p.schedule || p.session;
+  const archived = new Set(after.archived || []), owner = new Map((before.automations || []).map((a) => [a.id, a.session_id]));
+  for (const k of new Set([...own, ...(early || [])].map(key))) {
+    const now = own.filter((p) => key(p) === k), then = (early || []).filter((p) => key(p) === k), one = now[0] || then[0];
+    if (archived.has(one.schedule ? owner.get(k) : k)) continue;
+    if (!worked(one)) { problems.push(...now); continue; }
+    // A worktree that is back was only not listed yet, and so is a schedule.
+    const lost = then.filter((p) => !p.worked && (p.schedule ? now.length : p.what !== 'worktree-missing' || !after.trees?.[k]));
+    if (lost.length) problems.push(...lost.map(({ worked: _, ...p }) => p));
+    else if (now.length && (!early || then.length)) unchecked.push(...now);
+  }
+  return { problems, unchecked };
+}
+
 function comparison(base, after, rec, now, { deps, restartedAt, early }) {
-  const { cmp, worked } = look(deps, base, after, restartedAt);
-  // Where a session has worked since, the look before the resumes decides, even if things look right again by now. A worktree
-  // that is back was only not listed yet.
-  const archived = new Set(after.archived || []);
-  const lost = (early || []).filter((p) => !archived.has(p.session) && worked(p.session) && (p.what !== 'worktree-missing' || !after.trees?.[p.session]));
-  cmp.problems = [...cmp.problems.filter((p) => !TREE.has(p.what) || !worked(p.session)), ...lost];
+  const seen = look(deps, base, after, restartedAt), { cmp } = seen;
+  const { problems, unchecked } = judge(seen, early, base, after);
+  cmp.problems = [...seen.others, ...problems];
   cmp.ok = cmp.problems.length === 0;
   const notResumed = (rec?.results || []).filter((r) => !/^(resumed|already continued|handed off|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome }));
-  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, ...(cmp.catching_up.length ? { catching_up: cmp.catching_up } : {}), not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec?.resumed ?? null, already_continued: rec?.already_continued ?? null };
+  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, ...(unchecked.length ? { unchecked } : {}), ...(cmp.catching_up.length ? { catching_up: cmp.catching_up } : {}), not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec?.resumed ?? null, already_continued: rec?.already_continued ?? null };
 }
 
 const verifiedFile = (dir) => path.join(dir, 'restart-verified.json');
@@ -439,32 +464,40 @@ export async function recordRestart(deps, started, report, early = null) {
 }
 
 /** Schedules that had time to catch up after the last restart, looked at again: one that ran, or that somebody paused or removed,
- *  is settled; one still due when its time is up is a problem, and the restart failed its check after all. */
-export async function settleSchedules(deps) {
+ *  is settled; one still due when its time is up is a problem, and the restart failed its check after all. A schedule runs only
+ *  while the app is open, so the time starts again with the app: `appStartedAt` (ms) is this app process's, null when it is closed. */
+export async function settleSchedules(deps, appStartedAt) {
   const file = verifiedFile(deps.restartDir), saved = readJson(file), v = saved?.verified;
   if (!v?.catching_up?.length) return;
   const rows = new Map((await deps.sql('SELECT id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => [a.id, a]));
-  const due = v.catching_up.filter((c) => { const a = rows.get(c.id); return a && !a.paused && a.next_run_at === c.due; });
-  const late = due.filter((c) => deps.now() >= Date.parse(c.until)), left = due.filter((c) => !late.includes(c));
-  if (left.length === v.catching_up.length) return;
+  const due = v.catching_up.filter((c) => { const a = rows.get(c.id); return a && !a.paused && a.next_run_at === c.due; })
+    .map((c) => ({ ...c, until: iso(Math.max(Date.parse(c.until), (appStartedAt || 0) + CATCH_UP_MS)) }));
+  const late = due.filter((c) => appStartedAt && deps.now() >= Date.parse(c.until)), left = due.filter((c) => !late.includes(c));
+  if (JSON.stringify(left) === JSON.stringify(v.catching_up)) return;
   const { catching_up, ...rest } = v;
   const verified = { ...rest, ...(left.length ? { catching_up: left } : {}), ...(late.length ? { ok: false, problems: [...(v.problems || []), ...late.map((c) => ({ ...missed(c.id, c.due), told: false }))] } : {}) };
   // A restart that finished meanwhile has written its own.
   if (readJson(file)?.lastRestartAt === saved.lastRestartAt) writeJson(file, { ...saved, verified });
 }
 
-/** Tells the agent, once, of schedules found missed after the restart had been reported as good. */
+/** Tells the agent of schedules found missed after the restart had been reported as good: until it is told, and then no more. */
 export async function tellMissed(deps) {
   const file = verifiedFile(deps.restartDir), saved = readJson(file);
   const untold = (saved?.verified?.problems || []).filter((p) => p.told === false);
   if (!untold.length) return;
-  for (const p of untold) p.told = true;
-  writeJson(file, saved);
-  await deps.tell(`The Copilot app came back at ${iso(saved.lastRestartAt)}, but not all its schedules ran: ${problemsText(untold)}. The app is up, so don't restart it for this. Read the report with housesitter restart-copilot --status.`);
+  const r = await deps.tell(`The Copilot app came back at ${iso(saved.lastRestartAt)}, but not all its schedules ran: ${problemsText(untold)}. The app is up, so don't restart it for this. Read the report with housesitter restart-copilot --status.`);
+  if (r?.ok === false) throw new Error('the agent could not be told of a missed one; the next run tries again');
+  const latest = readJson(file);
+  if (latest?.lastRestartAt !== saved.lastRestartAt) return;
+  for (const p of latest.verified.problems) if (untold.some((u) => u.why === p.why)) p.told = true;
+  writeJson(file, latest);
 }
 
-/** Schedules still catching up after the restart at `restartedAt`, as a sentence, or null. */
+/** Schedules still catching up after a restart, as a sentence. */
 export function catchingUpText(list) {
-  if (!list?.length) return null;
-  return `${list.length === 1 ? '1 schedule is' : `${list.length} schedules are`} due and yet to run (${list.map((c) => short(c.id)).join(', ')}): not a problem unless still so at ${hhmm(Math.max(...list.map((c) => Date.parse(c.until))))}`;
+  const until = hhmm(Math.max(...list.map((c) => Date.parse(c.until))));
+  return `${list.length === 1 ? '1 schedule is' : `${list.length} schedules are`} due and yet to run (${list.map((c) => short(c.id)).join(', ')}), with time until ${until}, or longer if the app closes`;
 }
+
+/** Differences that may be the restart's or a session's own work, as a sentence. */
+export const uncheckedText = (list) => `not checked, because a session was at work before it could be: ${list.map((p) => p.why).join('; ')}`;

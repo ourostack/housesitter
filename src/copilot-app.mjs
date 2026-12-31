@@ -33,7 +33,7 @@ import { DEFER, READY, RESUME_T, ShepherdError, appReady, deps as shepherdDeps, 
 import { Refusal } from './hands.mjs';
 import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
-import { beforeResumes, catchingUpText, recordRestart } from './restart-guards.mjs';
+import { beforeResumes, catchingUpText, recordRestart, uncheckedText } from './restart-guards.mjs';
 import { afterStart, beforeQuit, handoff, renderQueuedSends, savedSends } from './queued-sends.mjs';
 import { installAgent, problemsText, readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
@@ -557,6 +557,7 @@ async function runRestart(opts, deps, log, run) {
       try {
         const v = await recordRestart(deps, started, r, run.beforeResumes);
         if (!v.ok && v.problems.length) r.failed = { stage: 'verify', why: problemsText(v.problems) };
+        if (v.unchecked) { r.unchecked = v.unchecked; log(uncheckedText(v.unchecked)); }
         if (v.catching_up) { r.catching_up = v.catching_up; log(catchingUpText(v.catching_up)); }
       } catch (e) { r.failed = { stage: 'verify', why: `could not record restart verification: ${e.message}` }; }
       if (r.failed) { r.ok = false; log(`FAILED at verify: ${r.failed.why}`); }
@@ -895,8 +896,8 @@ export async function finishResumes({ opts, deps, log, report, step, t, before, 
     opts.run.queued_sends = report.queued_sends = status;
     log(`checked retained sends after relaunch\n  ${renderQueuedSends(status)}`);
   }
-  if (!opts.resume) { report.ok = true; return report; }
   if (deps.restartSnapshot && opts.run && !opts.stand_in) opts.run.beforeResumes = await beforeResumes(deps, opts.run.started, report.restarted_at);
+  if (!opts.resume) { report.ok = true; return report; }
   // 4. Resume and verify.
   const leftAlone = [], held = [];
   const res = await resumeAfter({ before, opts, startedAt, restartedAt: deps.now(), t, lanes, includeHeld: true, leftAlone, held }, deps, log);
@@ -1172,6 +1173,7 @@ export function renderState(s) {
   L.push(`  started ${s.started}${s.updated ? `, last step ${s.age_s} s ago (${s.updated})` : ''}`);
   if (s.stale) L.push(`  no step for ${Math.round(s.age_s / 60)} min: the job may have died${s.log ? '; read the log below' : ''}`);
   if (s.failed) L.push(`  failed at ${s.failed.stage}: ${s.failed.why}`);
+  if (s.result?.unchecked) L.push(`  ${uncheckedText(s.result.unchecked)}`);
   if (s.catching_up) L.push(`  ${catchingUpText(s.catching_up)}`);
   if (s.queued_sends) L.push(`  ${renderQueuedSends(s.queued_sends)}`);
   const not = s.not_resumed?.filter((id) => !s.result?.held?.some((h) => h.id === id));

@@ -371,7 +371,7 @@ export async function pass(opts, deps, say = () => {}) {
 
   // A schedule that was still to catch up when the last restart was checked.
   if (!opts.dry_run) {
-    try { await settleSchedules(deps); await tellMissed(deps); } catch (e) { out(`could not look again at the schedules since the last restart: ${e.message}`); }
+    try { await settleSchedules(deps, g.startedAt); await tellMissed(deps); } catch (e) { out(`schedules since the last restart: ${e.message}`); }
   }
 
   // A different app process than the last run saw: whatever the streak was, it was about the old one.
