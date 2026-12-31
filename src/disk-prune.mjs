@@ -1499,6 +1499,7 @@ function sweepTurns(last = {}) {
 
 function removeBrowserCopy(deps, dir, dry, out) {
   const allocated_bytes = deps.size(dir);
+  if (deps.timeUp?.()) return null; // the size may be only the part that was counted, and it caps what is reported as freed
   if (dry) return { dir, bytes: 0, allocated_bytes, browser_copy: true };
   const sample = () => {
     const s = deps.browserSpace(dir);
@@ -1530,7 +1531,7 @@ function sweepBrowserCopies({ t, deps, now, dry, late, until, keep, out }) {
     if (!open || Date.now() - at > t.openSnapshotFresh) { open = deps.cloneOpenSnapshot(); at = Date.now(); }
     if (open(dir)) { keep('a browser has it open', dir); continue; }
     let x;
-    try { x = removeBrowserCopy(deps, dir, dry, out); } catch (e) { keep('it could not be removed or measured', dir); out(`could not remove browser copy ${dir}: ${e.message}; try housesitter build-sweep --dry-run`); continue; }
+    try { x = removeBrowserCopy(deps, dir, dry, out); if (!x) { keep('out of time; it waits for the next run', dir); continue; } } catch (e) { keep('it could not be removed or measured', dir); out(`could not remove browser copy ${dir}: ${e.message}; try housesitter build-sweep --dry-run`); continue; }
     bytes += x.bytes; removed.push(x);
   }
   if (removed.length) out(`${dry ? 'would remove' : 'removed'} ${removed.length} old browser cop${removed.length === 1 ? 'y' : 'ies'}: ${dry ? 'reclaimable space unknown (APFS blocks may be shared)' : `${gib(bytes)} observed disk gain (other disk activity can affect this)`}`);
@@ -2187,6 +2188,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   return {
     now: () => Date.now(),
     endBy: (at) => { stopAt = at + DP.buildSweepGrace; },
+    timeUp: () => Date.now() > stopAt,
     gitPacks(options) {
       return packUpkeep({ ...options, state, repoRoots, pool: wt, protectedBy: (dir) => this.protectedBy(dir), gitPath, openFresh });
     },
