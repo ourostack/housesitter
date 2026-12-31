@@ -125,6 +125,39 @@ test('a release that runs out of time is told apart from one that cannot start, 
   assert.match(check("process.kill(process.pid, 'SIGKILL');").detail, /--version was ended by SIGKILL/);
 });
 
+// A git whose `archive` waits first, ahead of the real one on PATH.
+function slowArchive(t, f, seconds) {
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const bin = path.join(f.base, 'slow-git'), PATH = process.env.PATH;
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ntrap '' TERM\n[ "$3" = archive ] && sleep ${seconds}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+}
+const slowInstall = (f, seconds) => {
+  fs.writeFileSync(path.join(f.remote, 'package.json'), `${JSON.stringify({ name: 'fixture', version: '0.10.0', private: true, type: 'module', scripts: { preinstall: `sleep ${seconds}` } })}\n`);
+  git(f.remote, ['-c', 'commit.gpgsign=false', 'commit', '-qam', 'slow install']);
+  git(f.remote, ['tag', 'v0.10.0']);
+};
+
+for (const [what, failed, slow] of [
+  ['git archive', 'build', slowArchive],
+  ['npm install', 'npm install', (t, f, seconds) => slowInstall(f, seconds)],
+]) {
+  test(`a ${what} that never finishes is ended, and the log names it and how long it had`, async (t) => {
+    const f = fixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true, maxRetries: 5 }));
+    slow(t, f, 100);
+    const started = Date.now();
+    const r = await run(f, { stepMs: 15_000 });
+    assert.ok(Date.now() - started < 90_000, 'it was not waited out');
+    assert.equal(r.failed, failed, JSON.stringify(r));
+    const row = JSON.parse(fs.readFileSync(path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8').trim());
+    assert.match(row.detail, new RegExp(`^${what} ran out of time: not finished after 0\\.25 minutes`));
+    assert.deepEqual(folders(f), [], 'the unfinished folder is gone');
+  });
+}
+
 test('a failed check leaves current on the old release, and removes only the folder it just made', async () => {
   const f = fixture();
   await deploy({ name: 'housesitter', ref: 'v0.9.0', clone: f.clone, why: 'test', home: f.home, uid: UID, launchctl: fakeLaunchctl().fn });
@@ -620,17 +653,17 @@ test('a moved tag is followed, and a lost source file is noticed though the bin 
   assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'shepherd.mjs')));
 });
 
-test('a half-written release is built again, and what a stopped deploy left behind goes after an hour', async (t) => {
+test('a half-written release is built again, and what a stopped deploy left behind goes after a day', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
   const dir = path.join(f.root, f.publish('0.10.0'));
   fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'half');
-  for (const [n, at] of [['.build-old', 1], ['.build-now', Date.now() / 1000]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
+  for (const [n, at] of [['.build-old', Date.now() / 1000 - 25 * 3600], ['.build-slow', Date.now() / 1000 - 9 * 3600]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
   const r = await run(f);
   assert.ok(r.ok, JSON.stringify(r));
   assert.notEqual(fs.readFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'utf8'), 'half');
-  assert.deepEqual(folders(f), ['.build-now', path.basename(dir)]);
+  assert.deepEqual(folders(f), ['.build-slow', path.basename(dir)]);
   // The live release lost a file after it was checked: deploying it again puts it back.
   fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), "import './gone.mjs';\n");
   const again = await run(f);
