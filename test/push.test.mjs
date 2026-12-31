@@ -117,8 +117,8 @@ test('failures from before another Mac was ready count for nothing', async (t) =
   const { pass } = houses(t), calls = apple(t, () => new Response());
   const address = await register();
   const minutes = async (n, id, ready) => { for (let i = 0; i < n; i++) { await post(here(address)); if (id) await report(address, id, ready); await pass(1); } };
-  await minutes(14, '1', false);
-  await minutes(6);
+  await minutes(12, '1', false);
+  await minutes(8);
   await minutes(2, '2', true);
   await minutes(18);
   await minutes(14, '1', false);
