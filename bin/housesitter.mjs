@@ -66,6 +66,9 @@ import * as Access from '../src/kvm-access.mjs';
 import * as ScreenClear from '../src/screen-clear.mjs';
 import * as SetUp from '../src/set-up.mjs';
 
+// This Mac's name in the config, where the config has a KVM for it.
+const ownKvm = (cfg) => { const own = macName(os.hostname(), cfg); return cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null; };
+
 // Node won't strip types under node_modules. A clone or deployed release needs neither loader API.
 async function npmKitHook() {
   if (!import.meta.url.includes('/node_modules/')) return;
@@ -490,10 +493,9 @@ async function checkInThisMac({ opt, json, password, cfg, fleet, said, job, send
   if (house && JSON.stringify(allPhones) !== JSON.stringify(saved)) fs.writeFileSync(phones, JSON.stringify(allPhones), { mode: 0o600 });
   // The worker owns prompt snapshots and delivery; a slow login lookup cannot delay this job's next run.
   if (!opt.uninstall) {
-    const own = macName(os.hostname(), cfg);
     try {
       startPromptJob(Copilot.stateDir(), { kind: 'check-in', file: promptsFile, name: rec.name,
-        kvm: cfg.macs?.[own]?.kvm?.endpoints?.length ? own : null, agent: fleet.tell, close: job });
+        kvm: ownKvm(cfg), agent: fleet.tell, close: job });
     } catch (e) { console.error(`Could not start prompt observation: ${e.message}; the next check-in will try again`); }
   }
   if (fleet.tell && !opt.uninstall) {
@@ -664,7 +666,9 @@ async function restartCopilot() {
   const promptsPass = async (hold = false) => {
     try {
       if (!opts.dry_run) {
-        startPromptJob(stateDir, { kind: 'heartbeat', hold });
+        let kvm = null;
+        try { kvm = ownKvm(loadConfig()); } catch { /* an unreadable config also holds the actionable message, the only one that names the KVM */ }
+        startPromptJob(stateDir, { kind: 'heartbeat', hold, kvm });
         return { action: 'pending', problems: [] };
       }
       const p = await Prompts.pass({ state: stateDir, hold, dryRun: opts.dry_run, deps: Prompts.realDeps({ state: stateDir }), tell: Rec.realTell({ state: stateDir, notice: null }), log: (l) => { if (!json) console.log(l); } });

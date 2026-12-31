@@ -492,7 +492,7 @@ const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const within = (list, now, ms) => list.filter((e) => now - Date.parse(e.at) <= ms);
 
 // `hold`: the app may be freezing, so count only; the slow parts wait, and the next beat comes on time.
-export async function pass({ state, now = Date.now(), dryRun = false, tell, deps: d, log = () => {}, hold = false }) {
+export async function pass({ state, now = Date.now(), dryRun = false, kvm = null, tell, deps: d, log = () => {}, hold = false }) {
   const file = fileOf(state);
   const st = { events: [], windows: [], told: {}, unsent: [], ...readJson(file, {}) };
   const retired = st.unsent.filter((text) => typeof text === 'string' && text.includes('prompts are piling up'));
@@ -577,7 +577,7 @@ export async function pass({ state, now = Date.now(), dryRun = false, tell, deps
   if (!dryRun && !hold && !st.windows_failed) {
     const current = st.windows.filter((w) => w.up && w.owner !== 'Problem Reporter')
       .map((w) => ({ key: `${w.owner} ${w.id}`, owner: w.owner, at: w.at }));
-    await tellOfPrompts(current, tell, { name: d.host, deps: d, now, observedAt: Date.parse(st.windows_at), observedLogin: st.windows_login, state, maxGroups: 1 });
+    await tellOfPrompts(current, tell, { name: d.host, kvm, deps: d, now, observedAt: Date.parse(st.windows_at), observedLogin: st.windows_login, state, maxGroups: 1 });
   }
   if (hold) return { action: 'held', causes: news.map((c) => c.key), problems };
   return { action: news.length ? 'told' : 'checked', causes: news.map((c) => c.key), problems };

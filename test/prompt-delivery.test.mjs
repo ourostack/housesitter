@@ -310,6 +310,23 @@ test('the check-in worker retains prompt learning, sends once and retries a time
   assert.equal(JSON.parse(fs.readFileSync(path.join(state, 'prompt-delivery.json'))).episodes[0].outcome, 'informational-sent');
 });
 
+test('either job names the KVM of a Mac that has one', async (t) => {
+  let now = T0;
+  t.mock.method(Date, 'now', () => now);
+  for (const kind of ['heartbeat', 'check-in']) for (const kvm of ['mini', null]) {
+    const state = stateOf(t), sent = [];
+    const d = { ...deps, host: 'Synthetic Mac', procs: async () => [], compliance: () => null, windows: async () => [{ id: 1, owner: 'SecurityAgent', width: 460 }] };
+    const options = { kind, kvm, file: path.join(state, 'synthetic-check-in.json'), name: 'Synthetic Mac', agent: 'synthetic-agent' };
+    for (const minute of [0, 6]) {
+      now = T0 + minute * MIN;
+      await runPromptJob(state, options, { deps: d, log: () => {}, tell: async (text) => { sent.push(text); return { ok: true }; } });
+    }
+    assert.equal(sent.length, 1, kind);
+    if (kvm) assert.match(sent[0], /housesitter screenshot mini --out/, kind);
+    else assert.match(sent[0], /config has no KVM for it/, kind);
+  }
+});
+
 test('a login change or unreadable login during word preparation cannot admit stale prompt information', async (t) => {
   for (const unreadable of [false, true]) {
     const state = stateOf(t), sent = [];

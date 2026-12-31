@@ -20,7 +20,7 @@ export function startPromptJob(state, options, start = spawn) {
 export async function runPromptJob(state, options, { deps = Prompts.realDeps({ state }), tell = realTell({ state, agent: options.agent, notice: null }), log = console.log } = {}) {
   return promptJob(state, options.kind, async () => {
     if (options.kind === 'heartbeat') {
-      const result = await Prompts.pass({ state, hold: options.hold, deps, tell, log });
+      const result = await Prompts.pass({ state, hold: options.hold, kvm: options.kvm, deps, tell, log });
       for (const why of result.problems) console.error(`Could not observe prompts: ${why}; the next check will try again`);
       return;
     }
