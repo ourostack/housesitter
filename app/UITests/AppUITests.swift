@@ -90,7 +90,7 @@ private extension XCUIElementQuery {
 
     func testAFrozenMacAsksBeforeItRestarts() {
         launch()
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         let restart = app.buttons["Restart Garage mini"].firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 20))
         picture("mac")
@@ -577,7 +577,7 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/macs/unsure")!)
         _ = see("Can’t check who you are", 60)
         picture("no KVM can check who you are")
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         _ = see("Its KVM answers, but can’t check who you are")
         _ = see("Last known: frozen")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)

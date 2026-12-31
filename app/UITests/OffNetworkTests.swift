@@ -25,7 +25,7 @@ import XCTest
         picture("synthetic off-network first frame")
         let note = element("What you asked for")
         XCTAssertTrue(note.waitForExistence(timeout: 40))
-        tapAboveTheBox(note, in: app)
+        note.tap()
         XCTAssertTrue(element("Being worked on now").waitForExistence(timeout: 15))
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Paint the shed'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15))
@@ -38,7 +38,7 @@ import XCTest
 
         launch("quiet")
         XCTAssertTrue(note.waitForExistence(timeout: 40))
-        tapAboveTheBox(note, in: app)
+        note.tap()
         XCTAssertTrue(element("Not heard from lately").waitForExistence(timeout: 15))
         XCTAssertTrue(element("Last heard from").exists)
         XCTAssertFalse(element("Being worked on now").exists)
