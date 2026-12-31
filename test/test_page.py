@@ -1244,6 +1244,74 @@ class Asked(ServerCase):
             self.assertEqual(sorted(m["at"] for m in rows), [NOW + 60000, NOW + 120000])
             self.assertTrue(all("mac_id" not in m for m in rows + self.asked_for()), "the stable ID is not a public identifier")
 
+    def test_a_legacy_rejoin_cannot_hide_known_twins_even_after_identity_recovers(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        legacy, new = "100.64.0.7", "100.64.0.6"
+        for device, mac_id, when in ((self.MAC, CheckIn.ID, NOW), (self.OTHER, CheckIn.OTHER_ID, NOW + 60000),
+                                     (legacy, None, NOW + 120000), (new, CheckIn.ID, NOW + 180000)):
+            body = {"name": "Studio", "agent": "Ada", "takes": True}
+            if mac_id:
+                body["mac_id"] = mac_id
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, **body)[0], 200)
+                self.assertEqual(self.tell_asked(device, asks=[] if device == self.OTHER else self.ASKED["asks"])[0], 200)
+                if device in (legacy, new):
+                    expected_at = [NOW, NOW + 60000, NOW + 120000] if device == legacy else [NOW + 60000, NOW + 180000]
+                    expected_ids = [self.MAC, self.OTHER, legacy] if device == legacy else [self.OTHER, new]
+                    with self.subTest(address=device, read="health"):
+                        rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+                        self.assertEqual(sorted(m["at"] for m in rows), expected_at)
+                    with self.subTest(address=device, read="asked"):
+                        self.assertEqual([m["id"] for m in self.asked_for()], expected_ids)
+        late = NOW + page.QUIET_MS + 180000
+        with patch.object(page.time, "time", return_value=late / 1000):
+            self.see("healthy", at=late)
+            self.assertEqual(self.post("/api/check-in", self.OTHER, name="Studio", agent="Ada", takes=True, mac_id=CheckIn.OTHER_ID)[0], 200)
+            self.assertEqual(self.tell_asked(self.OTHER, asks=[])[0], 200)
+            rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+            self.assertEqual([m["word"] for m in rows], ["Awake", "Awake"])
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER, new])
+
+    def test_a_list_only_twin_cannot_let_a_legacy_address_erase_known_health(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        legacy = "100.64.0.7"
+        for device, when, body in (
+                (self.MAC, NOW, {"name": "Studio", "agent": "Ada", "takes": True, "mac_id": CheckIn.ID}),
+                (self.OTHER, NOW + 60000, {"asked_from": "Studio", "agent": "Ada", "takes": True, "mac_id": CheckIn.OTHER_ID}),
+                (legacy, NOW + 120000, {"name": "Studio", "agent": "Ada", "takes": True})):
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, **body)[0], 200)
+                self.assertEqual(self.tell_asked(device)[0], 200)
+        with patch.object(page.time, "time", return_value=(NOW + 120000) / 1000):
+            rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+            self.assertEqual(sorted(m["at"] for m in rows), [NOW, NOW + 120000], "a list is not fabricated health")
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER, legacy])
+
+    def test_a_legacy_bridge_cannot_hide_a_known_twin_after_renaming_and_pruning(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        day = 86400000
+        legacy, new, late = "100.64.0.7", "100.64.0.6", NOW + page.GONE_MS + 1
+        for device, mac_id, when, name in (
+                (self.MAC, CheckIn.ID, NOW, "Studio"), (self.OTHER, CheckIn.OTHER_ID, NOW + 20 * day, "Studio"),
+                (legacy, None, NOW + 21 * day, "Studio"), (new, CheckIn.ID, late, "Workshop")):
+            body = {"name": name, "agent": "Ada", "takes": True}
+            if mac_id:
+                body["mac_id"] = mac_id
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, **body)[0], 200)
+                self.assertEqual(self.tell_asked(device, asks=[] if device == self.OTHER else self.ASKED["asks"])[0], 200)
+        self.assertNotIn(self.MAC, page.load("macs.json", {}), "the earlier name no longer binds the legacy address")
+        with patch.object(page.time, "time", return_value=late / 1000):
+            rows = json.loads(self.ask("GET", "/api/macs")[1])["macs"]
+            with self.subTest(read="health"):
+                self.assertIn(("Studio", NOW + 20 * day), [(m["name"], m["at"]) for m in rows])
+                self.assertIn(("Workshop", late), [(m["name"], m["at"]) for m in rows])
+            with self.subTest(read="asked"):
+                asked = {m["id"]: m for m in self.asked_for()}
+                self.assertIn(self.OTHER, asked)
+                self.assertEqual(asked[self.OTHER]["asks"], [])
+                self.assertIn(new, asked)
+
     def test_list_only_rejoin_keeps_its_identity_through_handler_normalization(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         new = "100.64.0.7"

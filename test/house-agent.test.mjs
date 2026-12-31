@@ -346,7 +346,7 @@ test('a manual check-in reports a full disk even when identity storage is inacce
   assert.equal(r.status, 0, r.stderr);
   const health = r.all.find((x) => x.page === 'on')?.record;
   assert.equal(health?.name, 'Studio');
-  assert.ok(health.problems.some((p) => /nearly full/.test(p)));
+  assert.deepEqual(diskSpace(r), ['disk 11 GB free, below 20 GB']);
   assert.equal('mac_id' in health, false);
   const warning = r.stderr.split('\n').find((line) => line.startsWith('Could not keep this Mac'));
   assert.match(warning, /identity store is inaccessible.*Checking in without it.*housesitter fleet check-in/);
