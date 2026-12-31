@@ -142,13 +142,13 @@ test('a late keyed peer answer survives watcher restart and reuses its file afte
   assert.equal(attempts[0].session, attempts[1].session);
   assert.equal(patches().length, 0, 'a duplicate receipt is not a reply');
   fs.writeFileSync(attempts[0].replyFile, JSON.stringify({ ax: 'outcome/1', state: 'done', data: { status: 'completed', text: 'Yes, it is ready.' } }));
-  await assert.rejects(watch().tick(), /stopped just after sending/);
-  time.now += 30e3;
   const readFile = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (file, ...args) => {
     if (file === attempts[1].replyFile) throw Object.assign(new Error('synthetic read fault'), { code: 'EIO' });
     return readFile(file, ...args);
   });
+  await assert.rejects(watch().tick(), /stopped just after sending/);
+  time.now += 30e3;
   await watch().tick();
   await watch().tick();
   assert.match(readFile(path.join(dir, 'peer-watch.log'), 'utf8'), /could not read peer turn result for a1 \(EIO\)/);
@@ -172,7 +172,7 @@ test('a peer turn that outlives its client, or pauses for approval, still answer
   let saved;
   const watch = () => peerWatch({
     p: make(), dir, home: dir, agent: 'ada', ouro: '/bin/ouro', bin: 'hs', clock: () => time.now, probe: async () => true,
-    exec: async (file, argv) => { shown.push(argv[argv.indexOf('--show') + 1]); return { code: 0, stdout: JSON.stringify({ data: { messages: [{ role: 'assistant', ...saved }] } }) }; },
+    exec: async (file, argv) => { shown.push(argv[argv.indexOf('--show') + 1]); return { code: 0, stdout: JSON.stringify({ data: { messages: Array.isArray(saved) ? saved : [{ index: 0, role: 'assistant', ...saved }] } }) }; },
     turn: async ({ inboundKey: key, session }) => {
       turns.push({ key, session });
       db.prepare('insert into inbound_journal (idempotency_key) values (?)').run(key);
@@ -218,20 +218,35 @@ test('a peer turn that outlives its client, or pauses for approval, still answer
   saved = { text: 'Restarted.', clipped: true };
   await watch().tick();
   await watch().tick();
-  assert.deepEqual(answers()[1], ['000000b2', `Restarted.… (cut; the whole answer is in ada's session ${paused.session})`]);
+  assert.deepEqual(answers()[1], ['000000b2', `Restarted.\n\n(Parts of this answer are cut; the whole of it is in ada's session ${paused.session}.)`]);
 
   const quiet = await ask('000000b3');
   status(quiet.key, 'completed');
-  history(quiet.session, { type: 'text', text: 'NO_REPLY.' });
-  saved = { text: 'NO_REPLY.', clipped: false };
-  await watch().tick();
+  db.prepare('insert or replace into runtime_blobs values (?, ?)').run(`session_history:${quiet.session}`, JSON.stringify([
+    { role: 'user', content: [] }, { role: 'assistant', content: [{ type: 'tool_use', id: 'rest_1', name: 'rest', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'rest_1', content: 'rested' }] }]));
   await watch().tick();
   status((await ask('000000b4')).key, 'abandoned');
   await watch().tick();
   assert.match(log(), /no peer reply needed for 000000b3/);
   assert.match(log(), /peer turn for 000000b4 was abandoned/);
   assert.equal(patches().length, 2);
-  assert.equal(turns.length, 4, 'no answer took a second turn');
+
+  const go = (index, text = '[harness: cut off] Your reply was cut off at the output token limit. Continue exactly where it stopped.') => ({ index, role: 'user', text, clipped: false });
+  const piece = (index, text) => ({ index, role: 'assistant', text, clipped: false });
+  const split = async (id, messages) => {
+    const turn = await ask(id);
+    status(turn.key, 'completed');
+    history(turn.session, { type: 'text', text: messages.at(-1).text });
+    saved = messages;
+    await watch().tick();
+    await watch().tick();
+    return answers().find(([re]) => re === id)?.[1];
+  };
+  assert.equal(await split('000000b5', [piece(1, 'Checking.'), go(2, 'a tool result'), piece(3, 'Book'), go(4), go(5, '[harness: cut off] Your last step used its whole output token limit on thinking.'), piece(6, 'ed.')]), 'Booked.');
+  assert.equal(await split('000000b6', [go(0, 'the question'), piece(1, 'All of it.'), go(2), piece(3, 'NO_REPLY')]), 'All of it.', 'a last piece that added nothing is not silence');
+  assert.match(await split('000000b7', [go(5), piece(6, 'the end.')]), /^the end\.\n\n\(Parts of this answer are cut/);
+  assert.equal(turns.length, 7, 'no answer took a second turn');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'peer-watch.json'), 'utf8')).replies, {});
 });
 

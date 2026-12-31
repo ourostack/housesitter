@@ -34,6 +34,9 @@ const RESTART_STALE_MS = 20 * 60000;
 const WAKE_STALE_MS = 60 * 60000; // after wakes have failed this long, the next one says the messages may be old
 const wakeKey = (ids) => `housesitter-peer:${createHash('sha256').update(JSON.stringify(ids)).digest('hex')}`;
 const silent = (text) => !text || /^NO_REPLY$/i.test(text);
+// Ouro's prompts to go on after an output limit or an interruption; only the first follows a piece of the answer.
+const CONTINUE = /^\[harness: cut off\] Your reply was cut off/m;
+const CUT_OFF = /^\[(?:harness: cut off\] Your (?:reply was cut off|last step used)|You were cut off before you finished\.)/m;
 const sessionOf = (key) => `peer-${key.slice('housesitter-peer:'.length)}`;
 
 // The first executable called name on PATH, or null.
@@ -177,14 +180,23 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
     }
   }
 
-  // The answer Ouro saved, secrets hidden, for a turn whose run-turn client ended before it did. Ouro cuts it at 2,000 characters.
+  // The answer Ouro saved, secrets hidden, for a turn whose run-turn client ended before it did. Ouro shows 2,000 characters
+  // of each message, and saves an answer that hit the output limit in pieces with its own prompts between them.
   async function savedAnswer(session) {
-    const r = await exec(path.join(home, '.local', 'bin', 'ouro-v2'), ['sessions', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--show', session, '--limit', '1', '--json']);
-    let m;
-    try { m = JSON.parse(r.stdout).data.messages.at(-1); } catch { /* checked below */ }
-    if (r.code !== 0 || m?.role !== 'assistant' || typeof m.text !== 'string') { log(`could not read the saved answer in ${session}: exit ${r.code}`); return null; }
-    if (/^NO_REPLY(?!\w)/i.test(m.text.trim())) return 'NO_REPLY'; // Ouro's own rule, which run-turn has already applied to its text
-    return m.clipped ? `${m.text.trim()}… (cut; the whole answer is in ${agent}'s session ${session})` : m.text;
+    const r = await exec(path.join(home, '.local', 'bin', 'ouro-v2'), ['sessions', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--show', session, '--limit', '40', '--json']);
+    let all;
+    try { all = JSON.parse(r.stdout).data.messages; } catch { /* checked below */ }
+    const last = all?.at?.(-1);
+    if (r.code !== 0 || last?.role !== 'assistant' || typeof last.text !== 'string') { log(`could not read the saved answer in ${session}: exit ${r.code}`); return null; }
+    const pieces = [last];
+    let i = all.length - 2;
+    for (; i >= 0 && all[i].role === 'user' && CUT_OFF.test(all[i].text); i--) {
+      if (CONTINUE.test(all[i].text) && all[i - 1]?.role === 'assistant') pieces.unshift(all[--i]);
+    }
+    if (pieces.length > 1 && last.text === 'NO_REPLY') pieces.pop(); // how Ouro saves a last piece that added nothing
+    else if (pieces.length === 1 && /^NO_REPLY(?!\w)/i.test(last.text.trim())) return 'NO_REPLY';
+    const cut = pieces.some((m) => m.clipped) || (i < 0 && all[0].index > 0);
+    return pieces.map((m) => m.text).join('').trim() + (cut ? `\n\n(Parts of this answer are cut; the whole of it is in ${agent}'s session ${session}.)` : '');
   }
 
   // {text, re, drill} once the turn has answered, {over} when it never will, else null.
@@ -194,6 +206,7 @@ export function peerWatch({ p, dir, agent = 'ouroboros', ouro, bin, node = stabl
       && r.data?.status === 'completed' && !r.data.approval && typeof r.data.text === 'string');
     if (i !== -1) return { ...pending.attempts[i], text: results[i].data.text };
     const last = pending.attempts.at(-1), end = ending(key, sessionOf(key));
+    if (end === 'rested') return { ...last, text: 'NO_REPLY' };
     if (end === 'answered') {
       if (!pending.ended) { pending.ended = true; return null; } // a client still there writes the whole answer about now
       const text = await savedAnswer(sessionOf(key));
