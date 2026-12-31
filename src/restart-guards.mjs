@@ -210,60 +210,43 @@ function toCome(sentence) {
 }
 
 // A wait for news from outside goes on while the agent does something else, so it is kept across turns with what it is about. A
-// build or a test ends by itself, and a time of day or the agent's own next step is over by then.
+// build or a test ends by itself, a time of day or the agent's own next step is over by then, and the clean-up keeps a session
+// whose own pull request is open whatever it says, so a wait for a review or a merge needs no keeping here.
 // The newest words about the awaited thing decide: naming it settles the wait, unless they say it is still to come. Words about
 // anything else settle nothing, and a wait for "you" ends when a person writes.
-const SHIPS = /\b(?:releas\w*|shipp?\w*|npm|installed|v?\d+\.\d+[\d.]*)\b|\bv\d+\b|\b(?:it|this|that)(?:['’]s| is| went| has gone)(?: now| finally)? (?:out|live|available)\b/i;
-const DEPLOYS = /\b(?:deploy\w*|roll(?:ed |s |ing )?-?out|live)\b/i;
-const THE_PR = /\b(?:the|that|this|my|our|your) (?:PR|pull request)\b|^(?:yes,? )?(?:(?:it|they|both|all)(?:['’]s| is| are| was| were| has| have)?(?: been| now| all| both)* )?(?:merged|landed)(?: (?:it|them|both|all|now|today|this morning|yesterday))*$/i;
-const NEWS = [
-  [/\b(?:releas\w*|ships?|publish\w*|is out)\b/i, SHIPS],
-  [/\b(?:deploy\w*|rollout)\b/i, DEPLOYS],
-  [/\breview\w*\b/i, /\b(?:review\w*|approv\w*)\b/i],
-  [/\b(?:merged?|merges|lands?)\b/i, null],
-];
-const PARTS = /\brelease (?:notes?|branch\w*|scripts?|workflows?|process|checklists?|jobs?|pages?|tests?)\b/gi; // work on these is not the release
-const YOURS = /\b(?:you|your)\b|\bapprov(?:al|ed?)\b/i;
-const ANSWERS = /^(?:['’]s)? (?:to )?(?:\w+ )?(?:answer|repl|approv|confirm|decid|respond|sign|look|review)/i;
-const APPROVER = /\b((?!Waiting|Awaiting|Pending|Blocked|Parked)[A-Z][a-z]+|vendor|customer|client|reviewer|owner)(?:['’]s)? approval\b|\bapproval (?:from|by) (?:the |our )?(?!you)(\w+)/;
+const OURS = String.raw`(?:it|this|that|the (?:new )?(?:fix|change|feature|version|build|app|package|update))`;
+const SHIPS = new RegExp([String.raw`\b(?:releas\w*|${OURS}(?:['’]s| is| was| went| has gone)?(?: now| finally)? (?:out|live|available|shipped|published))\b`,
+  String.raw`^(?:shipped|published)(?:$| (?:${OURS}|in|to|on|today|v?\d)\b)`, String.raw`\binstalled (?:v?\d|${OURS})`, String.raw`\b(?:v\d[\d.]*|\d+\.\d+\.\d+)(?: is| was| went| has| shipped)\b`].join('|'), 'i');
+const NEWS = [[/\b(?:releas\w*|ships?|publish\w*|is out)\b/i, SHIPS], [/\b(?:deploy\w*|rollout)\b/i, /\b(?:deploy\w*|roll(?:ed |s |ing )?-?out|live)\b/i]];
+const PARTS = /\brelease (?:notes?|branch\w*|scripts?|workflows?|process|checklists?|jobs?|pages?|tests?)\b|\bdocs (?:page|site)s?\b.*/gi; // work on these is not the release
+const ANSWERS = /^(?:['’]s)? (?:to )?(?:\w+ )?(?:answer|repl|approv|confirm|decid|respond|sign|look)/i;
+const APPROVER = /\b((?!Waiting|Awaiting|Pending|Blocked|Parked)[A-Z][a-z]+|vendor|customer|client|owner)(?:['’]s)? approval\b|\bapproval (?:from|by) (?:the |our )?(?!you)(\w+)/;
+const ANSWERED = String.raw`(?:answer|repl|approv|confirm|respond|reject|declin|accept|sign)(?:ed|ied)|said|sent|came back|got back|says`;
 const ARRIVES = /\b(?:for|until|when|once|as soon as|after) (?:the|an?|our) (?:[\w-]+ ){0,2}?([\w-]{3,}) (?:to )?(?:arrives?|comes?|is (?:issued|ready|here|back))\b/i;
-const THEY = String.raw`\b(?:they|he|she)(?:['’]ve| have| has)? (?:\w+ )?(?:answered|replied|approved|confirmed|responded|signed|said)\b`;
-const STILL_OPEN = /\b(?:not|never|still|yet|until|waiting|awaiting|pending|once|when|will)\b|n['’]t\b|['’]ll\b/i;
+const STILL_OPEN = /^(?:let me|let['’]s|\w+ing)\b|\b(?:not|never|still|yet|until|waiting|awaiting|pending|once|when|will)\b|n['’]t\b|['’]ll\b/i;
 const DROPPED = /\b(?:no longer|not|stopped|(?:is|am|are)n['’]t) (?:waiting|needed|blocked)\b|\b(?:cancell?ed|abandoned|called off)\b/i;
-const NOTHING_LEFT = /^(?:so )?(?:there is |there['’]s )?nothing (?:else |more )?(?:is |was )?(?:left|outstanding|remains|pending|to do)(?: (?:to do|here|for me|now))*$|^everything(?:['’]s| is) (?:now )?(?:done|finished|complete)$/i;
+const NOTHING_LEFT = /^(?:so )?(?:there is |there['’]s )?nothing (?:else |more )?(?:is |was )?(?:left|outstanding|remains|pending|to do)(?: (?:to do|here|for me|now))*$|^everything(?:['’]s| is) (?:now )?(?:done|finished|complete)$|^(?:(?:it|that)['’]s |we['’]re )?all done$/i;
+const CALLED_OFF = /^(?:(?:ok(?:ay)?|please|you can|just) )*(?:never ?mind\b.*|stop(?: here| now| it| waiting\b.*)?|(?:close|wrap)(?: it| this)? (?:out|up)|forget (?:it|that|about it)|we['’]re done|cancel (?:it|that))(?: now| please)?$/i;
 const WAITS_KEPT = 20; // the newest: each later message is held against every one
-function outside(clause, plain) {
+function outside(clause) {
   const s = clause.replace(/"[^"\n]{0,120}"|“[^”\n]{0,120}”/g, '""');
   const event = EVENT.exec(s) || AFTER.exec(s) || AFTER_WORK.exec(s);
   const awaited = (event ? s.slice(event.index) : s.slice(Math.max(0, s.search(WAITS)))).replace(PARTS, '');
-  if (CHECKS[0].test(awaited) || CLOCK.test(s) || LATER_ON.test(s.replace(/\bafter (?:(?:the |a |your |my )?(?:next )?(?:release|merge|deploy|review|rollout)|you)\b/gi, ''))) return null;
+  if (CHECKS[0].test(awaited) || CLOCK.test(s) || LATER_ON.test(s.replace(/\bafter (?:(?:the |a |your |my )?(?:next )?(?:release|deploy|rollout)|you)\b/gi, ''))) return null;
+  const promised = /(?:['’]ll|\bwill|going to) (?:then |also )?(\w+)(?: (?:the |a |an |my |your )?([\w-]+))?/i.exec(event ? s.slice(0, event.index) : '');
+  const object = promised?.[2] && !/^(?:it|this|that|them|again|on|in)$/i.test(promised[2]) ? String.raw`\b.*\b${promised[2]}\b` : String.raw`(?:$| (?:it|this|that|them|on|in|everything)\b)`;
+  const wait = { step: promised && new RegExp(`^(?:(?:I|we)(?:['’]ve| have)? )?${did(promised[1].toLowerCase()).source}${object}`, 'i') };
   const approver = APPROVER.exec(awaited), person = SOMEBODY.exec(awaited);
   const who = approver ? approver[1] || approver[2] : person && ANSWERS.test(awaited.slice(person.index + person[0].length)) ? person[0].split(' ').pop() : null;
-  if (who && !/^users?$/i.test(who)) return { key: who.toLowerCase(), refs: [], about: new RegExp(String.raw`\b${who}\b|${THEY}`, 'i') };
-  if (YOURS.test(awaited)) return { key: 'you', refs: [], yours: true, about: /\b(?:you|your|approv\w*)\b/i };
+  if (who && !/^(?:users?|reviewer)$/i.test(who)) return /#\d|\b(?:PR|pull request)\b/.test(awaited) ? null : { ...wait, key: who.toLowerCase(), about: new RegExp(String.raw`\b(?:${who}|they|he|she)\b.*\b(?:${ANSWERED})\b`, 'i') };
+  if (/\b(?:you|your)\b|\bapprov(?:al|ed?)\b/i.test(awaited)) return { ...wait, key: 'you', yours: true, about: /\b(?:you|your|approv\w*)\b/i };
   const thing = NEWS.findIndex(([what]) => what.test(awaited));
-  if (thing >= 0) {
-    const own = awaited.match(/#\d+/g) || s.match(/#\d+/g), all = [...new Set(own || plain.match(/#\d+/g))];
-    const refs = thing > 1 && (own || all.length === 1) ? [...new Set(all)] : [];
-    return { key: `${thing} ${refs.join(' ')}`, refs, pr: thing > 1, about: NEWS[thing][1] };
-  }
-  const object = ARRIVES.exec(awaited)?.[1];
-  return object ? { key: object.toLowerCase(), refs: [], about: new RegExp(String.raw`\b${object.replace(/s$/, '')}`, 'i') } : null;
+  if (thing >= 0) return { ...wait, key: `${thing}`, about: NEWS[thing][1] };
+  const arrives = ARRIVES.exec(awaited)?.[1];
+  return arrives && !/^review/i.test(arrives) ? { ...wait, key: arrives.toLowerCase(), about: new RegExp(String.raw`\b${arrives.replace(/s$/, '')}`, 'i') } : null;
 }
-const clausesOf = (said) => plainOf(said).replace(PARTS, '').split(/[!?;,\n]\s*|\.(?:\s+|$)|\s(?:and|but|so)\s|\s[-–—]\s/).map((c) => c.trim()).filter(Boolean);
-// The wait as the newest words leave it: what is still awaited, or null when they settle it.
-function after(wait, clauses) {
-  let refs = wait.refs;
-  for (const c of clauses) {
-    if (NOTHING_LEFT.test(c)) return null;
-    const numbers = c.match(/#\d+/g) || [], named = refs.filter((r) => numbers.includes(r));
-    const all = numbers.length ? !refs.length && wait.pr : (wait.about?.test(c) || (wait.pr && THE_PR.test(c) && (refs.length < 2 || !/\b(?:the|that|this|it)\b/i.test(c))));
-    if (!(named.length || all) || (STILL_OPEN.test(c) && !DROPPED.test(c))) continue;
-    refs = refs.filter((r) => !named.includes(r));
-    if (all || !refs.length) return null;
-  }
-  return refs === wait.refs ? wait : { ...wait, refs };
-}
+const clausesOf = (said) => plainOf(said).split(/[!?;,\n]\s*|\.(?:\s+|$)|\s(?:and|but|so)\s|\s[-–—]\s/).map((c) => c.replace(PARTS, '').trim()).filter(Boolean);
+const settles = (wait, c) => NOTHING_LEFT.test(c) || wait.step?.test(c) || (wait.about.test(c) && (!STILL_OPEN.test(c) || DROPPED.test(c)));
 
 const plainOf = (said) => said.replace(/```[\s\S]*?(?:```|$)/g, '\n').replace(/^\s*>.*$/gm, '').replace(/[`*_]/g, '');
 // Every clause still to come in `said`, with the sentence it is in.
@@ -279,33 +262,33 @@ function* comingIn(said, over = () => false, first = () => true) {
 // What the agent last said is still to come ("I'll look at 9am", "waiting for the release"), as its own words, or null. Such a
 // wait leaves nothing else behind, so unclear words count: a wrong one keeps a session open, a missed one loses what somebody was
 // promised. What settles them later: `settled`, and any summary of a later turn. A wait for news from outside also outlives later
-// turns that say nothing of it (`outside`, `after`): "Merged the docs fix" does not bring the release.
+// turns that say nothing of it (`outside`, `settles`): "Merged the docs fix" does not bring the release.
 export function promiseOf(lines) {
   let text = '', summary = '', older = false, worked = false, waits = [];
   const keep = () => {
     for (const [said, over] of [[text, (c, plain) => settled(c, worked, summary, plain)], [summary]]) {
       if (!said) continue;
-      const plain = plainOf(said);
       let wait;
-      for (const { sentence } of comingIn(said, over, (c) => (wait = outside(c, plain)))) waits = [...waits.filter((w) => w.key !== wait.key), { ...wait, sentence }].slice(-WAITS_KEPT);
+      for (const { sentence } of comingIn(said, over, (c) => (wait = outside(c)))) waits = [...waits.filter((w) => w.key !== wait.key), { ...wait, sentence }].slice(-WAITS_KEPT);
     }
   };
   const hear = (said) => {
     if (!waits.length) return;
-    const clauses = clausesOf(said), open = STILL_OPEN.test(said);
-    waits = waits.map((w) => (w.raised && !open ? null : after(w, clauses))).filter(Boolean);
+    const clauses = clausesOf(said);
+    waits = waits.filter((w) => !clauses.some((c) => settles(w, c)));
   };
+  // A person who names the awaited thing is answered by the last words of that turn, which decide even without naming it.
+  const answered = () => { waits = waits.filter((w) => !w.raised || STILL_OPEN.test(plainOf(summary || text))).map((w) => ({ ...w, raised: false })); };
   for (const l of lines) {
     if (!l || !/"(?:assistant\.message|session\.task_complete|user\.message|system\.notification|tool\.execution_start)"/.test(l)) continue;
     const e = parse(l);
     if (!e || e.agentId != null) continue;
     if (e.type === 'user.message') {
-      if (!older) keep();
+      if (!older) { answered(); keep(); }
       older = true;
-      // The agent's next words answer a person who names the awaited thing, so they decide even without naming it.
       const asked = waits.length ? clausesOf(String(e.data?.content ?? '')) : [];
-      waits = waits.filter((w) => !w.yours).map((w) => (asked.some((c) => w.about?.test(c) || (w.pr && THE_PR.test(c)) || w.refs.some((r) => c.includes(r))) ? { ...w, raised: true } : w));
-    } else if (e.type === 'system.notification') { if (!older && !worked) keep(); }
+      waits = asked.some((c) => CALLED_OFF.test(c)) ? [] : waits.filter((w) => !w.yours).map((w) => (asked.some((c) => w.about.test(c)) ? { ...w, raised: true } : w));
+    } else if (e.type === 'system.notification') { if (!older && !worked) { answered(); keep(); } }
     else if (e.type === 'tool.execution_start' && e.data?.toolName !== 'task_complete') worked = true;
     else if (e.type === 'assistant.message' && String(e.data?.content ?? '').trim()) {
       if (!older && !worked) keep(); // it ended a turn there, and something other than a person woke it
@@ -319,6 +302,7 @@ export function promiseOf(lines) {
   for (const [said, over] of [[text, (c, plain) => settled(c, worked, summary, plain)], [summary]]) {
     for (const { sentence } of comingIn(said, over)) return sentence;
   }
+  if (!older) answered();
   return waits[0]?.sentence ?? null;
 }
 

@@ -178,18 +178,16 @@ test('promiseOf: a wait for news from outside outlives other work, until newer w
   const asked = (content) => ev('user.message', { content }), tool = ev('tool.execution_start', { toolName: 'bash' }), woken = ev('system.notification');
   const cases = (wait, ask, words) => [[said(wait), asked(ask), tool, said(words)], [said(wait), asked(ask), tool, done(words)], [said(wait), asked(ask), said('Looking.'), tool, said(words), done('Finished.')]];
   for (const [wait, other, news] of [
-    ['Waiting for the release.', ['Merged the docs fix.', 'Published the docs page.', 'Updated the release notes.', 'Cancelled the stale CI run and fixed the docs.', 'Closed #9 as superseded by #10.', 'Fixed the docs. Nothing else is left on the docs.', 'Fixed the docs. The release is not out yet.'],
-      ['The release is out and the fix is in it.', 'Released in 1.2.0.', 'Yes, v1.2.0 is available on npm and the fix works.', 'The release finished. The fix works in the installed app.', 'Yes. Installed v1.2.0; the fix works.', 'I am no longer waiting for the release.', 'The release was cancelled.', 'Fixed the docs. Nothing is left.']],
-    ["Merged. I'll check it once it ships.", ['Merged the docs fix.'], ['v1.2.0 is out.', "It's live now."]],
+    ['Waiting for the release.', ['Merged the docs fix.', 'Published the docs page.', 'Updated the release notes.', 'Cancelled the stale CI run and fixed the docs.', 'Closed #9 as superseded by #10.', 'Fixed the docs. Nothing else is left on the docs.', 'Fixed the docs. The release is not out yet.',
+      'Fixed the docs. Ran npm test: all pass.', 'Bumped lodash to 4.17.21.', 'Installed the linter and fixed the docs.', 'The page scores 99.5 now.', 'The docs site is live.'],
+      ['The release is out and the fix is in it.', 'Released in 1.2.0.', 'Yes, v1.2.0 is available on npm and the fix works.', 'The release finished. The fix works in the installed app.', 'Yes. Installed v1.2.0; the fix works.', 'I am no longer waiting for the release.', 'The release was cancelled.', 'Fixed the docs. Nothing is left.', 'The fix is live.', 'Published to the App Store.', 'All done. The card is closed.']],
+    ["Merged. I'll check it once it ships.", ['Merged the docs fix.'], ['v1.2.0 is out.', "It's live now.", 'Checked it: the fix works.']],
     ["I'll tell you when the release is out.", ['Fixed the docs.'], ['It shipped.']],
+    ["Merged #12. I'll check the site once it is released.", ['Checked the links in the docs.'], ['Checked the site. The fix works.']],
+    ["I'll verify it after the deploy.", ['Fixed the docs.'], ['Verified on the site: the new page loads.']],
     ['Waiting for the deploy to finish.', ['Merged the docs fix.'], ['Deploy succeeded. The page loads.']],
-    ['Opened #12. Waiting for review of #12.', ['Merged #13.', 'Merged the docs fix.'], ['Merged #12.', 'The PR was merged this morning. Nothing else to do.', 'Review came back clean.']],
-    ['Opened PR #12. Waiting for review.', ['Merged #13.'], ['#12 is merged.', 'Merged.']],
-    ['Waiting for review.', ['Merged the docs fix.'], ['Merged #12.']],
-    ['Opened #12. Waiting for #12 to merge.', ['Merged the docs fix.'], ['It merged. I deleted the branch.']],
-    ['Waiting for #12 and #13 to merge.', ['Merged #12.'], ['Both merged.', 'Merged #12 and #13.']],
     ['Parked until Apple answers.', ['Merged the docs fix.'], ['Apple answered.', 'They approved it.']],
-    ['Waiting for approval from Apple.', ['Merged the docs fix.'], ['Apple said yes.']],
+    ['Waiting for approval from Apple.', ['Merged the docs fix.', 'Fixed the Apple sign-in button.'], ['Apple said yes.']],
     ['Parked until the vendor replies.', ['Merged the docs fix.'], ['The vendor sent the file.']],
     ['Nothing more to do here until the certificate arrives.', ['Merged the docs fix.'], ['Installed the certificate.']],
   ]) {
@@ -202,9 +200,12 @@ test('promiseOf: a wait for news from outside outlives other work, until newer w
     }
   }
   assert.equal(promiseOf([said('Waiting for the release.'), asked('Also fix the docs.'), said('Merged the docs fix.')]), 'Waiting for the release.', 'listed with the words of the wait');
-  assert.equal(promiseOf([said('Waiting for #12 and #13 to merge.'), asked('Go on.'), said('Merged #12.'), asked('Go on.'), said('Merged #13.')]), null, 'each number on its own');
-  assert.equal(promiseOf([said('Waiting for the release.'), asked('Is the release out?'), tool, said('Yes, and the fix works.')]), null, 'an answer about it');
-  assert.ok(promiseOf([said('Waiting for the release.'), asked('Is the release out?'), tool, said('Not yet.')]), 'an answer that it is still to come');
+  const out = asked('Is the release out?');
+  assert.equal(promiseOf([said('Waiting for the release.'), out, said('Checking.'), tool, said('Yes, and the fix works.')]), null, 'an answer about it');
+  for (const end of [[said('Not yet.')], [said('Checking.'), tool, said('Not yet.')], [said('Let me look at the release.'), tool, said('It is not out yet.')], [said('Not yet.'), asked('Fix the docs.'), said('Fixed the docs.')]]) assert.ok(promiseOf([said('Waiting for the release.'), out, ...end]), 'an answer that it is still to come');
+  for (const stop of ['Never mind, stop.', 'close out', 'ok, stop waiting for it']) assert.equal(promiseOf([said('Waiting for the release.'), asked(stop), said('Stopped.')]), null, stop);
+  // The clean-up keeps a session whose pull request is open by itself, and these end when it merges, whatever the agent then says.
+  for (const wait of ['Opened #12. Waiting for review.', 'Waiting for #12 to merge.', "Opened PR #12. Waiting for Sam's approval of #12.", 'Waiting for the reviewer to approve #12.']) assert.equal(promiseOf([said(wait), asked('Merge it.'), tool, said('Squash-merged and deleted the branch.')]), null, wait);
   for (const [wait, go, words] of [
     ['PR #12 is open. Waiting for your approval before I push.', 'yes, go ahead', 'Pushed to main. All done.'],
     ['Waiting for your approval to delete the old branches.', 'go ahead', 'Deleted the 14 old branches.'],
@@ -221,9 +222,9 @@ test('promiseOf: a wait for news from outside outlives other work, until newer w
 
 test('promiseOf: a long history with many open waits is read quickly', () => {
   const words = 'The page now loads its list in one request, and the older path stays for the Macs that need it. '.repeat(6);
-  const lines = Array.from({ length: 400 }, (_, i) => [ev('user.message', { content: 'Next.' }), ev('assistant.message', { content: `${words}Opened #${i + 1}. Waiting for review of #${i + 1}.` })]).flat();
+  const lines = Array.from({ length: 400 }, (_, i) => [ev('user.message', { content: 'Next.' }), ev('assistant.message', { content: `${words}Opened #${i + 1}. Waiting for ${i % 2 ? 'the release' : `Vendor${i} approval`}.` })]).flat();
   const start = performance.now();
-  assert.equal(promiseOf(lines), 'Waiting for review of #400.');
+  assert.equal(promiseOf(lines), 'Waiting for the release.');
   assert.ok(performance.now() - start < 5000, `took ${Math.round(performance.now() - start)} ms`);
 });
 
