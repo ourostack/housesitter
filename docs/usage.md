@@ -15,7 +15,7 @@ It checks the box twice before the KVM gets any input, and again after each move
 - the KVM doesn't say that its mouse is offline or busy;
 - the setting is still on.
 
-The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. Another press needs a full new check.
+The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. It isn't sent while an earlier press is on file, or once the memory job that asked for it has ended. Another press needs a full new check.
 
 After a press, Housesitter tells the KVM to let go of the button until macOS has counted the press and says that the button is up. It does so for two minutes, and then once at every look, about every minute, also when the box is gone, the setting is off or the job was started again. Until then it neither moves the pointer nor presses, and the Mac's agent and the fleet page are told that the button may be down. A memory job listed in `launchd_disabled` still does this, and `housesitter hold` leaves it loaded, if it is, until the press is over. If the KVM is taken out of the config, Housesitter can't let go, and the warning ends once macOS says that the button is up and the press has landed or is more than 10 minutes old.
 

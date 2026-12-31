@@ -522,23 +522,22 @@ test('a job started again during an attempt waits its five minutes, and still ju
   assert.match(again.sent[0], /Orca ended after Housesitter began to press/);
   const quiet = kvmMac();
   fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(quiet.state, 'memory.json'));
-  quiet.held = undefined; // the attempt goes on
+  quiet.held = STILL_CAN; // the last attempt had pressed
   await quiet.look(1, OPTED);
-  assert.equal(quiet.saved().kvm.ended, undefined, 'too early to judge');
+  assert.ok(quiet.saved().kvm.late, 'too early to judge');
   quiet.held = null;
   await quiet.look(6, OPTED);
   assert.equal(quiet.asked.length, 1);
-  for (const goesOn of [true, false]) {
+  for (const pressed of [true, false]) {
     const open = kvmMac(() => ({ no: 'a window covers it' }));
     fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(open.state, 'memory.json'));
-    open.held = goesOn ? undefined : null;
+    open.held = pressed ? STILL_CAN : null;
     for (const min of [1, 4]) await open.look(min, OPTED);
     assert.deepEqual([open.asked, open.sent.join().match(/left it open/)], [[], null], 'no reason is known yet');
-    if (goesOn) await open.look(6, OPTED); // a new try is refused, which is a reason
-    assert.doesNotMatch(open.sent.join(), /left it open/, 'the attempt goes on');
+    if (pressed) await open.look(6, OPTED); // a new try is refused, which is a reason
     open.held = null;
     for (const min of [7, 12]) await open.look(min, OPTED);
-    assert.equal(open.sent.join().match(goesOn ? /left it open: the last press through the KVM is not over/g : /left it open: a window covers it/g)?.length, 1);
+    assert.equal(open.sent.join().match(pressed ? /left it open: the last press through the KVM is not over/g : /left it open: a window covers it/g)?.length, 1);
     assert.doesNotMatch(open.sent.join(), /undefined/);
   }
   end({ no: 'over' });
@@ -756,7 +755,7 @@ test('the job goes only with the last of the jobs that add it', async () => {
   fs.rmSync(file('heartbeat'));
   await stop();
   assert.deepEqual(gone, [WATCH]);
-  for (const [answer, said] of [[null, []], [undefined, [/a press on the memory box was going on/]], ['letting go failed: timeout', [/letting go failed: timeout\..*one click through the KVM lets go/]]]) {
+  for (const [answer, said] of [[null, []], ['letting go failed: timeout', [/letting go failed: timeout\..*one click through the KVM lets go/]]]) {
     const lines = [];
     fs.writeFileSync(file(WATCH), '');
     await stopWatching({ keepers: [], home, uninstall: async () => ({ ok: true }), letGo: async () => answer, say: (l) => lines.push(l) });
@@ -891,7 +890,7 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     };
     let onFile = null;
     const record = { read: () => onFile, write: (x) => { onFile = x; }, clear: () => { onFile = null; } };
-    const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, read: readPicture, held: record, allowed: () => true }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };
+    const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, read: readPicture, held: record, allowed: () => true, watched: () => true }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };
     const real = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `${SCREEN}function run([id]) { const w = [...pids.loginwindow].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id)), b = get(w, "AXCloseButton"); return JSON.stringify([ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXPosition")))), ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXSize"))))]); }`, String(memory)], { encoding: 'utf8' })).join(' ');
     const n = (k) => Number(new RegExp(`\\b${k}:([\\d.]+)`).exec(real)?.[1]), s = await readState(memory), at = target(s.windows.find((w) => w.id === memory));
     t.diagnostic(`macOS has the close button at ${real}, and the KVM would press ${JSON.stringify(at)}`);

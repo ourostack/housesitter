@@ -207,7 +207,7 @@ export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDe
   } else if (stuck === null && st.held) { delete st.held; st.events = st.events.filter((e) => e.key !== 'held'); }
   // The outcome of a press that is not final: it can land after its own look, that look failed, or this job was started again meanwhile.
   let after = null;
-  const press = st.kvm, notYet = !!stuck?.includes(NOT_YET), follows = stuck !== undefined && open(press);
+  const press = st.kvm, notYet = !!stuck?.includes(NOT_YET), follows = open(press);
   if (follows) {
     // What an earlier look read was so before the press landed, so it is not the press's doing.
     if (notYet && press.seen) { press.before = press.seen.apps; if (!press.seen.boxes.includes(press.id)) press.gone = true; }
@@ -370,7 +370,7 @@ export async function stopWatching({ keepers, home = os.homedir(), uninstall = u
   if (keepers.some((label) => fs.existsSync(agentPath(label, home))) || !fs.existsSync(agentPath(WATCH, home))) return null;
   const r = await uninstall({ label: WATCH });
   const why = await letGo().catch((e) => e.message);
-  if (why !== null) say(`The left mouse button of this Mac's KVM may be down, or go down late: ${why ?? 'a press on the memory box was going on'}. The job that lets it go is removed. If the pointer drags, one click through the KVM lets go of the button.`);
+  if (why !== null) say(`The left mouse button of this Mac's KVM may be down, or go down late: ${why}. The job that lets it go is removed. If the pointer drags, one click through the KVM lets go of the button.`);
   return r;
 }
 

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { alone, going, heldOn, isThisMac, letGo, letGoWithKvm, pressClose } from '../src/memory-box-kvm.mjs';
+import { heldOn, isThisMac, letGo, letGoWithKvm, pressClose } from '../src/memory-box-kvm.mjs';
 import { directTransport, transportOf } from '../src/hands.mjs';
 
 // A Mac at 2560x1440 with the memory box open, and the KVM that drives it. `at(step, m)` runs before each reading of the Mac and
@@ -18,7 +18,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
     points: [2560 / scale, 1440 / scale], pixels: [2560, 1440], picture: { width: 2560, height: 1440 }, real: { width: 2560, height: 1440 }, pointer: [900, 700],
     box: { id: 7, owner: 'loginwindow', layer: 8, alpha: 1, x: 500, y: 200, w: 392, h: 458 },
     over: [{ id: 1, owner: 'Window Server', layer: 2147483630, alpha: 1, x: 510, y: 210, w: 20, h: 20 }, { id: 2, owner: 'Dock', layer: 20, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }],
-    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, random: 0.5, ups: [],
+    button: [250, 95, 87], around: [255, 255, 255], log: [], mouse: { online: true, busy: false }, down: false, downs: 40, held: null, late: [], stalled: false, allowed: true, watched: true, random: 0.5, ups: [],
   };
   m.windows = () => [...m.over, m.box, { id: 3, owner: 'Finder', layer: 0, alpha: 1, x: 0, y: 0, w: 2560, h: 1440 }].filter(Boolean).map((w) => ({ ...w }));
   const press = ({ down, timeoutMs, until }) => { arrive(); if (down) m.limits = [timeoutMs, until - m.readAt]; else m.ups.push([m.now, timeoutMs]); m.input.push(down ? 'down' : 'up'); at(down ? 'down' : 'up', m); if (!m.stalled) m.left(down); };
@@ -27,7 +27,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
   m.logged = [];
   const mac = {
     clock: () => m.now, pause: async (ms) => { m.now += ms; }, log: (action, d) => { m.log.push([action, d.x, d.y]); m.logged.push(d); },
-    held: { read: () => m.held, write: (press) => { at('on file', m); m.held = press; }, clear: () => { m.held = null; } },
+    held: { read: () => m.held, write: (press) => { at('on file', m); if (m.held) return false; m.held = press; return true; }, clear: () => { m.held = null; } },
     state: async () => {
       m.readings += 1; arrive(); at(`reading ${m.readings}`, m);
       m.readAt = m.now;
@@ -44,7 +44,7 @@ function desk({ at = () => {}, scale = 1 } = {}) {
   };
   m.letGo = () => letGo({ ...mac, patience: 0 });
   m.go = () => pressClose({
-    ...mac, id: 7, allowed: () => m.allowed, random: () => m.random,
+    ...mac, id: 7, allowed: () => m.allowed, watched: () => m.watched, random: () => m.random,
     read: async (image, part, points) => {
       m.part = part; at('words', m);
       const cx = scale * (500 + 16), cy = scale * (200 + 16), px = scale * m.pointer[0], py = scale * m.pointer[1];
@@ -307,32 +307,42 @@ test("run for another Mac, the program uses no KVM: neither to press nor to let 
   assert.deepEqual([own({ studio: {} }), own({ studio: { watch: { by: 'other' } } }), own({ studio: {}, desk: { watch: { by: 'studio' } } }), own({ mini: { watch: { by: 'studio' } }, studio: { watch: { by: 'other' } } })], [true, false, false, false]);
 });
 
-test('one attempt at a time; an attempt whose process is gone, or that is too old to go on, holds nobody up', async () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'on', 'attempt.pid'), later = () => Date.now() + 11000;
-  let end;
-  const first = alone(() => new Promise((r) => { end = r; }), { file });
-  assert.deepEqual([await alone(() => 'ran', { file, now: later() }), going({ file, now: later() })], [null, true]);
-  assert.equal(await alone(async () => { fs.writeFileSync(file, '1'); end('done'); await first; return fs.readFileSync(file, 'utf8'); }, { file, now: later() + 18 * 60000 }), '1', 'the old one ends, and leaves the new one its file');
-  assert.equal(await first, 'done');
-  fs.rmSync(file);
-  assert.equal(await alone(() => 'ran', { file }), 'ran');
-  assert.equal(fs.existsSync(file), false);
-  fs.writeFileSync(file, '99999999');
-  assert.equal(await alone(() => 'ran', { file, now: later() }), 'ran', 'its process is gone');
-  fs.writeFileSync(file, '');
-  assert.deepEqual([await alone(() => 'ran', { file }), await alone(() => 'ran', { file, now: later() })], [null, 'ran'], 'one just made has no number in it yet');
+test('an attempt whose watcher has ended sends nothing more, except to let go', async () => {
+  const ends = (when) => desk({ at: (step, m) => { if (step === when) m.watched = false; } }), why = /the watcher that asked for it has ended/;
+  for (const [when, input] of [['reading 1', []], ['words', []], ['aside', BESIDE], ['reading 3', BESIDE], ['move', ON], ['mouse', ON]]) {
+    const m = ends(when);
+    await refused(m, why, input);
+    assert.equal(m.held, null, when);
+  }
+  const pressing = ends('down');
+  assert.deepEqual([await pressing.go(), pressing.input, pressing.held, pressing.down], [{}, PRESSED, null, false]);
+  const earlier = desk();
+  Object.assign(earlier, { watched: false, held: { at: 0, downs: 39 }, down: true });
+  assert.match((await earlier.go()).no, why);
+  assert.deepEqual([earlier.input, earlier.down, earlier.held], [['up'], false, null]);
 });
 
-test('while an attempt goes on, the program neither presses nor lets go, and the watcher does not ask it to', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), config = path.join(dir, 'config.json'), log = process.env.HOUSESITTER_ACTION_LOG;
+test('of two attempts at once, only the one that puts its press on file first presses', async () => {
+  const other = { at: 1, downs: 40 }, m = desk({ at: (step, m) => { if (step === 'on file') m.held = other; } });
+  await refused(m, /another press may still be on its way/, ON);
+  assert.equal(m.held, other, "the other one's press stays on file");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), file = path.join(dir, 'press.json'), [a, b] = [heldOn(file), heldOn(file)];
+  assert.deepEqual([a.write({ at: 1 }), b.write({ at: 2 }), b.read(), fs.readdirSync(dir)], [true, false, { at: 1 }, ['press.json']]);
+  a.clear();
+  assert.deepEqual([b.write({ at: 2 }), a.read()], [true, { at: 2 }]);
+});
+
+test('the program sees that its watcher has ended, and a lock left by an older version stops nothing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), config = path.join(dir, 'config.json');
   fs.writeFileSync(config, JSON.stringify({ macs: { studio: { watch: { by: os.hostname() }, memory_dialog_close_via_kvm: true, kvm: { endpoints: [] } } } }));
-  process.env.HOUSESITTER_ACTION_LOG = path.join(dir, 'actions.jsonl');
-  try {
-    await alone(async () => {
-      for (const args of [['studio', '7'], ['--let-go', 'studio']]) assert.equal(JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL('../src/memory-box-kvm.mjs', import.meta.url)), ...args], { env: { ...process.env, HOUSESITTER_CONFIG: config }, encoding: 'utf8' })).busy, true);
-      assert.equal(await letGoWithKvm(null, { read: () => ({ at: 0 }) }), undefined);
-    });
-  } finally { if (log === undefined) delete process.env.HOUSESITTER_ACTION_LOG; else process.env.HOUSESITTER_ACTION_LOG = log; }
+  fs.writeFileSync(path.join(dir, 'memory-box-kvm.pid'), String(process.pid));
+  const env = { ...process.env, HOUSESITTER_CONFIG: config, HOUSESITTER_ACTION_LOG: path.join(dir, 'actions.jsonl') }, program = fileURLToPath(new URL('../src/memory-box-kvm.mjs', import.meta.url));
+  // The shell is the watcher. It ends before the program starts, or waits for it.
+  const ENDS = '(sleep 1; exec "$@") &', WAITS = '"$@"; :';
+  const says = (watcher, ...args) => JSON.parse(execFileSync('/bin/sh', ['-c', `export HOUSESITTER_WATCHER=$$; ${watcher}`, 'sh', process.execPath, program, ...args], { env, encoding: 'utf8' })).no;
+  assert.match(says(ENDS, 'studio', '7'), /the watcher that asked for it has ended; no KVM input was sent/);
+  assert.match(says(ENDS, '--let-go', 'studio'), /could not be reached/, 'letting go does not need it');
+  assert.match(says(WAITS, 'studio', '7'), /could not be reached/);
 });
 
 test('a press on file outlives the process, also one that cannot be read', async () => {
@@ -348,7 +358,7 @@ test('a press on file outlives the process, also one that cannot be read', async
 
 test('without a KVM in the config, a press on file ends once the button is up and the press has landed or is too old to', async () => {
   const held = heldOn(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-box-')), 'press.json')), OLD = Date.now() - 601000;
-  const says = (press, s) => { held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return s; }); };
+  const says = (press, s) => { held.clear(); held.write(press); return letGoWithKvm(null, held, async () => { if (!s) throw new Error('the windows could not be read'); return s; }); };
   for (const [press, s, why] of [
     [{ at: Date.now(), downs: 40 }, { down: false, downs: 40 }, /has not reached this Mac, and still can, and this Mac has no KVM in the config/],
     [{ at: OLD, downs: 40 }, { down: true, downs: 41 }, /macOS says that it is down, and this Mac has no KVM/],

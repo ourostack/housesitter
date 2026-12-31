@@ -8,6 +8,9 @@
 // The KVM says yes to input that has yet to reach this Mac. So nothing here goes by its answers: input has arrived once macOS saw
 // it. A press that may be on its way is on file (HELD) until macOS has seen it and the button is up.
 //
+// No lock keeps two attempts apart, because one left behind would stop the next. An attempt whose watcher has ended stops before
+// its next input, and none presses while a press is on file. Letting go carries on either way, and may be done twice.
+//
 // A process of its own (`node src/memory-box-kvm.mjs <mac> <window>`): reading the picture and the KVM's password block the
 // process they run in, and the watcher has to go on looking at the apps meanwhile.
 import fs from 'node:fs';
@@ -27,6 +30,7 @@ const UP = 8000, UP_AGAIN = 5000, LET_GO = 120000; // how long one letting go ma
 const ON_ITS_WAY = 600000; // a press that has not arrived by then is taken as lost
 const LONGEST = 16 * 60000;
 const EDGE = 5, AROUND = 10; // a ring on the button and one just outside it
+const WATCHER_ENDED = 'the watcher that asked for it has ended';
 const SEE_THROUGH = ['Dock', 'Notification Center'];
 
 export const target = (box) => ({ x: box.x + INSET, y: box.y + INSET });
@@ -71,9 +75,10 @@ export async function whyNotSeen(shot, s, box, read) {
  * Presses the close button of the memory box `id` once, or says why not. `{ no }`: the button was not pressed. `{}`: it was, which
  * doesn't say that the box closed. `{ why }`: it may have been, and something went wrong.
  * `kvm`: { via, screenshot({ maxWidth, passive }), move({ x, y, w, h }), mouse(), button({ button, down, timeoutMs, until }) }.
- * `held`: the press that may still be on its way, { read, write, clear }. `allowed`: whether the setting is still on.
+ * `held`: the press that may still be on its way, { read, write, clear }; `write` is false when there is one already.
+ * `allowed`: whether the setting is still on. `watched`: whether the watcher that asked for this still runs.
  */
-export async function pressClose({ id, state, kvm, read, held, allowed, clock = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random, log = () => {} }) {
+export async function pressClose({ id, state, kvm, read, held, allowed, watched, clock = Date.now, pause = (ms) => new Promise((r) => setTimeout(r, ms)), random = Math.random, log = () => {} }) {
   let sent = 'no KVM input was sent';
   const no = (why) => ({ no: `${why}; ${sent}` });
   try {
@@ -86,7 +91,7 @@ export async function pressClose({ id, state, kvm, read, held, allowed, clock = 
     let not = whyNot(first, id);
     if (not) return no(not);
     const box = first.windows.find((w) => w.id === id), [w, h] = first.points, asked = clock(), at = target(box);
-    const off = () => (allowed() ? null : 'its setting memory_dialog_close_via_kvm was turned off meanwhile');
+    const off = () => (!watched() ? WATCHER_ENDED : allowed() ? null : 'its setting memory_dialog_close_via_kvm was turned off meanwhile');
     const changed = (s) => off() ?? whyNot(s, id, box)
       ?? ([s.points, s.pixels].join() !== [first.points, first.pixels].join() ? 'the screen changed its size while it was being checked' : null)
       ?? (clock() - asked > PICTURE ? `the KVM's picture was over ${PICTURE / 60000} minutes old by then` : null);
@@ -128,7 +133,7 @@ export async function pressClose({ id, state, kvm, read, held, allowed, clock = 
         else if (mouse.busy === true) not = 'the KVM says that its mouse is busy';
         else {
           const silent = ['online', 'busy'].filter((k) => typeof mouse[k] !== 'boolean');
-          held.write({ at: clock(), downs: s.downs });
+          if (!held.write({ at: clock(), downs: s.downs })) return no('another press may still be on its way');
           const wrong = await press({ state, kvm, held, clock, pause, log, until: s.at + READING, say: () => log('click', { ...at, button: 'left', why: 'closing the memory box', ...(silent.length ? { not_reported_by_kvm: silent } : {}) }) });
           if (!wrong?.unsent) return wrong ? { why: wrong.message } : {};
           held.clear();
@@ -231,8 +236,8 @@ export async function readPicture(image, part, points) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-// The press that may still be on its way, and the attempt that is going on. On file, so that a new process knows of both.
-const HELD = () => path.join(path.dirname(actionLogPath()), 'memory-box-press.json'), LOCK = () => path.join(path.dirname(actionLogPath()), 'memory-box-kvm.pid');
+// The press that may still be on its way. On file, so that every other process knows of it.
+const HELD = () => path.join(path.dirname(actionLogPath()), 'memory-box-press.json');
 export const heldOn = (file = HELD()) => ({
   read: () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
@@ -240,28 +245,15 @@ export const heldOn = (file = HELD()) => ({
       return { at: fs.statSync(file).mtimeMs }; // it can't be read, so only its age can end it
     }
   },
-  write: (press) => { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(`${file}.part`, JSON.stringify(press), { mode: 0o600 }); fs.renameSync(`${file}.part`, file); },
+  // A link is made whole or not at all, and never over another: of two attempts, one gets to press.
+  write: (press) => {
+    const part = `${file}.${process.pid}`;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(part, JSON.stringify(press), { mode: 0o600 });
+    try { fs.linkSync(part, file); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } finally { fs.rmSync(part, { force: true }); }
+  },
   clear: () => fs.rmSync(file, { force: true }),
 });
-
-const holder = (file) => { try { return Number(fs.readFileSync(file, 'utf8')); } catch { return 0; } };
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-/** Whether an attempt is going on. A file whose process is gone, or that is older than any attempt, says nothing. */
-export function going({ file = LOCK(), now = Date.now() } = {}) {
-  const made = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs, pid = holder(file);
-  return made != null && (now - made < 10000 || (pid > 0 && now - made < LONGEST + 60000 && alive(pid))); // one just made may not have its number in it yet
-}
-/** Runs `work` unless another process is at it (null). */
-export async function alone(work, { file = LOCK(), now = Date.now() } = {}) {
-  const take = () => { try { fs.writeFileSync(file, String(process.pid), { flag: 'wx' }); return true; } catch (e) { if (e.code === 'EEXIST') return false; throw e; } };
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  if (!take()) {
-    if (going({ file, now })) return null;
-    fs.rmSync(file, { force: true });
-    if (!take()) return null;
-  }
-  try { return await work(); } finally { if (holder(file) === process.pid) fs.rmSync(file, { force: true }); }
-}
 
 /** Whether `name` is the config's entry for the Mac this runs on. The windows are read here, so no other Mac's KVM may be used. */
 export const isThisMac = (name, cfg, host = os.hostname()) => {
@@ -270,16 +262,15 @@ export const isThisMac = (name, cfg, host = os.hostname()) => {
 };
 
 const ask = async (...args) => {
-  const r = await run(process.execPath, [PROGRAM, ...args], { timeoutMs: 15 * 60000, env: { ...process.env, HOUSESITTER_ACTOR: 'housesitter-memory' } });
+  const r = await run(process.execPath, [PROGRAM, ...args], { timeoutMs: 15 * 60000, env: { ...process.env, HOUSESITTER_ACTOR: 'housesitter-memory', HOUSESITTER_WATCHER: String(process.pid) } });
   try { return JSON.parse(r.stdout); } catch { return { why: `the program that closes it through the KVM gave no answer: ${r.stderr.trim().slice(-200) || r.code}` }; }
 };
-/** Whether a press is on file or an attempt is going on. */
-export const unfinished = (held = heldOn()) => going() || !!held.read();
+/** Whether a press is on file. */
+export const unfinished = (held = heldOn()) => !!held.read();
 /** Asks a process of its own for one press through `mac`'s KVM. */
 export const closeWithKvm = (mac, id) => ask(mac, String(id));
-/** Lets go of the KVM's mouse button if a press is on file. Returns null, or why it may still be down; undefined while an attempt is going on. Without a KVM (`mac` null) it only reads whether the press is over. */
+/** Lets go of the KVM's mouse button if a press is on file. Returns null, or why it may still be down. Without a KVM (`mac` null) it only reads whether the press is over. */
 export async function letGoWithKvm(mac, held = heldOn(), state = readState) {
-  if (going()) return undefined;
   const was = held.read();
   if (!was) return null;
   if (!mac) {
@@ -288,24 +279,25 @@ export async function letGoWithKvm(mac, held = heldOn(), state = readState) {
     return why && `${why}, and this Mac has no KVM in the config, so Housesitter can't let go of it`;
   }
   const r = await ask('--let-go', mac);
-  return r.busy ? undefined : r.why ?? r.no ?? null;
+  return r.why ?? r.no ?? null;
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === PROGRAM) {
   const args = process.argv.slice(2), only = args[0] === '--let-go', [name, id] = only ? args.slice(1) : args;
   setTimeout(() => process.exit(1), LONGEST); // the press is on file, so the watcher takes over
+  // The system gives a process another parent once its own has ended.
+  const watcher = Number(process.env.HOUSESITTER_WATCHER) || process.ppid, watched = () => process.ppid === watcher;
   let out;
   try {
     const mac = macConfig(name, loadConfig()), on = () => loadConfig().macs[mac.name]?.memory_dialog_close_via_kvm === true;
     if (!isThisMac(mac.name, loadConfig())) out = { no: `${mac.name} is not the Mac this runs on, or more than one entry in the config is; no KVM input was sent` };
     else if (!only && !on()) out = { no: 'its setting memory_dialog_close_via_kvm is off; no KVM input was sent' };
+    else if (!only && !watched()) out = { no: `${WATCHER_ENDED}; no KVM input was sent` };
     else {
-      out = await alone(async () => {
-        // The outbox can't move and press apart, so the aim could not be checked between the two.
-        const kvm = await transportOf('direct', mac, { sitter: sitterClient(mac) }), held = heldOn();
-        const log = (action, detail) => recordAction(mac.name, action, { via: kvm.via, ...detail });
-        return only ? { why: await letGo({ state: readState, kvm, held, log, patience: 0 }) ?? undefined } : pressClose({ id: Number(id), state: readState, kvm, read: readPicture, held, allowed: on, log });
-      }) ?? { busy: true, no: 'another attempt is still going on; this one sent no KVM input' };
+      // The outbox can't move and press apart, so the aim could not be checked between the two.
+      const kvm = await transportOf('direct', mac, { sitter: sitterClient(mac) }), held = heldOn();
+      const log = (action, detail) => recordAction(mac.name, action, { via: kvm.via, ...detail });
+      out = only ? { why: await letGo({ state: readState, kvm, held, log, patience: 0 }) ?? undefined } : await pressClose({ id: Number(id), state: readState, kvm, read: readPicture, held, allowed: on, watched, log });
     }
   } catch (e) { out = { no: `the KVM could not be reached: ${e.message}` }; }
   console.log(JSON.stringify(out));
