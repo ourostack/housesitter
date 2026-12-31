@@ -4794,7 +4794,7 @@ def second_not_ready(cfg, st, m, now):
     if m.get("refused_cred") and m["refused_cred"] == second_cred():
         return "the second login refused its password, so that one is never typed again", "housesitter secret %s %s --kvm" % (name, SECOND_SECRET)
     if setup_mode(now):
-        return "setup mode is on", "housesitter setup-mode %s off" % name
+        return "setup mode is on", "on the KVM, as root: sitter.py setup-mode off"
     if cfg.get("dry_run"):
         return "dry_run is on in the sitter's config", None
     if password_gate()["trust"] != "verified" or not has_secret("mac"):

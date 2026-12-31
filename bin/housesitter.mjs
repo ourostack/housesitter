@@ -216,7 +216,7 @@ async function watchKvm(mac) {
   const n = mac.notify || {};
   const send = (title, body, { email }) => Watch.sendNtfy(n, title, body, { email, token: email ? store.get(n.token || defaultRefs(name).ntfy) : null });
   const tick = async () => {
-    const out = await Watch.watchOnce({ name, by, notify: n, ask, send, state: Watch.loadState(sp), now: Date.now(), silentMin, test, probe: opt.once && !fs.existsSync(agent) });
+    const out = await Watch.watchOnce({ name, by, notify: n, ask, send, state: Watch.loadState(sp), now: Date.now(), silentMin, test, probe: opt.once && !fs.existsSync(agent), session: Watch.sessionReport });
     fs.mkdirSync(path.dirname(sp), { recursive: true });
     fs.writeFileSync(sp, JSON.stringify(out.state, null, 2));
     const line = `${new Date().toISOString()} ${out.ok ? `ok via ${out.state.last_via || 'ssh'}` : `silent (${out.why})`}${out.said ? `; said ${out.said}: ${out.state.last_result}` : ''}`;
@@ -1155,6 +1155,17 @@ async function main() {
       const [gx, gy] = [Number(rest[0]), Number(rest[1])];
       if (!(gx > 0 && gx < 1 && gy > 0 && gy < 1)) throw new Refusal('input-invalid', '--grid needs your account tile as two fractions of the screen, like --grid 0.48 0.87 (x then y, from housesitter screenshot)');
       grid = ` --grid ${gx} ${gy}`;
+    }
+    if (opt['switch-to'] !== undefined) {
+      const spot = rest.map(Number);
+      if (opt.grid || opt.filevault || !['second', 'agent'].includes(opt['switch-to']) || ![0, 4].includes(spot.length) || !spot.every((v) => v > 0 && v < 1)) {
+        throw new Refusal('input-invalid', `--switch-to second or --switch-to agent, on its own at that login's password form; or, with the user menu open, with the menu's name and the person's name in it as four fractions of the screen, like --switch-to second 0.9 0.01 0.9 0.08 (from housesitter screenshot ${name})`);
+      }
+      const t = await sitterSsh(mac)(onSitter(mac, `learn-prompt --switch-to ${[opt['switch-to'], ...spot].join(' ')}`));
+      if (t.status !== 0) throw new Refusal(t.status === 2 ? 'input-invalid' : 'action-failed', sshWhy(t, 'learn-prompt'));
+      const { left } = JSON.parse(String(t.stdout).trim().split('\n').at(-1));
+      if (json) emit({ ok: true, left }); else say(`learned. ${left.length ? `${left.length} of 4 screens still to teach; housesitter doctor ${name} names the next` : `All 4 screens are taught; housesitter doctor ${name} says whether anything else is missing`}.`);
+      return 0;
     }
     const r = await sitterSsh(mac)(onSitter(mac, `learn-prompt${opt.filevault ? ' --filevault' : ''}${grid} taught over SSH by an operator who saw the screen`));
     if (r.status !== 0) throw new Refusal(r.status === 2 ? 'input-invalid' : 'action-failed', sshWhy(r, 'learn-prompt'));

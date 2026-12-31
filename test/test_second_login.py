@@ -1,0 +1,419 @@
+"""The second login the sitter opens after a restart (device/sitter.py, "a second login, kept open"), against a pretend
+Mac with two logins: it shows drawn screens, and clicks, keys and passwords move it from one to the next. Nothing here is
+a recording of a real switch."""
+from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
+import functools
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "device"))
+import sitter as W  # noqa: E402
+from lock_frames import picture  # noqa: E402
+from test_unlock_paths import G, TILE  # noqa: E402
+
+NAMES = {"agent": "Aunt Pat", "second": "Dad East"}
+WORDS = {"agent": "the agent's words", "second": "the second person's words"}
+OTHER = {"agent": "second", "second": "agent"}
+TITLE, ROW = (0.85, 17 / 600), (0.85, 65 / 600)
+MIN = 60000
+find = W.mark_find
+
+
+@functools.lru_cache(None)
+def drawn(**scene):
+    return W.frame_features(*picture(**scene))
+
+
+@functools.lru_cache(None)
+def found(m, frame, *where):
+    return find(json.loads(m), FRAMES[frame], *where)
+
+
+FRAMES = {}
+
+
+def quick_find(m, f, *where):
+    """The real matcher, asked once per picture: the pretend Mac shows the same few again and again."""
+    if not m or not f or not f.get("_lock"):
+        return None
+    FRAMES[id(f)] = f
+    return found(json.dumps(m), id(f), *where)
+
+
+class TwoLogins:
+    """A Mac at the agent's desktop. Its screen is what the KVM sees; `report` is what its own check-in says."""
+
+    def __init__(self):
+        self.screen, self.who, self.open, self.boot = "desktop", "agent", {"agent"}, "boot-1"
+        self.shift, self.busy, self.slow, self.words = 0, 0, 0, dict(WORDS)
+        self.dead_menu, self.dead_row = False, None
+        self.posts, self.typed, self.at, self.buffer = [], [], (0, 0), None
+
+    def restart(self, boot):
+        self.screen, self.who, self.open, self.boot = "desktop", "agent", {"agent"}, boot
+        self.posts, self.typed = [], []
+
+    def frame(self):
+        if self.busy:
+            self.busy -= 1
+            if not self.busy:
+                self.screen = "desktop"
+            return drawn(who=NAMES[self.who], placeholder=False)
+        if self.screen == "list":
+            return G["grid-later"]
+        if self.screen == "form":
+            return drawn(who=NAMES[self.who])
+        look = {"wallpaper": 0, "bar_luma": 240} if self.who == "agent" else {"wallpaper": 1, "bar_luma": 20}
+        return drawn(field=False, hint=False, name=False, desktop=True, bar=NAMES[self.who], bar_dx=self.shift,
+                     row=NAMES[OTHER[self.who]] if self.screen == "menu" else None, **look)
+
+    def report(self, idle):
+        return {"boot": self.boot, "front": self.who if self.screen in ("desktop", "menu") else "login", "open": "second" in self.open, "idle": idle}
+
+    def hit(self, spot):
+        return abs(self.at[0] - spot[0] - self.shift / 1000) < 0.02 and abs(self.at[1] - spot[1]) < 0.02
+
+    def click(self):
+        if self.screen == "menu" and self.hit(ROW):
+            if self.dead_row != self.who:
+                self.screen, self.who = "form", OTHER[self.who]
+        elif self.screen in ("menu", "desktop") and self.hit(TITLE):
+            self.screen = "desktop" if self.screen == "menu" or self.dead_menu else "menu"
+        elif self.screen == "list" and abs(self.at[0] - TILE[0]) < 0.01 and abs(self.at[1] - TILE[1]) < 0.01:
+            self.screen, self.who = "form", "agent"
+
+    def post(self, path, body=None, timeout=60):
+        self.posts.append(path)
+        q = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+        if "send_mouse_move" in path:
+            self.at = tuple((int(q[k]) + 32768) / 65535 for k in ("to_x", "to_y"))
+        elif "send_mouse_button" in path and q["state"] == "true":
+            self.click()
+        elif path.startswith("/hid/print"):
+            self.buffer = body.decode()
+        elif q.get("key") == "Escape" and self.screen == "form" and not self.busy:
+            self.screen = "list"
+        elif q.get("key") == "Enter" and self.buffer is not None:
+            self.typed.append((self.who if self.screen == "form" else self.screen, self.buffer))
+            if self.screen == "form" and self.buffer == self.words[self.who]:
+                self.open.add(self.who)
+                if self.who == "second" and self.slow:
+                    self.busy = self.slow
+                else:
+                    self.screen = "desktop"
+            self.buffer = None
+        return b'{"ok":true}'
+
+
+THERE_AND_BACK = [("second", WORDS["second"]), ("agent", WORDS["agent"])]
+
+
+class Base(unittest.TestCase):
+    CFG = {"name": "mini", "second_login": "dad"}
+
+    @classmethod
+    def setUpClass(cls):
+        W.HOME = tempfile.mkdtemp()
+        with patch.object(W, "SLEEP", lambda sec: None):
+            W.learn_prompt([G["grid-a"], G["grid-b"], G["grid-c"]], "the list of users", kind="grid", click=TILE)
+            mac = TwoLogins()
+            for who, front in (("second", "agent"), ("agent", "second")):
+                mac.screen, mac.who = "menu", front
+                W.learn_switch(who, [*TITLE, *ROW], mac.frame, lambda x, y: W.click_at(mac, x, y))
+                mac.screen, mac.who = "form", who
+                left = W.learn_switch(who, [], mac.frame, None)["left"]
+        assert left == [], left
+        cls.lessons = {n: W.load(n, None) for n in ("prompt_refs.json", "second_login.json")}
+
+    def setUp(self):
+        W.HOME = tempfile.mkdtemp()
+        for name, lesson in self.lessons.items():
+            W.save(name, lesson)
+        self.seal("mac", "1")
+        self.seal("second-login", "1")
+        W.set_password_trust("verified", "test")
+        self.said, self.now, self.mac = [], int(time.time() * 1000), TwoLogins()
+        for name, value in (("SLEEP", lambda sec: None), ("uptime_s", lambda: 1000), ("mark_find", quick_find),
+                            ("load_secret", self.unseal),
+                            ("notify", self.notify)):
+            p = patch.object(W, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def seal(self, name, which):
+        with open(os.path.join(W.HOME, name + ".cred"), "w") as f:
+            f.write("sealed %s %s" % (name, which))
+
+    def unseal(self, name, key=None):
+        return WORDS["agent" if name == "mac" else "second"] if os.path.exists(os.path.join(W.HOME, name + ".cred")) else None
+
+    def notify(self, cfg, title, body, *a, **k):
+        self.said.append((title, body))
+        return "posted 200"
+
+    def state(self):
+        return W.load("state.json", {"mem": None, "ledger": []})
+
+    def tick(self, idle=120, cfg=None, minutes=1):
+        self.now += minutes * MIN
+        st = self.state()
+        st["session"] = W.session_report(self.mac.report(idle), self.now)
+        W.save("state.json", st)
+        return W.second_tick(cfg or self.CFG, self.mac, now=self.now, grab=self.mac.frame)
+
+    def status(self, cfg=None):
+        return W.second_status(cfg or self.CFG, self.state(), self.now)
+
+    def restarted(self):
+        self.tick()
+        self.mac.restart("boot-2")
+
+
+class AfterARestart(Base):
+    def test_it_opens_the_second_login_and_comes_back(self):
+        self.assertEqual(self.tick()["phase"], "next")
+        self.assertEqual(self.mac.posts, [], "setting it up in the middle of a boot does nothing")
+        self.assertEqual(self.status()["state"], "ready")
+        self.mac.restart("boot-2")
+        self.mac.shift = 30  # other icons have loaded
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+        self.assertEqual((self.mac.screen, self.mac.who, self.mac.open), ("desktop", "agent", {"agent", "second"}))
+        self.assertEqual(self.tick()["phase"], "open")
+        self.assertEqual(self.status()["state"], "open")
+        self.assertEqual([e["kind"] for e in self.state()["ledger"]], ["second_login", W.SWITCH_BACK], "FileVault's own tries stay whole")
+        self.assertEqual(self.said, [])
+
+    def test_a_login_its_owner_closed_stays_closed_until_the_next_restart(self):
+        self.restarted()
+        self.tick()
+        self.tick()
+        self.mac.open.discard("second")
+        self.mac.posts = []
+        self.tick()
+        self.assertEqual(self.mac.posts, [])
+        self.assertIn("stays closed", self.status()["text"])
+        self.mac.restart("boot-3")
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+
+    def test_it_waits_for_a_person_but_not_for_its_own_nudge(self):
+        self.restarted()
+        self.tick(idle=5)
+        self.assertEqual(self.mac.posts, [])
+        self.assertIn("somebody is using the Mac", self.status()["text"])
+        self.tick(idle=65 - 5)
+        W.save("own_input.json", {"at": self.now + MIN - 4000})
+        self.mac.restart("boot-2")
+        W.save("second.json", dict(W.load("second.json", {}), phase="wait"))
+        self.tick(idle=4)
+        self.assertEqual(self.mac.typed, THERE_AND_BACK, "the input 4 seconds ago was the sitter's")
+
+    def test_it_waits_while_another_login_is_in_front(self):
+        self.restarted()
+        self.mac.who = "second"
+        self.tick()
+        self.assertEqual(self.mac.posts, [])
+        self.assertIn("isn't in front", self.status()["text"])
+
+    def test_three_restarts_in_an_hour_leave_filevaults_tries_alone(self):
+        self.tick()
+        for n in (2, 3, 4):
+            self.mac.restart("boot-%d" % n)
+            self.tick()
+            self.assertEqual(self.mac.typed, THERE_AND_BACK, n)
+            self.tick()
+        self.assertIsNone(W.typing_refusal(self.CFG, self.state(), self.now, "unlock"))
+
+
+class WhenItGoesWrong(Base):
+    def test_a_refused_password_is_typed_once_until_it_is_sealed_again(self):
+        self.mac.words["second"] = "changed since"
+        self.restarted()
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+        self.assertEqual((self.mac.screen, self.mac.who), ("desktop", "agent"))
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("refused its password", self.said[0][1])
+        self.assertIn("housesitter secret mini second-login --kvm", self.said[0][1])
+        self.mac.restart("boot-3")
+        self.tick()
+        self.assertEqual(self.mac.posts, [])
+        self.assertIn("never typed again", self.status()["text"])
+        self.mac.words["second"] = WORDS["second"]
+        self.seal("second-login", "2")
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+
+    def test_a_slow_login_is_not_a_refused_password(self):
+        self.mac.slow = 25
+        self.restarted()
+        self.tick()
+        self.assertEqual(self.tick()["phase"], "open")
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+        self.assertNotIn("refused_cred", W.load("second.json", {}))
+
+    def died(self, **more):
+        self.restarted()
+        self.tick(idle=5)
+        W.save("second.json", dict(W.load("second.json", {}), phase="away", started=self.now, goes=1, **more))
+
+    def test_a_sitter_that_died_on_the_second_desktop_comes_back(self):
+        self.died(typed=True)
+        self.mac.who, self.mac.open = "second", {"agent", "second"}
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK[1:])
+        self.assertEqual(self.tick()["phase"], "open")
+
+    def test_a_sitter_that_died_at_the_second_form_comes_back_and_tries_again(self):
+        self.died()
+        self.mac.screen, self.mac.who = "form", "second"
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK[1:])
+        self.assertEqual(len([p for p in self.mac.posts if "Escape" in p]), 1)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK[1:] + THERE_AND_BACK)
+        self.assertEqual(self.tick()["phase"], "open")
+
+    def test_a_menu_that_does_not_open_ends_in_one_message_with_nothing_typed(self):
+        self.mac.dead_menu = True
+        self.restarted()
+        for _ in range(5):
+            self.tick()
+        self.assertEqual(self.mac.typed, [])
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("--switch-to second <menu x>", self.said[0][1])
+        self.assertEqual(self.status()["state"], "failed")
+
+    def test_when_it_cannot_come_back_it_says_which_screen_is_in_front(self):
+        self.mac.dead_row = "second"
+        self.restarted()
+        for _ in range(6):
+            self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK[:1])
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("the second login's desktop is in front", self.said[0][1])
+        self.assertIn("by hand", self.said[0][1])
+
+    def test_a_message_that_could_not_be_sent_is_tried_again(self):
+        self.mac.dead_menu = True
+        self.restarted()
+        with patch.object(W, "notify", side_effect=OSError("no network")):
+            for _ in range(4):
+                self.tick()
+        self.assertEqual(self.said, [])
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.said), 1)
+
+
+class NotReady(Base):
+    def test_it_touches_nothing_until_everything_for_the_way_there_and_back_is_in_place(self):
+        def without(key):
+            W.save("second_login.json", {k: v for k, v in self.lessons["second_login.json"].items() if k != key})
+        cases = [("--switch-to %s" % words.split()[0], lambda key=key: without(key), {}) for key, _, words in W.SECOND_SCREENS]
+        cases += [("--grid", lambda: W.save("prompt_refs.json", []), {}),
+                  ("secret mini second-login --kvm", lambda: os.remove(os.path.join(W.HOME, "second-login.cred")), {}),
+                  ("setup-mode off", lambda: W.save("setup.json", {"mac": "mini", "until": self.now + 999 * MIN}), {}),
+                  ("housesitter doctor mini", lambda: W.set_password_trust("unverified", "test"), {}),
+                  ("housesitter doctor mini", lambda: None, {"unlock": False}),
+                  (None, lambda: None, {"dry_run": True})]
+        for fix, breakit, extra in cases:
+            with self.subTest(fix=fix, extra=extra):
+                self.setUp()
+                self.restarted()
+                breakit()
+                cfg = dict(self.CFG, **extra)
+                self.tick(cfg=cfg)
+                self.assertEqual(self.mac.posts, [])
+                status = self.status(cfg)
+                self.assertEqual(status["state"], "not-ready")
+                self.assertIn(fix or "", status.get("fix", ""))
+                self.tick(cfg=cfg, minutes=31)
+                self.tick(cfg=cfg)
+                self.assertEqual(len(self.said), 1, "one message, after half an hour")
+
+    def test_a_check_in_that_says_nothing_about_logins_is_reported(self):
+        W.watch_check({"by": "mini"}, self.state(), self.now, "ssh", self.CFG)
+        self.assertIsNone(W.second_tick(self.CFG, self.mac, now=self.now, grab=self.mac.frame))
+        self.assertIn("watch-kvm mini --install", self.status()["fix"])
+
+
+class TheAgentsPassword(Base):
+    def test_no_lesson_makes_the_second_form_a_place_for_it(self):
+        agent, second = drawn(who=NAMES["agent"]), drawn(who=NAMES["second"])
+        for kind in ("lock", "boot"):
+            W.save("prompt_refs.json", [])
+            W.learn_prompt([agent] * 3, "the agent's form", kind=kind)
+            self.assertTrue(W.prompt_seen(agent)[0])
+            self.assertFalse(W.prompt_seen(second)[0], kind)
+            hidden = drawn(who=NAMES["second"], field=False)
+            self.assertTrue(W.field_hidden(drawn(who=NAMES["agent"], field=False)))
+            self.assertFalse(W.field_hidden(hidden))
+            with patch.object(W, "frame_raw", return_value=picture(who=NAMES["second"])):
+                self.assertFalse(W.see_field({}, self.mac, ("boot", "lock"))[0])
+
+
+class Teaching(Base):
+    def test_two_logins_it_cannot_tell_apart_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "can't tell this name"):
+            W.learn_switch("second", [], lambda: drawn(who=NAMES["agent"]), None)
+        self.assertEqual(W.second_lessons(), self.lessons["second_login.json"])
+
+    def test_the_menus_name_has_to_close_the_menu(self):
+        self.mac.screen = "menu"
+        with self.assertRaisesRegex(ValueError, "didn't close the menu"):
+            W.learn_switch("second", [0.5, 0.5, *ROW], self.mac.frame, lambda x, y: W.click_at(self.mac, x, y))
+
+    def test_a_menu_is_taught_on_the_right_desktop(self):
+        self.mac.screen = "menu"
+        with self.assertRaisesRegex(ValueError, "isn't in front"):
+            W.learn_switch("agent", [*TITLE, *ROW], self.mac.frame, None, {"at": self.now, "front": "agent"}, self.now)
+
+
+class OneAtATime(Base):
+    def ask(self, op, cfg=None, **args):
+        return W.handle({"op": op, "args": args}, cfg or self.CFG, self.mac, None, lambda m: None, self.now, self.state())
+
+    def test_commands_wait_for_a_run_and_a_run_waits_for_commands(self):
+        with W.Hands(alone=True) as mine:
+            self.assertTrue(mine)
+            for op in ("key", "screenshot"):
+                self.assertIn("second login", self.ask(op, combo="a")["result"])
+            self.assertTrue(self.ask("watch_check", by="mini")["ok"])
+        self.assertEqual(self.mac.posts, [])
+        self.restarted()
+        with W.Hands():
+            self.tick()
+            self.assertEqual(self.mac.posts, [])
+        self.assertIn("a command is using the Mac", self.status()["text"])
+        self.tick()
+        self.assertEqual(self.mac.typed, THERE_AND_BACK)
+
+    def test_no_picture_leaves_the_kvm_while_the_other_desktop_may_be_showing(self):
+        W.save("second.json", {"phase": "away", "started": self.now})
+        self.assertFalse(self.ask("screenshot")["ok"])
+
+    def test_the_check_in_names_the_login_only_when_one_is_configured(self):
+        report = self.mac.report(9)
+        st = self.state()
+        answer = W.watch_check({"by": "mini", "session": report}, st, self.now, "ssh", {"name": "mini"})
+        self.assertNotIn("second_login", answer["result"])
+        self.assertNotIn("session", st)
+        answer = W.watch_check({"by": "mini", "session": report}, st, self.now, "ssh", self.CFG)
+        self.assertEqual(answer["result"]["second_login"], "dad")
+        self.assertEqual(st["session"], dict(report, at=self.now))
+
+
+if __name__ == "__main__":
+    unittest.main()

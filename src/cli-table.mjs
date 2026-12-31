@@ -27,6 +27,7 @@ const VALUE_FLAGS = {
   'floor-gib': 'disk floor in GiB', window: 'update window as start-end hours', listing: 'saved update listing',
   'defer-until': 'with --plugin-updates: remind me once at a future ISO time with Z or a UTC offset, unless hooks or security change sooner',
   peer: 'peer to inspect', config: 'configuration file', ref: 'release tag or ref', clone: 'release clone directory',
+  'switch-to': 'teach a screen on the way to a second login: second, or agent for the way back',
 };
 const SWITCH_FLAGS = {
   again: 'allow another test', 'all-frames': 'record desktop frames too', 'allow-downgrade': 'allow an older release',
@@ -76,7 +77,7 @@ const COMMAND_FLAGS = {
   'update-kvm': 'quiet dry-run',
   'watch-kvm': 'silent-min test status install uninstall once',
   'alert-test': 'again',
-  'learn-prompt': 'i-see-the-field grid filevault',
+  'learn-prompt': 'i-see-the-field grid filevault switch-to',
   forget: 'yes',
   'peer send': 'as re to now',
   'peer authorize': 'as by quote',
@@ -147,7 +148,7 @@ const COMMANDS = [
   cmd({ name: 'update-kvm', summary: 'bring a KVM\'s sitter, page and plugin to this release (every KVM this Mac can, without a name)', effect: 'private', args: [{ ...mac(), required: false }], examples: ['housesitter update-kvm <mac>', 'housesitter update-kvm --dry-run'] }),
   cmd({ name: 'watch-kvm', summary: 'the Mac checks its KVM each minute; each tells you if the other goes silent', effect: 'private', args: [mac()], examples: ['housesitter watch-kvm <mac> --install'] }),
   cmd({ name: 'alert-test', summary: 'one real "I\'m stuck" message through the rules, marked TEST', effect: 'others', args: [mac()], examples: ['housesitter alert-test <mac>'] }),
-  cmd({ name: 'learn-prompt', summary: 'teach it the prompt you see on the KVM', effect: 'private', args: [mac(), word('x', 'with --grid: the tile\'s x, as a fraction of the screen', { required: false }), word('y', 'with --grid: the tile\'s y, as a fraction of the screen', { required: false })], examples: ['housesitter learn-prompt <mac> --i-see-the-field --filevault'] }),
+  cmd({ name: 'learn-prompt', summary: 'teach it the prompt you see on the KVM', effect: 'private', args: [mac(), word('x', 'with --grid: the tile\'s x, as a fraction of the screen; with --switch-to: the user menu\'s', { required: false }), word('y', 'the same for y', { required: false }), word('person-x', 'with --switch-to: the person\'s x in the open menu', { required: false }), word('person-y', 'the same for y', { required: false })], examples: ['housesitter learn-prompt <mac> --i-see-the-field --filevault'] }),
   cmd({ name: 'forget', summary: 'wipe the secrets from the KVM and stop the sitter', effect: 'private', args: [mac()], examples: ['housesitter forget <mac> --yes'] }),
   cmd({ name: 'ls', summary: 'the Mac as state, plus the actions available now (Ouro Reins)', effect: 'private', readOnly: true, args: [mac()], examples: ['housesitter ls <mac>'] }),
   cmd({ name: 'do', summary: 'run one action the Mac offers now', effect: 'others', args: [mac(), word('action', 'an action ls names'), word('input', 'its input, as one JSON object', { required: false })], examples: ['housesitter do <mac> <action> \'<json>\''] }),
