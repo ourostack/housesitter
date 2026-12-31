@@ -389,7 +389,9 @@ const TREE = new Set(['branch-changed', 'files-changed', 'worktree-missing']);
 const SCHEDULE = new Set(['schedule-missing', 'schedule-paused', 'schedule-unarmed']);
 const DID = /"type":"(?:assistant\.turn_start|tool\.execution_(?:start|complete))"/;
 // Shepherd looks for a shell's end in everything the command printed, and counts one as running on its own only when it was started
-// so. The tool's own word is its last line, and by that a command that outlasted its wait runs on its own too.
+// so. The tool's own word is its last line, above any text a hook adds, and by that a command that outlasted its wait runs on its own too.
+const ownLine = (text) => { const last = text.trimEnd().split('\n').at(-1).trim(); return /^(?:<?shellId: |<command [^>]*shellId: |(?:no (?:such )?)?shell\b)/i.test(last) ? last : ''; };
+const HOOK_TEXT = /\nTool "\w+" \w+\. Additional guidance from \w+ hooks:(?![\s\S]*\nTool "\w+" \w+\. Additional guidance from \w+ hooks:)/;
 function toolsOwnWord(lines) {
   const out = [...lines], calls = new Map();
   lines.forEach((l, i) => {
@@ -397,8 +399,8 @@ function toolsOwnWord(lines) {
     if (e?.type === 'tool.execution_start' && ['bash', 'read_bash'].includes(d?.toolName)) calls.set(d.toolCallId, { e, i });
     const call = e?.type === 'tool.execution_complete' && calls.get(d?.toolCallId);
     if (!call) return;
-    const last = String(d.result?.content ?? d.result ?? '').trimEnd().split('\n').at(-1).trim();
-    const word = /^(?:<|shellId: |(?:no (?:such )?)?shell\b)/i.test(last) ? last : '';
+    const said = String(d.result?.content ?? d.result ?? '');
+    const word = ownLine(said) || ownLine(said.slice(0, Math.max(0, said.search(HOOK_TEXT))));
     out[i] = JSON.stringify({ ...e, data: { ...d, result: word } });
     if (call.e.data.toolName === 'bash' && /shellId: /.test(word)) out[call.i] = JSON.stringify({ ...call.e, data: { ...call.e.data, arguments: { ...call.e.data.arguments, mode: 'async' } } });
   });

@@ -415,13 +415,21 @@ test('a command that outlasted its wait is still under way until the history say
   const begun = (mode, said) => [['user.message', '00:50', { content: 'go' }], ...call('00:51', 'c1', 'bash', { command: 'make', mode }, said), ['assistant.message', '00:52', { content: 'Started.' }], ['assistant.turn_end', '00:52']];
   const running = '<command with shellId: 5 is still running after 30 seconds. It goes on.>';
   const read = (result) => call('00:55', 'c2', 'read_bash', { shellId: '5' }, result);
+  const moved = '<command with shellId: 5 moved to background for a new user message. It is still running.>';
+  const done = 'ok\n<shellId: 5 completed with exit code 0>';
+  const hook = '\n\nTool "bash" succeeded. Additional guidance from postToolUse hooks:\nMind the budget.';
   const cases = [
     ['sync', running, [], true],
-    ['sync', '<command with shellId: 5 moved to background for a new user message. It is still running.>', [], true],
+    ['sync', running + hook, [], true],
+    ['sync', moved + hook, [], true],
+    ['sync', `${done}${hook}\n${running}`, [], true],
+    ['sync', running, read(done + hook), false],
+    ['sync', `shellId: 5 is still running\n${done}${hook}`, [], false],
+    ['sync', moved, [], true],
     ['sync', `Step 1 has completed\n${running}`, [], true],
     ['sync', running, read(`module not found\n${running}`), true],
     ['async', '<command started in background with shellId: 5>', read(`module not found\n${running}`), true],
-    ['sync', running, read('ok\n<shellId: 5 completed with exit code 0>'), false],
+    ['sync', running, read(done), false],
     ['sync', running, call('00:55', 'c2', 'stop_bash', { shellId: '5' }, '<command with id: 5 stopped>'), false],
     ['sync', running, [['system.notification', '00:55', { kind: { type: 'shell_completed', shellId: '5' } }]], false],
     ['sync', `shellId: 5 is still running\n<shellId: 5 completed with exit code 0>`, [], false],
