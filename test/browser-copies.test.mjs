@@ -73,6 +73,25 @@ test('browser-copy accounting bounds positive noise and never counts a free-spac
   }
 });
 
+test('a browser copy that could not be measured in time waits, and is never reported at part of its size', async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-copy-time-')), dir = path.join(home, 'code_sign_clone.old'), real = realDiskDeps({ home, state: path.join(home, 'st') });
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'binary'), randomBytes(MIB));
+  let slow = true;
+  const f = fixture({
+    buildOutputs: () => [], leakedClones: () => [dir], size: real.size, endBy: real.endBy, timeUp: real.timeUp,
+    cloneOpenSnapshot: () => { if (slow) real.endBy(Date.now() - GIB); return () => false; },
+  });
+  for (const dry_run of [true, false]) {
+    const r = await f.run({ dry_run });
+    assert.deepEqual([r.removed, r.freed, f.removed], [[], 0, []]);
+    assert.ok(Object.keys(r.kept).some((k) => /browser copy: out of time/.test(k)), JSON.stringify(r.kept));
+  }
+  slow = false;
+  const r = await f.run();
+  assert.deepEqual(f.removed, [dir]); assert.ok(r.removed[0].allocated_bytes >= MIB); assert.equal(r.freed, MIB / 2);
+});
+
 test('uncertain samples and failed removals never become success-shaped freed bytes', async () => {
   for (const problem of ['before', 'after', 'device', 'remove', 'invalid']) {
     let calls = 0;
