@@ -48,7 +48,7 @@ export const lastNet = ({ status, via }) => ({ via, tun: status.TUN, kvms: kvmsO
 /** That tailnet again, or null. Whether a KVM is still on, only asking it can tell. */
 export function netAgain(last) {
   if (!Array.isArray(last?.kvms) || !last.kvms.length || !Array.isArray(last.via)) return null;
-  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })) };
+  return { fetchFn: through(last.via, last.tun), kvms: last.kvms.map((kvm) => ({ kvm, online: true })), via: last.via, tun: last.tun };
 }
 
 /** The part of `fetch` used here, over `tailscale nc`. TLS runs inside it, so the KVM's certificate is still checked. */
@@ -155,18 +155,23 @@ const printable = (s, most) => [...String(s).replace(/\p{Cf}/gu, '').replace(/(?
 // The same for a name that a KVM has to know again: one no KVM refuses goes as it is, with any space around it.
 const known = (s, most) => { const p = printable(s ?? '', most); return p === String(s).replace(/^ +| +$/g, '') && [...String(s)].length <= most ? s : p; };
 
+/** The same names on both check-ins, without waiting for the hardware description. */
+export function checkInNames(fleet, hostname = os.hostname()) {
+  const raw = { name: fleet.name || hostname.replace(/\.local$/, ''), agent: [fleet.agent, fleet.tell].find((a) => printable(a ?? '', 64)) };
+  const agent = raw.agent ? known(raw.agent, 64) : null;
+  const name = known([fleet.name, hostname.replace(/\.local$/, ''), agent && `${printable(agent, 58)}'s Mac`].find((n) => printable(n ?? '', 64)) || 'A Mac with no name', 64);
+  // What the KVM may already know it by, where cleaning changed it.
+  const full = Object.fromEntries(Object.entries(raw).filter(([k, v]) => v && v !== { name, agent }[k] && printable(v, 64)));
+  return { name, agent, ...(Object.keys(full).length ? { full } : {}) };
+}
+
 /** What this Mac says about itself; `fleet` is the config's own words for it. */
 export function record({ fleet = {}, hostname = os.hostname(), freeGb, sleeps = false, gone = false, spotlight = null, cleaner = null, prompts = [], run = spawnSync }) {
   // A KVM already knows this Mac by `name`. A better caption mustn't split its window from its warnings.
   const names = !fleet.name && printable(fleet.agent ?? '', 64) && !gone ? goodNames(fleet.agent, run) : [];
-  const raw = { name: fleet.name || hostname.replace(/\.local$/, ''), agent: [fleet.agent, fleet.tell].find((a) => printable(a ?? '', 64)) };
-  const agent = raw.agent ? known(raw.agent, 64) : null;
   const said = [...problems({ disk: { free_gb: freeGb } }), ...prompts, ...(cleaner?.problem ? [cleaner.problem] : []), ...(spotlight ? [spotlight] : [])];
-  const name = known([fleet.name, hostname.replace(/\.local$/, ''), agent && `${printable(agent, 58)}'s Mac`].find((n) => printable(n ?? '', 64)) || 'A Mac with no name', 64);
-  // What the KVM may already know it by, where cleaning changed it.
-  const full = Object.fromEntries(Object.entries(raw).filter(([k, v]) => v && v !== { name, agent }[k] && printable(v, 64)));
-  return { name, ...(Object.keys(full).length ? { full } : {}), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
-    agent, sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
+  return { ...checkInNames(fleet, hostname), ...(names.length ? { display_names: names.map((n) => printable(n, 64)) } : {}), kind: fleet.kind || null,
+    sleeps, gone, problems: said.map((p) => printable(p, 300)).filter(Boolean) };
 }
 
 /** A name a person would call this Mac, for one that was given none: the name in its own settings where that has words in it,
@@ -300,13 +305,22 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
-export async function checkIn(rec, kvms, { fetchFn = fetch } = {}) {
+export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...rec, kvms: kvms.map(({ silent, ...k }) => k) }), signal: AbortSignal.timeout(20000) });
-      if (r.ok && (rec.house || rec.takes)) { const { house, asked } = await r.json(); return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) }; }
-      return r.ok ? { kvm, ok: true } : { kvm, ok: false, why: (await r.json().catch(() => ({}))).error || `HTTP ${r.status}` };
-    } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message }; }
+      const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
+      const started = process.hrtime.bigint();
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      if (r.ok && (rec.house || rec.takes)) {
+        const { house, asked } = await r.json();
+        if (rec.takes && typeof asked === 'boolean') onAsked?.(kvm, asked, started);
+        return { kvm, ok: true, ...(rec.house ? { house } : {}), ...(rec.takes && asked === true ? { asked } : {}) };
+      }
+      if (r.ok) return { kvm, ok: true };
+      if (rec.takes && [401, 403].includes(r.status)) onAsked?.(kvm, false, started);
+      const why = (await r.json().catch(() => ({})))?.error || `HTTP ${r.status}`;
+      return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || (r.status === 400 && /^name:/.test(why))) ? { unanswered: true } : {}) };
+    } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message, ...(rec.asked_from ? { unanswered: true } : {}) }; }
   }));
 }
 

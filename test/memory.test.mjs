@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pressClose, readPicture, readState, target } from '../src/memory-box-kvm.mjs';
-import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { keepWatching, look, lookAtTable, memoryProblems, memoryUsers, QUIET, reading, realDeps, SPEAK, stopWatching, tableOf, tellAgent, WATCH, watch } from '../src/memory.mjs';
 import { imageSize } from '../src/keys.mjs';
 import { SCREEN } from '../src/prompts.mjs';
 import { installAgent } from '../src/recovery.mjs';
@@ -548,6 +548,83 @@ test('the job goes only with the last of the jobs that add it', async () => {
   fs.rmSync(file('heartbeat'));
   await stop();
   assert.deepEqual(gone, [WATCH]);
+});
+
+// A Mac whose table of compressed memory has 1000 segments. A share is what is in use; null: sysctl fails; an object: what it gave.
+function table() {
+  const f = { sent: [], state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-table-')), st: { boxes: [], events: [], paused: {}, marked: {} } };
+  const users = async () => [{ name: 'node', gb: 12.34 }, { name: 'Google Chrome', gb: 3 }];
+  const deps = { clock: () => 0, table: async () => { if (f.share === null) throw new Error('sysctl failed'); return typeof f.share === 'object' ? f.share : { used: Math.round(f.share * 1000), limit: 1000 }; } };
+  f.look = async (min, share) => {
+    const now = T0 + min * MIN;
+    f.share = share;
+    if (f.st) f.st.at = new Date(now).toISOString(); // as the apps' own look does
+    if ((await lookAtTable({ state: f.state, now, deps, ...(f.st ? { st: f.st } : {}) })).tell) await tellAgent({ state: f.state, name: 'mini', now, users, tell: async (t) => { f.sent.push(t); return { ok: true }; } });
+  };
+  f.page = async (min) => (await memoryProblems(f.state, T0 + min * MIN, users)).join('; ');
+  f.readings = () => fs.readFileSync(tableOf(f.state), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  return f;
+}
+
+test('each look writes down how full the table of compressed memory is, and two days of it can be read back', async () => {
+  const f = table();
+  for (let min = 0; min <= 3 * 24 * 60; min += 10) await f.look(min, min === 600 * 6 ? null : 0.07 + (min % 300) / 1000);
+  const said = f.readings(), last = Date.parse(said.at(-1).at);
+  assert.equal(said.length, 2 * 24 * 6 + 1);
+  assert.equal(last - Date.parse(said[0].at), 48 * 60 * MIN);
+  assert.deepEqual(said.at(-1), { at: new Date(T0 + 3 * 24 * 60 * MIN).toISOString().replace('.000', ''), used: 190, limit: 1000 });
+  assert.deepEqual(said.filter((r) => r.unread).map((r) => r.at), [new Date(T0 + 3600 * MIN).toISOString().replace('.000', '')]);
+  assert.deepEqual([f.sent, await f.page(3 * 24 * 60)], [[], '']);
+});
+
+test('the agent hears once as the table fills, with the programs that hold the most memory, and not while it stays low', async () => {
+  const f = table();
+  for (const [min, share] of [[0, 0.07], [1, 0.2], [2, 0.35], [3, 0.4], [4, 0.49]]) await f.look(min, share);
+  assert.deepEqual([f.sent, await f.page(4)], [[], '']);
+  for (const [min, share] of [[5, 0.55], [6, 0.69], [7, SPEAK], [8, 0.8], [70, 0.9], [200, 0.97], [300, 0.99]]) await f.look(min, share);
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0], /^Memory on mini:\n- At \d\d:\d\d macOS's table of compressed memory was 70% full \(700 of 1000 segments\)\. Near 98% macOS stops programs/);
+  assert.match(f.sent[0], /Most memory now: node 12\.3 GB, Google Chrome 3\.0 GB\./);
+  assert.doesNotMatch(f.sent[0], /memory box/, 'there is no box to explain');
+  assert.equal(await f.page(300), "its compressed memory is 99% full (at " + new Date(T0 + 300 * MIN).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) + '); when it is full, macOS stops programs and the Mac can restart; most memory now: node 12.3 GB, Google Chrome 3.0 GB; its agent has been asked to find out why');
+  await f.look(301, QUIET - 0.01);
+  assert.equal(await f.page(301), '');
+});
+
+test('a table that hovers around the point is told once, and again only after it has emptied', async () => {
+  const f = table();
+  for (const [i, share] of [0.69, 0.71, 0.68, 0.72, 0.69, 0.55, 0.73, 0.51, 0.7].entries()) await f.look(i * 30, share);
+  assert.equal(f.sent.length, 1);
+  await f.look(300, 0.45); await f.look(330, 0.75);
+  assert.equal(f.sent.length, 2);
+});
+
+test('a table that cannot be read is written down as unread and changes nothing', async () => {
+  const f = table();
+  for (const [min, share] of [[0, null], [1, { used: 5, limit: 0 }], [2, { used: NaN, limit: NaN }], [3, { used: 1200, limit: 1000 }], [4, { used: 900 }]]) await f.look(min, share);
+  assert.deepEqual([f.sent, await f.page(4)], [[], '']);
+  await f.look(5, 0.75);
+  for (const [min, share] of [[6, null], [7, { used: 0, limit: 0 }], [70, null], [71, 0.75]]) await f.look(min, share);
+  assert.equal(f.sent.length, 1, 'a reading that is missing is not taken for an empty table');
+  assert.deepEqual(f.readings().map((r) => r.unread ? 'unread' : r.used), ['unread', 'unread', 'unread', 'unread', 'unread', 750, 'unread', 'unread', 'unread', 750]);
+});
+
+test('a watcher that starts again does not tell again', async () => {
+  const f = table();
+  await f.look(0, 0.75);
+  f.st = null; // the next look reads what the last one saved, as after a restart
+  for (const [min, share] of [[1, 0.8], [90, 0.85], [200, 0.9]]) await f.look(min, share);
+  assert.equal(f.sent.length, 1);
+});
+
+test('a real Mac says how full its table of compressed memory is without root', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on a Mac' }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-table-real-'));
+  assert.notEqual(process.getuid(), 0);
+  const r = await realDeps().table();
+  t.diagnostic(`segments in use: ${r.used} of ${r.limit}`);
+  assert.ok(Number.isInteger(r.used) && Number.isInteger(r.limit) && r.limit > 0 && r.used >= 0 && r.used <= r.limit, JSON.stringify(r));
+  await lookAtTable({ state, log: (l) => t.diagnostic(l) });
+  assert.deepEqual(Object.keys(fs.readFileSync(tableOf(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l))[0]), ['at', 'used', 'limit']);
 });
 
 // Only on a Mac nobody uses: it pauses stand-in apps, has a debugger hold one, and opens macOS's own memory box and Force Quit window.
