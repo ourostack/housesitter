@@ -1,0 +1,41 @@
+name: Verify 2065 request-lock pause
+on:
+  push:
+    branches: [proof/2065-pause-attempt-4]
+permissions:
+  contents: read
+jobs:
+  disposable-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Observe both revisions and the request-blind negative control
+        shell: bash
+        run: |
+          set -o pipefail
+          timeout 90s python -IB scripts/proof-2065.py 2>&1 | tee "$RUNNER_TEMP/proof-2065.log"
+      - name: Preserve actual logs and disposable source copies
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-2065
+          path: |
+            ${{ runner.temp }}/proof-2065.log
+            ${{ runner.temp }}/proof-2065-attempt-4
+      - name: Record measured results
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### Independent verification of #2065'
+            echo 'Disposable stand-ins only; restart is a byte appended in the fixture folder.'
+            echo '```text'
+            cat "$RUNNER_TEMP/proof-2065.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
