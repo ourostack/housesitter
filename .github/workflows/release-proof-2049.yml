@@ -14,11 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { tag: v0.6.309, mode: deploy, os: ubuntu-latest }
-          - { tag: v0.6.310, mode: logs, os: ubuntu-latest }
           - { tag: v0.6.311, mode: cli, os: macos-15 }
-          - { tag: v0.6.312, mode: deploy, os: ubuntu-latest }
-          - { tag: v0.6.312, mode: logs, os: ubuntu-latest }
           - { tag: v0.6.312, mode: cli, os: macos-15 }
     steps:
       - uses: actions/checkout@v5

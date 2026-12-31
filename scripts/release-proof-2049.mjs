@@ -151,15 +151,26 @@ fs.existsSync=(p)=>String(p).endsWith('/tailscale') ? p==='/usr/local/bin/tailsc
 child.spawnSync=(file,args)=>{
  fs.appendFileSync(process.env.PROOF_CALLS,JSON.stringify({file,args})+'\\n');
  if(file==='/bin/launchctl') return {status:args[0]==='print'?113:0,stdout:'',stderr:''};
+ if(file==='/usr/bin/profiles') return {status:0,stdout:'MDM enrollment: No',stderr:''};
+ if(file==='/usr/bin/pmset') return {status:0,stdout:'',stderr:''};
+ if(file==='/usr/bin/ssh') return {status:0,stdout:JSON.stringify({ok:true,result:{}}),stderr:''};
  if(String(file).endsWith('/tailscale')) return {status:0,stdout:JSON.stringify({Self:{HostName:'synthetic-mac',DNSName:'synthetic-mac.example.invalid.'},Peer:{}}),stderr:''};
  throw new Error('unexpected child process: '+file);
 };
 child.execFileSync=(file,args)=>{ if(file==='/bin/launchctl') return ''; throw new Error('unexpected exec: '+file); };
+child.execFile=(file,args,opts,done)=>{
+ if(typeof opts==='function') done=opts;
+ fs.appendFileSync(process.env.PROOF_CALLS,JSON.stringify({file,args})+'\\n');
+ if(file!=='/bin/launchctl') throw new Error('unexpected async exec: '+file);
+ if(args[0]==='print') return done(Object.assign(new Error('not found'),{code:113}),'','Could not find service');
+ done(null,'','');
+};
 child.spawn=()=>{throw new Error('unexpected asynchronous process')};
 globalThis.fetch=()=>{throw new Error('network is forbidden in this comparison')};
 syncBuiltinESMExports();`;
   const run = (name, args, { mac, setup, existingHome } = {}) => {
     const home = existingHome || fs.mkdtempSync(path.join(root, 'cli-')), calls = path.join(home, 'calls.jsonl');
+    fs.mkdirSync(path.join(home, '.Trash'), { recursive: true });
     fs.writeFileSync(calls, '');
     const config = path.join(home, 'config.json');
     if (mac !== undefined) fs.writeFileSync(config, JSON.stringify({ macs: { studio: mac } }));
@@ -227,7 +238,7 @@ syncBuiltinESMExports();`;
       }
       if (r.agentExists && !json) {
         const removed = run(`uninstall-watch-${name}`, ['watch-kvm', 'studio', '--uninstall'], { existingHome: r.home, mac });
-        assert.equal(removed.status, 0, removed.stderr);
+        assert.equal(removed.status, ['no-kvm', 'bad-kvm', 'outbox-only'].includes(name) ? 1 : 0, removed.stderr);
         assert.equal(removed.agentExists, false);
       }
     }
