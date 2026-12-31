@@ -18,6 +18,13 @@ test('all app and simulator inputs require evidence; unrelated sources do not', 
   assert.equal(affectsApp(['README.md', 'src/watchdog.mjs', 'device/sitter.py']), false);
 });
 
+test('recorded-wait feed and native sample each require app evidence', () => {
+  for (const path of ['scripts/asked-waits-sample.mjs', 'src/asked.mjs']) {
+    assert.equal(affectsApp([path]), true, path);
+  }
+  assert.equal(affectsApp(['scripts/unrelated-sample.mjs']), false);
+});
+
 test('complete PR, main and queue diffs notice app changes, including deleted and renamed files', () => {
   const cwd = join(sandbox, 'app-ci-git');
   mkdirSync(cwd);

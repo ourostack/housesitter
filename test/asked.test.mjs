@@ -45,11 +45,50 @@ test('while the agent is paused only a job already running has a part', () => {
 
 test('each part says whether it is being done now, later or by no one listed', () => {
   assert.equal(parts(all())[1].who, undefined);
-  assert.deepEqual(parts(all({ tasks: [task()] }))[1], { text: 'paint it', done: false, who: { now: true, next: null } });
+  assert.deepEqual(parts(all({ tasks: [task()] }))[1], { text: 'paint it', done: false, who: { now: true, next: null }, wait: null });
   const later = task({ status: 'active', next_run_ms: NOW + MIN });
   assert.deepEqual(parts(all({ tasks: [later] }))[1].who, { now: false, next: NOW + MIN });
   assert.deepEqual(parts(all({ tasks: [task({ ...later, next_run_ms: NOW + 9 * MIN }), later, task()] }))[1].who, { now: true, next: NOW + MIN });
   assert.equal(parts(all({ tasks: [task({ machine_id: 'm2' })] }))[1].who, undefined, "another Mac's job is that Mac's to say");
+});
+
+test('a recorded wait is independent of ownership and keeps its original start across check-ins', () => {
+  const wait = { state: 'waiting', reason: 'a review', since: NOW - 120 * MIN };
+  const records = all({ asks: [ask({ steps: [{ step: 'paint it', wait }] })] });
+  const first = asked(records, { now: NOW });
+  assert.deepEqual(first.report.asks[0].parts[0], { text: 'paint it', done: false, wait });
+  assert.deepEqual(asked(records, { was: first.memory, now: NOW + MIN }).report.asks[0].parts[0].wait, wait);
+  assert.deepEqual(parts({ ...records, tasks: [task({ prompt: 'Promise-Step: a1#1' })] })[0].who, { now: true, next: null });
+  assert.equal(asked({ ...records, friends: [] }).report, null, 'a wait never grants an owner');
+});
+
+test('completed dependencies, unknown records and completed parts are not invented waits', () => {
+  const ready = { state: 'ready', reason: 'the review finished', since: NOW - MIN };
+  const unknown = { state: 'new-state', reason: 'not understood by this version', since: null };
+  const records = all({ asks: [ask({ steps: [{ step: 'paint it', wait: ready }, { step: 'check it', wait: unknown }, { step: 'old part', done: true, wait: ready }, { step: 'no record' }] })] });
+  const got = parts(records);
+  assert.deepEqual(got[0].wait, ready);
+  assert.deepEqual(got[1].wait, unknown);
+  assert.equal(got[2].wait, undefined, 'a finished part has no remaining wait');
+  assert.equal(got[3].wait, null, 'none is recorded');
+});
+
+test('words cut through an emoji are still text the app can read', () => {
+  const long = 'x'.repeat(7999) + '😀', wait = { state: 'waiting', reason: long, since: null };
+  const [{ words, parts: [part] }] = asked(all({ asks: [ask({ words: long, steps: [{ step: long, wait }] })] }), { now: NOW }).report.asks;
+  for (const s of [words, part.text, part.wait.reason]) assert.ok(s.length === 8000 && s.isWellFormed());
+});
+
+test('a malformed optional wait does not hide other asks or approvals', () => {
+  const ready = { state: 'ready', reason: 'the review finished', since: NOW - MIN };
+  for (const wait of [{}, false, [], { ...ready, reason: '' }, { ...ready, reason: ' '.repeat(8000) + 'review' }, { ...ready, since: 'yesterday' }, { ...ready, since: -1 }]) {
+    const asks = [ask({ steps: [{ step: 'paint it', wait }] }), ask({ id: 'a2', steps: [{ step: 'check it', wait: ready }] })];
+    const leave = [{ id: 'l1', expires_at_ms: NOW + MIN, tool_call: { name: 'shell' } }];
+    const report = asked(all({ asks, leave }), { now: NOW }).report;
+    assert.equal(report.asks[0].parts[0].wait, undefined);
+    assert.deepEqual(report.asks[1].parts[0].wait, ready);
+    assert.deepEqual(report.leave, [{ id: 'l1', tool: 'shell', until: NOW + MIN }]);
+  }
 });
 
 test('a part has a time only when it was seen to finish, and else the latest it can have been', () => {

@@ -386,6 +386,55 @@ import Testing
         #expect(wanted.needsYou == 1 && wanted.quiet.isEmpty)
     }
 
+    @Test func recordedWaitsNeverAssignAnyoneOrTickAPart() throws {
+        let waiting = #"{"text":"a","done":false,"wait":{"state":"waiting","reason":"a review","since":1000}}"#
+        let ready = #"{"text":"b","done":false,"who":{"now":false,"next":5000},"wait":{"state":"ready","reason":"the review finished","since":2000}}"#
+        let unknown = #"{"text":"c","done":false,"wait":{"state":"future-state","reason":"not checked","since":null}}"#
+        let done = #"{"text":"d","done":true,"wait":{"state":"waiting","reason":"obsolete","since":1000}}"#
+        let thing = try #require(Wanted([try report("one", ask("x", waiting, ready, unknown, done, open))]).things.first)
+        #expect(thing.parts[0].who.isEmpty && thing.parts[0].wait?.summary == "Waiting: a review")
+        #expect(thing.parts[0].wait?.since == Date(timeIntervalSince1970: 1))
+        #expect(!thing.parts[1].done && thing.parts[1].wait?.summary == "Wait ended: the review finished")
+        #expect(thing.parts[2].wait?.summary == "Wait state unknown: not checked" && thing.parts[2].wait?.since == nil)
+        #expect(thing.parts[3].wait == nil && thing.parts[4].wait == nil)
+        #expect(thing.group == .later && thing.waiting.isEmpty)
+    }
+
+    @Test func waitChangesUseTheNewestFreshWordNotAnOlderMacOrKVM() throws {
+        let waiting = #"{"text":"a","done":false,"wait":{"state":"waiting","reason":"a review","since":1000}}"#
+        let ready = #"{"text":"a","done":false,"wait":{"state":"ready","reason":"review finished","since":2000}}"#
+        let fresh = try report("one", at: 4000, ask("x", changed: 3000, ready))
+        for reports in [
+            [fresh, try report("one", at: 1000, ask("x", changed: 3000, waiting))],
+            [fresh, try report("two", at: 2000, ask("x", changed: 3000, waiting))],
+            [fresh, try report("two", at: 9000, quiet: true, ask("x", changed: 9000, waiting))]
+        ] {
+            #expect(Wanted(reports).things[0].parts[0].wait?.state == "ready")
+            #expect(Wanted(reports.reversed()).things[0].parts[0].wait?.state == "ready")
+        }
+        let legacy = try report("one", at: 5000, ask("x", changed: 4000, open))
+        #expect(Wanted([legacy, fresh]).things[0].parts[0].wait == nil, "no old wait is borrowed into newer unknown data")
+        #expect(try Wanted([report("one", quiet: true, ask("x", waiting))]).things[0].group == .old)
+        for other in ["one", "z"] {
+            let conflict = try report(other, at: 4000, ask("x", changed: 3000, waiting))
+            for reports in [[fresh, conflict], [conflict, fresh]] {
+                #expect(Wanted(reports).things[0].parts[0].wait?.summary == "Wait state unknown: reports disagree about this wait")
+            }
+        }
+        let older = #"{"text":"a","done":false}"#, over = #"{"text":"a","done":false,"wait":null}"#
+        for (mac, at) in [("one", 4001.0), ("one", 4000), ("two", 4001)] {
+            #expect(Wanted([fresh, try report(mac, at: at, ask("x", changed: 3000, older))]).things[0].parts[0].wait?.state == "ready", "an older Mac or KVM can't say, which takes nothing back")
+        }
+        #expect(Wanted([fresh, try report("one", at: 4001, ask("x", changed: 3000, over))]).things[0].parts[0].wait == nil, "one that can say has said it is over")
+        for at in [4000.0, 4001] {
+            #expect(Wanted([fresh, try report("two", at: at, ask("x", changed: 3000, over))]).things[0].parts[0].wait?.state == "ready", "one Mac with none recorded takes nothing back from another")
+        }
+        let staleDuplicate = try report("one", at: 4000, quiet: true, ask("x", changed: 9000, waiting))
+        for reports in [[staleDuplicate, fresh], [fresh, staleDuplicate]] {
+            #expect(Wanted(reports).things[0].parts[0].wait?.state == "ready")
+        }
+    }
+
     /// Two Macs keep the same thing: the newest word on its parts, and whichever has one.
     @Test func putsTogetherWhatTwoMacsSay() throws {
         let done = #"{"text": "b", "done": true, "by": 8000}"#, seen = #"{"text": "b", "done": true, "at": 7000}"#
