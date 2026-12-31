@@ -718,7 +718,7 @@ test('an update makes the hourly job that runs it Interactive once its run has e
   }
 
   // One that never stops is left for the next hour, and a class somebody chose stays.
-  writePlist(f, HOUSE, oldUpdater(HOUSE));
+  writePlist(f, HOUSE, asReady(HOUSE));
   const busy = classedLaunchctl(f, [HOUSE], () => true);
   let slept = 0;
   reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl: busy.fn, sleep: (ms) => { slept += ms; }, wait: 10000 });
