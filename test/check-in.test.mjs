@@ -316,6 +316,27 @@ test("a Mac that can't find out says so: too slow, failed, or a daemon too busy 
   assert.equal(said({ status: null, error: failed('ENOENT') }), null, 'no Ouroboros here at all');
 });
 
+test("a missing ouro-v2 means the agent can't answer only where it answered before", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-gone-')), file = path.join(home, 'house-agent.json');
+  for (const f of ['ferry.ouro', 'gull.ouro']) fs.mkdirSync(path.join(home, 'AgentBundles', f), { recursive: true });
+  t.mock.method(console, 'error', () => {});
+  const up = (_, args) => ({ status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) });
+  const gone = () => ({ status: null, error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) });
+  const ask = (run, name = 'Ferry') => agentReport(name, { home, run, file })?.ready;
+  await watching(file, 'Ferry', []);
+  assert.equal(ask(gone), undefined, 'it never answered here');
+  assert.equal(ask(up), true);
+  await watching(file, 'Ferry', []); // each minute's check-in
+  assert.equal(ask(gone), false);
+  assert.equal(ask(gone, 'Gull'), undefined, 'the note is about Ferry');
+  fs.rmSync(path.join(home, 'AgentBundles', 'ferry.ouro'), { recursive: true });
+  assert.equal(ask(gone), undefined, 'the agent was taken off this Mac');
+  fs.mkdirSync(path.join(home, 'AgentBundles', 'ferry.ouro'));
+  await watching(file, 'Gull', []);
+  await watching(file, 'Ferry', []);
+  assert.equal(ask(gone), undefined, 'told to report another agent in between, it starts again');
+});
+
 test("the notices the Worker didn't send are saved, and a disk with no room stops nothing", (t) => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-held-')), 'held.json');
   keepHeld(file, [{ at: 0, agent: 'a', kind: 'unavailable' }]);
