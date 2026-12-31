@@ -356,15 +356,16 @@ test('sessions: one whose branch is gone here stays while the branch may have an
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-function commitAnswer(args, prsFor, mode = '') {
+function commitAnswer(args, prsFor, mode = '', owner = 'o/r', route = 'both') {
   const query = args.find((a) => a.startsWith('query='));
   const names = [...query.matchAll(/c(\d+): object\(oid: "([a-f0-9]{40})"\)/g)];
   const connection = (nodes) => ({ nodes, pageInfo: { hasNextPage: mode === 'full' } });
-  const repository = { nameWithOwner: 'o/r' }, data = { repository };
+  const repository = { id: 'R_fixture', nameWithOwner: owner }, data = { repository };
   for (const [, i, sha] of names) {
     const prs = prsFor(sha);
-    repository[`c${i}`] = prs === null ? null : { oid: sha, associatedPullRequests: connection(prs.filter((p) => !p.fork)) };
-    data[`s${i}`] = connection((prs || []).map((p) => ({ ...p, repository: { nameWithOwner: mode === 'other' ? 'o/other' : 'o/r' } })));
+    repository[`c${i}`] = prs === null ? null : { oid: sha, associatedPullRequests: connection(route === 'search' ? [] : prs.filter((p) => !p.fork)) };
+    const searched = owner === 'o/r' || args.includes(`q${i}=repo:${owner} is:pr ${sha}`);
+    data[`s${i}`] = connection((searched && route !== 'association' ? prs || [] : []).map((p) => ({ ...p, repository: { nameWithOwner: mode === 'other' ? 'o/other' : owner } })));
   }
   if (mode === 'missing') delete data.s0;
   if (mode === 'wrong') repository.c0.oid = 'f'.repeat(40);
@@ -436,18 +437,27 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
       try { return { status: 0, stdout: execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options }) }; }
       catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; }
     };
-    for (const scenario of ['refused', 'MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong']) {
+    const renamed = ['renamed-association', 'renamed-search', 'moved-search', 'current-search', 'renamed-open', 'renamed-fork', 'renamed-other', 'renamed-unknown', 'renamed-identity-down', 'renamed-identity-other'];
+    for (const scenario of ['refused', 'MERGED', 'CLOSED', 'OPEN', 'fork-open', 'diverged', 'dirty', 'used', 'missing', 'down', 'errors', 'full', 'other', 'wrong', ...renamed]) {
       const dir = path.join(root, scenario);
       refused = scenario === 'refused';
       g(repo, 'worktree', 'add', '-q', '--detach', dir, older);
       if (scenario === 'dirty') fs.writeFileSync(path.join(dir, 'unsaved'), 'keep');
       const logs = [];
-      const runGh = (args) => args[0] === 'pr' ? { status: 0, stdout: JSON.stringify(scenario === 'fork-open' ? [{ number: 7, state: 'CLOSED', headRefName: 'review', headRefOid: older }] : []) } : commitAnswer(args, () => [
-        { number: 7, state: scenario === 'OPEN' ? 'OPEN' : scenario === 'CLOSED' ? 'CLOSED' : 'MERGED', headRefName: 'review', headRefOid: scenario === 'diverged' ? main : head },
-        ...(scenario === 'fork-open' ? [{ number: 8, state: 'OPEN', headRefName: 'fork', headRefOid: head, fork: true }] : []),
-      ], scenario);
+      const owner = scenario === 'moved-search' ? 'new-owner/new' : renamed.includes(scenario) ? 'o/new' : 'o/r';
+      const runGh = (args) => {
+        if (args[0] === 'pr') return { status: 0, stdout: JSON.stringify(scenario === 'fork-open' ? [{ number: 7, state: 'CLOSED', headRefName: 'review', headRefOid: older }] : []) };
+        if (args[1] !== 'graphql') return { status: scenario === 'renamed-identity-down' ? 1 : 0, stdout: JSON.stringify({ full_name: scenario === 'renamed-identity-other' ? 'o/other' : owner, node_id: 'R_fixture' }) };
+        return commitAnswer(args, () => [
+          { number: 7, state: ['OPEN', 'renamed-open'].includes(scenario) ? 'OPEN' : scenario === 'CLOSED' ? 'CLOSED' : 'MERGED', headRefName: 'review', headRefOid: scenario === 'diverged' ? main : head },
+          ...(['fork-open', 'renamed-fork'].includes(scenario) ? [{ number: 8, state: 'OPEN', headRefName: 'fork', headRefOid: head, fork: true }] : []),
+        ], scenario === 'renamed-other' ? 'other' : scenario === 'renamed-unknown' ? 'missing' : scenario, owner, scenario.endsWith('association') ? 'association' : scenario.endsWith('search') ? 'search' : 'both');
+      };
+      const scenarioGit = (p, args, opts) => args[0] === 'remote' && scenario === 'current-search'
+        ? { status: 0, stdout: 'origin\thttps://github.com/o/new.git (fetch)' }
+        : git(p, args, opts);
       const d = realHygieneDeps({
-        home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, `state-${scenario}`), git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
+        home: root, copilotHome: path.join(root, '.copilot'), state: path.join(root, `state-${scenario}`), git: scenarioGit, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
         canon: (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p),
         q: async (sql) => sql.includes('JOIN workspaces') && scenario === 'used' ? [{ p: dir, sid: 'active' }] : [],
         open: () => false, quietSince: () => true, dirty: (p) => Boolean(g(p, 'status', '--porcelain')), protectedDirect: () => null, size: () => 0, drains: () => new Set(),
@@ -455,7 +465,7 @@ test('hygiene: older detached PR commits are removed with real git, but open, di
       });
       Object.assign(d, { cwdHeld: () => false, log: (entry) => logs.push(entry) });
       const result = await hygiene(HYGIENE, d, { now: NOW, dry: false });
-      const removed = scenario === 'MERGED' || scenario === 'CLOSED';
+      const removed = ['MERGED', 'CLOSED', 'renamed-association', 'renamed-search', 'moved-search', 'current-search'].includes(scenario);
       assert.equal(fs.existsSync(dir), !removed, scenario);
       assert.equal(result.worktrees.length, removed ? 1 : 0, scenario);
       if (removed) {
@@ -496,6 +506,62 @@ test('hygiene: many older PR commits share bounded requests and cached answers',
       assert.equal(result.worktrees.length, 45);
     }
     assert.deepEqual(calls, [10, 10, 10, 10, 5], '45 checkouts need five requests; the next pass reuses them');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('hygiene: an unanswerable commit retains only its checkout, not the other commits in a failed batch', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-poison-pr-')));
+  const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+  try {
+    const repo = path.join(root, 'code', 'r'), origin = path.join(root, 'origin.git');
+    g(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    g(root, 'clone', '-q', origin, repo);
+    fs.writeFileSync(path.join(repo, 'a'), 'main'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'main'); g(repo, 'push', '-q', 'origin', 'main');
+    g(repo, 'remote', 'set-head', 'origin', 'main'); g(repo, 'checkout', '-qb', 'review');
+    const shas = [];
+    for (let i = 0; i < 10; i++) {
+      fs.writeFileSync(path.join(repo, 'a'), `review ${i}`); g(repo, 'commit', '-qam', `review ${i}`);
+      shas.push(g(repo, 'rev-parse', 'HEAD'));
+    }
+    const head = shas.at(-1), poison = shas[4];
+    g(repo, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head');
+    g(repo, 'checkout', '-q', 'main'); g(repo, 'branch', '-D', 'review');
+    const git = (p, args, opts) => {
+      if (args[0] === 'remote') return { status: 0, stdout: 'origin\tgit@github.com:o/r.git (fetch)' };
+      try { return { status: 0, stdout: execFileSync('git', ['-C', p, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }) }; }
+      catch (e) { return { status: e.status ?? 1, stdout: String(e.stdout || '') }; }
+    };
+    for (const failure of ['down', 'errors', 'malformed']) {
+      const dirs = shas.map((sha, i) => {
+        const dir = path.join(root, `${failure}-${i}`);
+        g(repo, 'worktree', 'add', '-q', '--detach', dir, sha);
+        return dir;
+      });
+      const calls = [], state = path.join(root, `state-${failure}`);
+      const runGh = (args) => {
+        if (args[0] === 'pr') return { status: 0, stdout: '[]' };
+        const names = [...args.find((a) => a.startsWith('query=')).matchAll(/object\(oid: "([a-f0-9]{40})"\)/g)].map((m) => m[1]);
+        calls.push(names);
+        if (names.includes(poison)) return { status: failure === 'down' ? 1 : 0, stdout: failure === 'malformed' ? '{' : JSON.stringify({ errors: [{}] }) };
+        return commitAnswer(args, () => [{ number: 7, state: 'MERGED', headRefName: 'review', headRefOid: head }]);
+      };
+      const options = {
+        home: root, copilotHome: root, state, git, hung: new Set(), gitCommon: () => path.join(repo, '.git'), fetch: () => {}, runGh,
+        canon: (p) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p),
+        q: async () => [], open: () => false, quietSince: () => true, dirty: (p) => Boolean(g(p, 'status', '--porcelain')),
+        protectedDirect: () => null, size: () => 0, drains: () => new Set(), removalLog: () => {},
+        remove: (r, p) => git(r, ['worktree', 'remove', p]).status === 0,
+      };
+      for (let pass = 0; pass < 2; pass++) {
+        const d = realHygieneDeps(options); Object.assign(d, { cwdHeld: () => false });
+        const result = await hygiene(HYGIENE, d, { now: NOW, dry: false });
+        assert.equal(result.worktrees.length, pass === 0 ? 9 : 0, `${failure}: pass ${pass}`);
+        assert.deepEqual(dirs.filter((dir) => fs.existsSync(dir)), [dirs[4]], failure);
+      }
+      assert.equal(calls[0].length, 10, 'the first request reproduces the poisoned batch');
+      assert.ok(calls.length <= HYGIENE.branchGhLookups, 'isolation stays within the pass allowance');
+      g(repo, 'worktree', 'remove', dirs[4]);
+    }
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
