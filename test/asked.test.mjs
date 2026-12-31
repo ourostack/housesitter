@@ -67,7 +67,7 @@ test('leave that has run out or was answered is not waiting', () => {
   assert.deepEqual(asked(all({ leave }), { now: NOW }).report.leave, [{ id: 'l1', tool: 'shell', until: NOW + MIN }]);
 });
 
-test("it is read from ouro's own database and the newest card of the agent's desks", (t) => {
+test("it is read from ouro's own database and the newest card of the agent's desks", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-asked-')), bundle = path.join(home, 'AgentBundles', 'ada.ouro'), file = path.join(home, 'seen.json');
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const put = (f, text) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
@@ -76,7 +76,7 @@ test("it is read from ouro's own database and the newest card of the agent's des
   put(path.join(bundle, 'friends', 'o.json'), JSON.stringify(OWNER));
   card(path.join(bundle, 'desk'), 'processing', '2026-12-28T10:00:00Z');
   card(path.join(home, 'desk'), 'collaborating', '2026-12-29T10:00:00Z');
-  assert.throws(() => askedOf('ada', file, { home }), 'no database is not the same as nothing asked');
+  await assert.rejects(askedOf('ada', file, { home }), 'no database is not the same as nothing asked');
   fs.mkdirSync(path.join(bundle, 'state'));
   const sql = (v) => `'${JSON.stringify(v).replaceAll("'", "''")}'`;
   const made = spawnSync('/usr/bin/sqlite3', [path.join(bundle, 'state', 'ouro.db'), `create table obligations (body); create table scheduled_tasks (id, body); create table arc_records (kind, id, body); create table approvals (body); create table runtime_blobs (key, body); create table control_flags (name, value, changed_at_ms);
@@ -85,11 +85,11 @@ insert into scheduled_tasks values ('j1', ${sql(task({ status: 'watching', machi
 insert into arc_records values ('job_monitors', 'j1', '{"wakes":0,"max_wakes":2}');
 insert into runtime_blobs values ('machine', '"m1"');`], { encoding: 'utf8' });
   assert.equal(made.stderr, '');
-  const { asks } = askedOf('ada', file, { home, now: NOW });
+  const { asks } = await askedOf('ada', file, { home, now: NOW });
   assert.deepEqual(asks.map((a) => [a.id, a.words, a.waits, a.parts[1].who]), [['a1', "it's\ntwo lines", true, { now: false, next: null }]]);
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).looked, NOW);
   put(path.join(bundle, 'state', 'pause.json'), '{"paused":true,"at_ms":1}');
-  assert.equal(askedOf('ada', file, { home, now: NOW }).asks[0].parts[1].who, undefined, 'paused beside the database');
+  assert.equal((await askedOf('ada', file, { home, now: NOW })).asks[0].parts[1].who, undefined, 'paused beside the database');
 });
 
 test("only a KVM of the owner's own is told", async () => {

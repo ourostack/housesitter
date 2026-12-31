@@ -305,12 +305,12 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
 }
 
 /** Tells each KVM that is online; one row each: { kvm, ok, why }, with `house` when `rec.house` asked for it and, when `rec.takes`, `asked`, whether it is this Mac's owner's and takes what they asked its agent for (src/asked.mjs). One that fails never keeps the others from hearing. */
-export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
+export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked, wait = 20000 } = {}) {
   return Promise.all(kvms.filter((k) => k.online).map(async ({ kvm }) => {
     try {
       const body = rec.asked_from ? rec : { ...rec, kvms: kvms.map(({ silent, ...k }) => k) };
       const started = process.hrtime.bigint();
-      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+      const r = await fetchFn(`https://${kvm}:${PAGE_PORT}/api/check-in`, { method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(wait) });
       if (r.ok && (rec.house || rec.takes)) {
         const { house, asked } = await r.json();
         if (rec.takes && typeof asked === 'boolean') onAsked?.(kvm, asked, started);
@@ -319,7 +319,8 @@ export async function checkIn(rec, kvms, { fetchFn = fetch, onAsked } = {}) {
       if (r.ok) return { kvm, ok: true };
       if (rec.takes && [401, 403].includes(r.status)) onAsked?.(kvm, false, started);
       const why = (await r.json().catch(() => ({})))?.error || `HTTP ${r.status}`;
-      return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || (r.status === 400 && /^name:/.test(why))) ? { unanswered: true } : {}) };
+      const older = r.status === 400 && /^name:/.test(why); // it knows only the full check-in, so asking again is no use
+      return { kvm, ok: false, why, ...(rec.asked_from && (r.status >= 500 || older) ? { unanswered: true, older } : {}) };
     } catch (e) { return { kvm, ok: false, why: e.cause?.code || e.message, ...(rec.asked_from ? { unanswered: true } : {}) }; }
   }));
 }
