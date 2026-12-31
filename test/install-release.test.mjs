@@ -9,6 +9,19 @@ import { pathToFileURL } from 'node:url';
 
 const installed = process.env.RELEASE_PACKAGE;
 
+test('the website setup uses the README install command and includes status', { skip: !process.env.WEBSITE_PAGE }, () => {
+  const readme = fs.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  const page = fs.readFileSync(process.env.WEBSITE_PAGE, 'utf8');
+  const install = readme.match(/^npm install -g .*ourostack\/housesitter.*$/gm);
+  assert.equal(install?.length, 1, 'expected one README install command');
+  const block = page.match(/<pre\b[^>]*\bid="housesitter-install"[^>]*><code>([\s\S]*?)<\/code><\/pre>/);
+  assert.ok(block, 'website setup block not found');
+  const lines = block[1].split('\n').map((line) => line.trim());
+  assert.equal(lines.filter((line) => line.startsWith('npm install -g ')).length, 1);
+  assert.ok(lines.includes(install[0]), 'website install command differs from README');
+  assert.ok(lines.includes('housesitter status studio'), 'website setup must include housesitter status studio');
+});
+
 test('the README release adopts over an older KVM plugin', { skip: !installed }, async () => {
   const { adopt, defaultRefs, fakeDeps } = await import(pathToFileURL(path.join(installed, 'src/adopt.mjs')));
   const { PLUGIN_COMMAND } = await import(pathToFileURL(path.join(installed, 'src/kvm-plugin.mjs')));
