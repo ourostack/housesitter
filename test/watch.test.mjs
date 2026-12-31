@@ -3,6 +3,11 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { askRoutes, fresh, outboxAsk, plist, sendNtfy, sessionReport, stableNode, watchOnce } from '../src/watch.mjs';
 
 const T0 = Date.UTC(2026, 10, 9, 9, 0);
@@ -122,6 +127,57 @@ test('the LaunchAgent runs watch-kvm --once every minute', () => {
   assert.match(x, /<string>bot\.ouro\.housesitter\.watch-kvm\.mini<\/string>/);
   assert.match(x, /<string>watch-kvm<\/string><string>mini<\/string><string>--once<\/string><string>--silent-min<\/string><string>5<\/string>/);
   assert.match(x, /<key>StartInterval<\/key><integer>60<\/integer>/);
+});
+
+test('install refuses without a KVM route and tells the truth about notification settings', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-install-'));
+  const loader = `
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    child.spawnSync = (file, args) => {
+      if (file !== '/bin/launchctl') throw new Error('unexpected process');
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    syncBuiltinESMExports();
+    globalThis.fetch = () => { throw new Error('unexpected network request'); };`;
+  const cli = (mac, ...more) => {
+    const home = fs.mkdtempSync(path.join(root, 'home-'));
+    const config = path.join(home, 'config.json');
+    fs.writeFileSync(config, JSON.stringify({ macs: { studio: mac } }));
+    const result = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`,
+      fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'watch-kvm', 'studio', '--install', ...more], {
+      encoding: 'utf8', env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config, NO_COLOR: '1' },
+    });
+    return { ...result, agent: path.join(home, 'Library', 'LaunchAgents', 'bot.ouro.housesitter.watch-kvm.studio.plist') };
+  };
+  for (const mac of [{}, { kvm: { endpoints: [{ url: 'bad' }] } }]) {
+    const r = cli(mac);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /no.*(?:address|route).*adopt/i);
+    assert.equal(fs.existsSync(r.agent), false);
+  }
+  const kvm = { endpoints: [{ url: 'https://kvm.example.invalid' }] };
+  for (const mac of [
+    { kvm },
+    { kvm, notify: { kind: 'webhook', url: 'https://example.invalid/hook' } },
+    { kvm, notify: { kind: 'ntfy', url: 'not a URL' } },
+  ]) {
+    const r = cli(mac);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(r.agent), true);
+    assert.match(r.stdout, /(?:no|without).*ntfy/i);
+    assert.doesNotMatch(r.stdout, /one message if/);
+    const said = JSON.parse(cli(mac, '--json').stdout);
+    assert.deepEqual([said.tells, said.fix], [false, 'housesitter adopt studio --notify ntfy']);
+  }
+  for (const mac of [{ kvm, notify }, { outbox: { gist: 'fixture' }, notify }]) {
+    const r = cli(mac);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(r.agent), true);
+    assert.match(r.stdout, /silent for 5 min/);
+    assert.equal(JSON.parse(cli(mac, '--json').stdout).tells, true);
+    assert.doesNotMatch(r.stdout, /(?:no|without).*ntfy/i);
+  }
 });
 
 test('a gap in the Mac\'s own checks (asleep, restarting) is not the KVM\'s silence', async () => {

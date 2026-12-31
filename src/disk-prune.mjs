@@ -112,7 +112,10 @@ export const DP = {
   growRow: 1073741824, // a pass row names the roots whose growth since the last measurement is more than this
   gitRead: 60000, // every read-only git a pass spawns is killed after this; a git that did not answer is "unknown", and its worktree is kept
   gitRemove: 600000, // `git worktree remove` is given longer: it deletes a whole tree
-  agencyLogBudget: 5 * 60000, // the log stage (one fresh lsof per file, slow on a loaded Mac) ends after this, biggest logs first, so it cannot use the whole pass
+  agencyLogBudget: 5 * 60000, // the log stage starts no more logs after this, biggest logs first, so it cannot use the whole pass
+  agencyLogBatch: 200, // logs share a list of open files this many at a time: one lsof costs seconds on a loaded Mac
+  agencyLogSpare: 1073741824, // a batch's copies are swapped in early when less than this would stay free (half of what is free, on a fuller disk)
+  agencyLogLeftover: 3600000, // what another pass left beside a log is put right once that pass has ended, or after this: no pass runs that long
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildSearchBudget: 8 * 60000, // finding build output ends after this: with a thousand checkouts on a loaded Mac it took five minutes
@@ -612,19 +615,23 @@ export async function pass(opts, deps, say = () => {}) {
     if (retained.ghCache) out(`${opts.dry_run ? 'would remove' : 'removed'} gh cache entries older than 24 h: ${gib(retained.ghCache)}`);
     // Closed Agency logs: gzipped in place (CRC-checked, mode and mtime kept), never deleted. Only *.log one level down, quiet for a day and not open.
     await timed('agency logs', async () => {
-      let files = 0, skipped = 0;
-      const stageEnd = Date.now() + t.agencyLogBudget;
-      for (const f of (deps.agencyLogs?.(now - t.agencyLogQuiet) || []).sort((a, b) => b.size - a.size)) {
-        if (late()) break;
-        if (Date.now() > stageEnd) { skipped++; continue; }
-        // gzipLog checks fresh itself; the extra scan is only for a dry run, which does not call it.
-        if (opts.dry_run && isOpen(f.path)) continue;
-        let saved = f.size;
-        if (!opts.dry_run) { try { saved = deps.gzipLog(f.path); } catch (e) { out(`could not compress log ${f.path}: ${e.message}`); continue; } }
-        retained.agencyLogs += saved; files++;
+      const stageEnd = Date.now() + t.agencyLogBudget, stop = () => late() || Date.now() > stageEnd;
+      if (!opts.dry_run) deps.tidyLogs?.(Date.now() - t.agencyLogLeftover);
+      const logs = (deps.agencyLogs?.(now - t.agencyLogQuiet) || []).sort((a, b) => b.size - a.size);
+      let files = 0, next = 0, waiting = 0, unanswered = false;
+      while (next < logs.length && !unanswered && !stop()) {
+        const batch = logs.slice(next, next += t.agencyLogBatch);
+        const done = deps.gzipLogs(batch.map((f) => f.path), { dry: Boolean(opts.dry_run), stop });
+        for (const f of batch) {
+          const r = done.get(f.path);
+          if (r.waiting) { waiting++; unanswered ||= r.unanswered; continue; }
+          if (r.error) { if (!opts.dry_run) out(`could not compress log ${f.path}: ${r.error}`); continue; }
+          retained.agencyLogs += r.saved ?? f.size; files++;
+        }
       }
+      waiting += logs.length - next;
       if (files) out(`${opts.dry_run ? 'would compress' : 'compressed'} ${files} closed Agency log(s): ${gib(retained.agencyLogs)}`);
-      if (skipped) out(`Agency log stage ended after ${Math.round(t.agencyLogBudget / 60000)} min; ${skipped} log(s) wait for the next pass`);
+      if (waiting) out(`Agency log stage ${unanswered ? 'ended because lsof did not say which logs are open' : 'ran out of time'}; ${waiting} log(s) wait for the next pass`);
     });
     retainedTotal = retained.archivedFiles + retained.ghCache + retained.agencyLogs;
     if (retainedTotal) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(retainedTotal)} of agent storage (archived files/ ${gib(retained.archivedFiles)}, gh cache ${gib(retained.ghCache)}, Agency logs ${gib(retained.agencyLogs)})`);
@@ -1818,6 +1825,17 @@ export function realOpenFresh(p, { until = Infinity, checkedFile = false, strict
   const pids = [...r.stdout.matchAll(/^p(\d+)$/gm)].map((m) => Number(m[1]));
   return pids.length ? pids : r.status !== 1 || Boolean(r.stdout.trim() || String(r.stderr || '').trim());
 }
+const inode = (p) => String(fs.statSync(p, { bigint: true }).ino);
+// One fresh lsof for all of these files, as a test for "is this one open?". It compares inodes, so a file opened under another name
+// counts. Null when lsof gives no clear answer: then any of them may be open.
+export function realOpenAmong(files) {
+  const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'pi', '--', ...files], { encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || ![0, 1].includes(r.status) || r.stderr.trim()) return null;
+  const open = new Set([...r.stdout.matchAll(/^i(\d+)$/gm)].map((m) => m[1]));
+  // Status 1 only says that some file on the list isn't open.
+  if (!open.size && (r.status === 0 || r.stdout.trim())) return null;
+  return (p) => { try { return open.has(inode(p)); } catch { return true; } };
+}
 // One lsof of every file open and folder worked in, as a test for "is anything under p open?": each path and every folder above it, so
 // a lookup is one read. A failed or empty listing counts everything as open. With `ignoreHardLinks` (for Chromium code-sign clones,
 // which hard-link the browser's main executable to /Applications), an open file with more than one link is ignored: removing one link
@@ -1846,7 +1864,35 @@ export function realUserTmp(ask = () => sh('/usr/bin/getconf', ['DARWIN_USER_TEM
   } catch { return null; }
 }
 
-export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], colimaJobDirs = [path.join(home, 'Library', 'LaunchAgents'), '/Library/LaunchAgents', '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'], readColimaPlist = readColimaJob, ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home, '.copilot'), state = stateDir(home), volume = '/System/Volumes/Data', env = process.env, extraProtected = [], colimaJobDirs = [path.join(home, 'Library', 'LaunchAgents'), '/Library/LaunchAgents', '/Library/LaunchDaemons', '/System/Library/LaunchAgents', '/System/Library/LaunchDaemons'], readColimaPlist = readColimaJob, ghPath = null, gitPath = '/usr/bin/git', gitMs = {}, keepIgnored = false, openFresh = realOpenFresh, openAmong = realOpenAmong, freeBytes = (p) => { const v = fs.statfsSync(p); return v.bavail * v.bsize; }, sessionProbe = realSessionProbe, sharedTmp = '/private/tmp', claudeTmp = `${sharedTmp}/claude-${process.getuid?.()}`, userTmp = home === os.userInfo().homedir ? realUserTmp() : null, tempRoots = home === os.userInfo().homedir ? [sharedTmp, userTmp].filter(Boolean) : [], repoRoots = ['code', 'Projects', 'orca/workspaces'].map((d) => path.join(home, d)), laneHome = path.join(home, '.lane'), laneRoots = [...(home === os.homedir() ? ['/Volumes/LaneWork/work'] : []), path.join(laneHome, 'work'), path.join(laneHome, 'work.noindex')] } = {}) {
+  // A log moved aside goes back to its name, or to one beside it when a newer log took that. A .gz goes only when it holds the same text.
+  const putLogBack = (aside) => {
+    const [, log, tag] = aside.match(/^(.*)\.log\.(\d+-\d+)\.aside$/), ino = inode(aside), gz = `${log}.log.gz`;
+    let copied = false;
+    try { copied = zlib.gunzipSync(fs.readFileSync(gz)).equals(fs.readFileSync(aside)); } catch { /* none, or not ours */ }
+    if (copied) fs.unlinkSync(gz);
+    for (let i = 0; ; i++) {
+      const name = `${log}${i ? `.${tag}` : ''}${i > 1 ? `-${i}` : ''}.log`;
+      if (fs.existsSync(name) && inode(name) === ino) break; // an earlier try got this far
+      if (fs.existsSync(`${name}.gz`)) continue;
+      try { fs.linkSync(aside, name); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    }
+    fs.unlinkSync(aside);
+  };
+  const agencyLogFiles = (name) => {
+    const root = path.join(home, '.local', 'agency', 'logs'), found = [];
+    let dirs; try { dirs = fs.readdirSync(root, { withFileTypes: true }); } catch { return found; }
+    for (const d of dirs) {
+      if (!d.isDirectory()) continue;
+      let ents; try { ents = fs.readdirSync(path.join(root, d.name), { withFileTypes: true }); } catch { continue; }
+      for (const e of ents) {
+        if (!e.isFile() || !name.test(e.name)) continue;
+        const f = path.join(root, d.name, e.name);
+        try { found.push({ path: f, st: fs.statSync(f) }); } catch { /* gone */ }
+      }
+    }
+    return found;
+  };
   const base = realDeps({ copilotHome, state });
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -2491,46 +2537,95 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     // Files in gh's HTTP response cache (~/.cache/gh/<00..ff>/...) last changed before `cutoff` (ms since the epoch).
     // *.log files one level under ~/.local/agency/logs/<session>/ last changed before `cutoff`.
-    agencyLogs: (cutoff) => {
-      const root = path.join(home, '.local', 'agency', 'logs'), out = [];
-      let dirs; try { dirs = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
-      for (const d of dirs) {
-        if (!d.isDirectory()) continue;
-        let ents; try { ents = fs.readdirSync(path.join(root, d.name), { withFileTypes: true }); } catch { continue; }
-        for (const e of ents) {
-          if (!e.isFile() || !e.name.endsWith('.log')) continue;
-          const f = path.join(root, d.name, e.name);
-          try { const st = fs.statSync(f); if (st.mtimeMs < cutoff && st.size > 0) out.push({ path: f, size: st.blocks * 512 }); } catch { /* gone */ }
-        }
+    agencyLogs: (cutoff) => agencyLogFiles(/\.log$/).filter(({ st }) => st.mtimeMs < cutoff && st.size > 0).map(({ path: f, st }) => ({ path: f, size: st.blocks * 512 })),
+    // What a killed pass left beside a log: a half-made copy goes, and a log it had moved aside goes back. The name says when and by
+    // which process it was made; one from before `cutoff` is left over even when a process has that number.
+    tidyLogs: (cutoff) => {
+      const running = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+      for (const { path: f } of agencyLogFiles(/\.log\.(gz\.\d+-\d+\.tmp|\d+-\d+\.aside)$/)) {
+        const [, at, pid] = f.match(/\.(\d+)-(\d+)\.(?:tmp|aside)$/).map(Number);
+        if (at >= cutoff && running(pid)) continue;
+        try { if (f.endsWith('.tmp')) fs.unlinkSync(f); else putLogBack(f); } catch { /* next pass */ }
       }
-      return out;
     },
-    // Gzip a log next to itself, check the copy reads back byte for byte, keep mode and mtime, then drop the original. Returns bytes saved.
-    gzipLog: (f) => {
-      const same = (x, y) => x.ino === y.ino && x.size === y.size && x.mtimeMs === y.mtimeMs && x.ctimeMs === y.ctimeMs;
-      const gz = `${f}.gz`, tmp = `${f}.gz.${process.pid}.tmp`;
-      if (openFresh(f)) throw new Error('a process has it open');
-      const st = fs.statSync(f), data = fs.readFileSync(f);
-      if (!st.isFile() || data.length !== st.size) throw new Error('it changed while reading');
-      if (fs.existsSync(gz)) throw new Error('a .gz already exists');
-      fs.writeFileSync(tmp, zlib.gzipSync(data), { mode: st.mode & 0o777, flag: 'wx' });
-      let linked = false;
+    // Gzip each log next to itself, check the copy reads back byte for byte, keep mode and mtime, then drop the original. One lsof is
+    // shared by all of them before they are read, and one by each round of swaps. Returns a Map from path to { saved } (bytes),
+    // { error }, or { waiting } for a log left to the next pass; with `unanswered` when lsof couldn't say what is open.
+    gzipLogs: (files, { dry = false, stop = () => false } = {}) => {
+      const same = (x, y) => x.ino === y.ino && x.size === y.size && x.mtimeMs === y.mtimeMs;
+      const result = new Map(), OPEN = 'a process has it open', round = [], tag = `${Date.now()}-${process.pid}`;
+      let unanswered = false, roomAtStart = 0;
+      const attempt = (f, fn) => { try { fn(); } catch (e) { result.set(f, { error: e.message }); } };
+      const pending = () => files.filter((f) => !result.has(f));
+      const drop = (p) => { try { fs.unlinkSync(p); } catch { /* gone */ } };
+      // lsof gives no clear answer about a list with a file that has just been deleted, so it is asked again without that file.
+      const ask = (paths) => {
+        for (let i = 0; i < 3; i++) {
+          const there = paths.filter((p) => fs.existsSync(p));
+          if (!there.length) return () => true;
+          const isOpen = openAmong(there);
+          if (isOpen || there.every((p) => fs.existsSync(p))) return isOpen;
+        }
+        return null;
+      };
+      // Each log is moved aside before lsof is asked. From then on nobody can open it by its name, so whoever could still write to it
+      // is on that list, and whoever wrote and left has changed its size or mtime.
+      const swap = () => {
+        const moved = [];
+        for (const { f, tmp, st } of round) {
+          if (!result.has(f)) attempt(f, () => {
+            const aside = `${f}.${tag}.aside`;
+            if (!same(st, fs.statSync(f))) throw new Error('it changed while compressing');
+            fs.renameSync(f, aside);
+            moved.push({ f, tmp, aside, st });
+          });
+        }
+        const isOpen = moved.length ? ask(moved.map((m) => m.aside)) : () => true;
+        unanswered ||= !isOpen;
+        for (const { f, tmp, aside, st } of moved) attempt(f, () => {
+          const gz = `${f}.gz`;
+          try {
+            if (!isOpen) { putLogBack(aside); return; }
+            const now = fs.statSync(aside);
+            if (isOpen(aside)) throw new Error(OPEN);
+            if (!same(st, now)) throw new Error('it changed while installing the copy');
+            fs.linkSync(tmp, gz); // fails if a .gz appeared meanwhile: nothing is overwritten
+          } catch (e) { if (fs.existsSync(aside)) putLogBack(aside); throw e; }
+          fs.unlinkSync(aside);
+          result.set(f, { saved: Math.max(0, st.blocks * 512 - fs.statSync(gz).blocks * 512) });
+        });
+        for (const { tmp } of round.splice(0)) drop(tmp);
+      };
+
+      for (const f of files) attempt(f, () => { fs.statSync(f); if (fs.existsSync(`${f}.gz`)) throw new Error('a .gz already exists'); });
+      const before = pending().length ? ask(pending()) : () => true;
+      unanswered = !before;
+      if (before) for (const f of pending()) if (before(f)) result.set(f, { error: OPEN });
+      if (dry && before) for (const f of pending()) result.set(f, {});
       try {
-        if (!zlib.gunzipSync(fs.readFileSync(tmp)).equals(data)) throw new Error('the compressed copy did not read back identically');
-        fs.utimesSync(tmp, st.atime, st.mtime);
-        // The open check comes first and the source is re-read after it: a writer that finished during the scan shows as a changed file.
-        if (openFresh(f)) throw new Error('a process has it open');
-        if (!same(st, fs.statSync(f))) throw new Error('it changed while compressing');
-        fs.linkSync(tmp, gz); linked = true; // fails if a .gz appeared meanwhile: nothing is overwritten
-        if (!same(st, fs.statSync(f))) throw new Error('it changed while installing the copy');
-      } catch (e) {
-        if (linked) { try { fs.unlinkSync(gz); } catch { /* gone */ } }
-        try { fs.unlinkSync(tmp); } catch { /* gone */ }
-        throw e;
-      }
-      fs.unlinkSync(tmp);
-      fs.unlinkSync(f);
-      return Math.max(0, st.blocks * 512 - fs.statSync(gz).blocks * 512);
+        for (const f of unanswered ? [] : pending()) {
+          if (stop() || unanswered) break;
+          attempt(f, () => {
+            const tmp = `${f}.gz.${tag}.tmp`, st = fs.statSync(f), data = fs.readFileSync(f);
+            if (!st.isFile() || data.length !== st.size) throw new Error('it changed while reading');
+            const packed = zlib.gzipSync(data);
+            if (round.length && freeBytes(path.dirname(f)) - packed.length < Math.min(DP.agencyLogSpare, roomAtStart / 2)) swap();
+            if (unanswered) return;
+            const room = freeBytes(path.dirname(f));
+            if (room - packed.length < 1048576) throw new Error('there is no room for its copy');
+            if (!round.length) roomAtStart = room;
+            round.push({ f, tmp, st });
+            try {
+              fs.writeFileSync(tmp, packed, { mode: st.mode & 0o777, flag: 'wx', flush: true });
+              if (!zlib.gunzipSync(fs.readFileSync(tmp)).equals(data)) throw new Error('the compressed copy did not read back identically');
+              fs.utimesSync(tmp, st.atime, st.mtime);
+            } catch (e) { drop(tmp); throw e; }
+          });
+        }
+        swap();
+      } finally { for (const { tmp } of round) drop(tmp); }
+      for (const f of pending()) result.set(f, { waiting: true, unanswered });
+      return result;
     },
     openFresh,
     openSnapshot: realOpenSnapshot,
