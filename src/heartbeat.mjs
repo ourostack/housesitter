@@ -356,7 +356,7 @@ export async function pass(opts, deps, say = () => {}) {
       const r = await restart({ ...opts, app, takeover: intent }, deps, out);
       if (r.retry) return { action: 'hold', code: 'restart-running' };
       if (r.failed?.stage === 'verify') await deps.tell(`The planned restart of the Copilot app failed verification: ${r.failed.why}. Read the report with housesitter restart-copilot --status.`);
-      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume, r.left_alone, r.held)}` : ''}.${r.ok ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
+      else if (!r.failed) await deps.tell(`I finished the planned restart of the Copilot app${r.resume ? `: ${sessionsText(r.resume, r.left_alone, r.held)}` : ''}.${r.unchecked ? ` What changed in ${r.unchecked.length === 1 ? 'one place' : `${r.unchecked.length} places`} may be a session's own work or the restart's, and could not be checked.` : ''}${r.ok && !r.unchecked ? '' : ' Read the report with housesitter restart-copilot --status.'}`);
       save({ app: null, bad: null });
       return { ...r, action: r.kind };
     }

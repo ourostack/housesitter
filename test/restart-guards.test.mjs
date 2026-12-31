@@ -283,7 +283,7 @@ function made(t, { trees, automations = [], sessions = [SID, P] }) {
   const w = { trees, automations, turns: {}, clock: at('01:00'), told: [], answers: [] };
   const deps = {
     restartDir: dir, now: () => w.clock, tell: async (text) => { w.told.push(text); const a = w.answers.shift(); if (a instanceof Error) throw a; return a ?? { ok: true }; },
-    history: (id) => ({ lines: (w.turns[id] || []).map((x) => JSON.stringify({ type: 'assistant.turn_start', timestamp: new Date(at(x)).toISOString() })) }),
+    history: (id) => ({ lines: (w.turns[id] || []).map((x) => (typeof x === 'string' ? ['assistant.turn_start', x] : x)).map(([type, time, data = {}]) => JSON.stringify({ type, data, timestamp: new Date(at(time)).toISOString() })) }),
     sql: async () => w.automations.map((a) => ({ ...a, paused: a.paused ? 1 : 0 })),
     restartSnapshot: async () => ({ at: new Date(w.clock).toISOString(), sessions: sessions.map((id) => ({ id })), trees: structuredClone(w.trees), automations: structuredClone(w.automations) }),
   };
@@ -386,8 +386,27 @@ test('a schedule its session removed, paused or finished is not the restart\'s d
     assert.equal((await own.check(undefined, () => { own.turns[SID] = ['01:03']; own.automations = after; })).ok, true);
     const lost = made(t, { trees: {}, automations: [one] });
     assert.equal((await lost.check(() => { lost.automations = after; }, () => { lost.turns[SID] = ['01:03']; })).problems.length, 1);
-    const none = made(t, { trees: {}, automations: [one] });
-    assert.equal((await none.check(undefined, () => { none.automations = after; })).problems.length, 1);
+    const person = made(t, { trees: {}, automations: [one] });
+    assert.equal((await person.check(undefined, () => { person.automations = after; })).ok, true, 'it had come back, so somebody changed it in the app');
+    const blind = made(t, { trees: {}, automations: [one] });
+    assert.equal((await blind.check(undefined, () => { blind.automations = after; }, { blind: true })).problems.length, 1);
+    const owned = made(t, { trees: {}, automations: [{ ...one, owner_session_id: P }] });
+    const v = await owned.check(() => { owned.turns[P] = ['01:00:30']; owned.automations = after; });
+    assert.deepEqual([v.ok, v.unchecked.length], [true, 1], 'the session that made it was still at work');
+  }
+});
+
+test('a command or shell under way at the quit can explain a change even if its end was never written (#2032)', async (t) => {
+  const start = (time, toolName, args = {}) => ['tool.execution_start', time, { toolCallId: 'c1', toolName, arguments: args }];
+  const end = (time, content = 'done') => ['tool.execution_complete', time, { toolCallId: 'c1', success: true, result: content }];
+  const shell = [['user.message', '00:49', { content: 'go' }], ['assistant.turn_start', '00:49'], start('00:50', 'bash', { command: 'make', mode: 'async', shellId: 's1' }), end('00:50', 'shellId: s1'), ['assistant.message', '00:51', { content: 'Started.' }], ['assistant.turn_end', '00:51']];
+  for (const [history, ok] of [[[start('00:59:55', 'bash')], true], [shell, true], [[start('00:58', 'bash'), end('00:59')], false], [[], false]]) {
+    for (const later of [[], ['01:03']]) {
+      const w = made(t, { trees: { [SID]: tree('main') } });
+      w.turns[SID] = history;
+      const v = await w.check(() => { w.trees[SID] = tree('other'); }, () => { w.turns[SID] = [...history, ...later]; });
+      assert.deepEqual([v.ok, v.unchecked?.length], ok ? [true, 1] : [false, undefined], JSON.stringify([history.at(-1), later]));
+    }
   }
 });
 

@@ -375,7 +375,7 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
       const g = r.path ? git(r.path) : null;
       if (g) trees[r.id] = g;
     }
-    const automations = (await app.sql('SELECT id, session_id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => ({ ...a, paused: Boolean(a.paused) }));
+    const automations = (await app.sql('SELECT id, session_id, owner_session_id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => ({ ...a, paused: Boolean(a.paused) }));
     let drafts = null;
     try { drafts = draftsOf(localStorage()); } catch { drafts = null; }
     let archived = [];
@@ -388,17 +388,22 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
 const TREE = new Set(['branch-changed', 'files-changed', 'worktree-missing']);
 const SCHEDULE = new Set(['schedule-missing', 'schedule-paused', 'schedule-unarmed']);
 const DID = /"type":"(?:assistant\.turn_start|tool\.execution_(?:start|complete))"/;
-const workedSince = (lines, since) => lines.some((l) => l && DID.test(l.slice(0, 80)) && Date.parse(parse(l)?.timestamp || '') > since);
+// At work after `since`, or with a command, shell or background agent under way then: the app closing can cut off its last word.
+function workedSince(lines, since) {
+  if (lines.some((l) => l && DID.test(l.slice(0, 80)) && Date.parse(parse(l)?.timestamp || '') > since)) return true;
+  const then = lines.slice(0, lines.findLastIndex((l) => l && Date.parse(parse(l)?.timestamp || '') <= since) + 1);
+  return openRequests(then).tools.length > 0 || backgroundOf(then).length > 0;
+}
 
 // Compare a snapshot with the one at the quit. Sessions switch branches, edit files and change their schedules, so each such
-// difference says whether its session `worked` since the first snapshot: one in the same folder, or the schedule's owner. Asked
+// difference says whether its session `worked` since the first snapshot: one in the same folder, or one the schedule wakes or that made it. Asked
 // right after the snapshot, so no work behind a change is missed.
 function look(deps, before, after, restartedAt) {
   const since = Date.parse(before.at), seen = new Map();
   const did = (id) => { if (!seen.has(id)) seen.set(id, workedSince(deps.history(id).lines, since)); return seen.get(id); };
-  const owner = new Map((before.automations || []).map((a) => [a.id, a.session_id]));
+  const owners = new Map((before.automations || []).map((a) => [a.id, [a.session_id, a.owner_session_id].filter(Boolean)]));
   const inFolder = (dir) => [before, after].flatMap((s) => Object.entries(s.trees || {})).filter(([, t]) => t.path === dir).map(([id]) => id);
-  const worked = (p) => (p.schedule ? [owner.get(p.schedule)].filter(Boolean) : [p.session, ...inFolder(before.trees[p.session].path)]).some(did);
+  const worked = (p) => (p.schedule ? owners.get(p.schedule) : [p.session, ...inFolder(before.trees[p.session].path)]).some(did);
   const cmp = compareStates(before, after, { restartedAt });
   const own = cmp.problems.filter((p) => TREE.has(p.what) || SCHEDULE.has(p.what));
   return { cmp, worked, own, others: cmp.problems.filter((p) => !own.includes(p)) };
@@ -419,6 +424,7 @@ export async function beforeResumes(deps, started, restartedAt) {
 
 // What the restart did, and what can't be told from the sessions' own work. With no work, every difference is the restart's. With
 // work, the look before the resumes decides: what was already lost then still is a problem, even if a worktree looks right again.
+// A schedule that look found in order came back, so whoever changed it later, a person in the app included, meant to.
 function judge({ own, worked }, early, before, after) {
   const problems = [], unchecked = [];
   const key = (p) => p.schedule || p.session;
@@ -426,6 +432,7 @@ function judge({ own, worked }, early, before, after) {
   for (const k of new Set([...own, ...(early || [])].map(key))) {
     const now = own.filter((p) => key(p) === k), then = (early || []).filter((p) => key(p) === k), one = now[0] || then[0];
     if (archived.has(one.schedule ? owner.get(k) : k)) continue;
+    if (one.schedule && early && !then.length) continue;
     if (!worked(one)) { problems.push(...now); continue; }
     // A worktree that is back was only not listed yet, and so is a schedule.
     const lost = then.filter((p) => !p.worked && (p.schedule ? now.length : p.what !== 'worktree-missing' || !after.trees?.[k]));

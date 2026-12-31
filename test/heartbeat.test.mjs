@@ -572,6 +572,21 @@ test('a missing session fails planned verification even when all requested turns
   assert.equal(record.verified.problems[0].what, 'session-missing');
 });
 
+test('the message after a planned restart says when a change could not be checked, and only then (#2032)', { skip }, async (t) => {
+  for (const branch of ['main', 'other']) {
+    const w = await interrupted(t);
+    const file = path.join(w.deps.state, 'restart-quit-state.json');
+    const tree = (b) => ({ [A]: { path: '/x', branch: b, status: 's' } });
+    // Everything in the history came after this snapshot, so its session was at work.
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), at: '2000-01-01T00:00:00Z', trees: tree('main') }));
+    w.deps.restartSnapshot = async () => ({ at: new Date().toISOString(), sessions: [{ id: A }], trees: tree(branch) });
+    const r = await w.beat(0);
+    assert.equal(r.ok, true);
+    const said = w.told.find((x) => /I finished the planned restart/.test(x));
+    assert.equal(/could not be checked\. Read the report with .*--status/.test(said), branch === 'other', said);
+  }
+});
+
 test('a stopped runner that never got the app to exit leaves no intent for a later crash', { skip }, async (t) => {
   const w = await interrupted(t);
   w.procs = [{ pid: 100, ppid: 1, command: `${BUNDLE}/Contents/MacOS/fake` }];
