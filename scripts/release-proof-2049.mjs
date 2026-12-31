@@ -150,7 +150,7 @@ const exists=fs.existsSync;
 fs.existsSync=(p)=>String(p).endsWith('/tailscale') ? p==='/usr/local/bin/tailscale' : exists(p);
 child.spawnSync=(file,args)=>{
  fs.appendFileSync(process.env.PROOF_CALLS,JSON.stringify({file,args})+'\\n');
- if(file==='/bin/launchctl') return {status:0,stdout:'',stderr:''};
+ if(file==='/bin/launchctl') return {status:args[0]==='print'?113:0,stdout:'',stderr:''};
  if(String(file).endsWith('/tailscale')) return {status:0,stdout:JSON.stringify({Self:{HostName:'synthetic-mac',DNSName:'synthetic-mac.example.invalid.'},Peer:{}}),stderr:''};
  throw new Error('unexpected child process: '+file);
 };
@@ -158,20 +158,21 @@ child.execFileSync=(file,args)=>{ if(file==='/bin/launchctl') return ''; throw n
 child.spawn=()=>{throw new Error('unexpected asynchronous process')};
 globalThis.fetch=()=>{throw new Error('network is forbidden in this comparison')};
 syncBuiltinESMExports();`;
-  const run = (name, args, { mac, setup } = {}) => {
-    const home = fs.mkdtempSync(path.join(root, 'cli-')), calls = path.join(home, 'calls.jsonl');
+  const run = (name, args, { mac, setup, existingHome } = {}) => {
+    const home = existingHome || fs.mkdtempSync(path.join(root, 'cli-')), calls = path.join(home, 'calls.jsonl');
     fs.writeFileSync(calls, '');
     const config = path.join(home, 'config.json');
     if (mac !== undefined) fs.writeFileSync(config, JSON.stringify({ macs: { studio: mac } }));
-    if (setup) setup(home);
+    const cleanup = setup?.(home);
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preloader)}`, path.join(pkg, 'bin', 'housesitter.mjs'), ...args], {
       encoding: 'utf8', timeout: 60000,
       env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), HOUSESITTER_CONFIG: mac !== undefined ? config : path.join(home, '.config', 'housesitter', 'config.json'), PROOF_CALLS: calls, NO_COLOR: '1' },
     });
     const answer = { case: name, status: r.status, stdout: r.stdout, stderr: r.stderr, calls: fs.readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse), agentExists: fs.existsSync(path.join(home, 'Library', 'LaunchAgents', 'bot.ouro.housesitter.watch-kvm.studio.plist')), stateExists: fs.existsSync(path.join(home, '.config', 'housesitter')) };
+    if (cleanup) cleanup();
     record(answer);
     assert.equal(r.error, undefined);
-    return answer;
+    return { ...answer, home };
   };
   for (const json of [false, true]) {
     const r = run(`first-uninstall${json ? '-json' : ''}`, ['fleet', 'check-in', '--uninstall', ...(json ? ['--json'] : [])]);
@@ -181,11 +182,26 @@ syncBuiltinESMExports();`;
     } else {
       assert.equal(r.status, 0, r.stderr);
       assert.equal(r.stateExists, false);
-      assert.equal(r.calls.length, 0);
+      assert.equal(r.calls.filter((c) => c.args[0] !== 'print').length, 0);
       if (json) assert.equal(JSON.parse(r.stdout).nothing_installed, true);
       else assert.match(r.stdout, /Nothing to uninstall/i);
     }
+    const again = run(`repeat-uninstall${json ? '-json' : ''}`, ['fleet', 'check-in', '--uninstall', ...(json ? ['--json'] : [])], { existingHome: r.home });
+    assert.equal(again.status, version === '0.6.311' ? 1 : 0, again.stderr);
   }
+  const unreadable = run('uninstall-unreadable-settings', ['fleet', 'check-in', '--uninstall'], { setup(home) {
+    const dir = path.join(home, '.config', 'housesitter');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.chmodSync(dir, 0);
+    return () => fs.chmodSync(dir, 0o700);
+  } });
+  assert.equal(unreadable.status, 1);
+  assert.doesNotMatch(unreadable.stdout, /Nothing to uninstall/);
+  const existing = run('uninstall-existing-settings', ['fleet', 'check-in', '--uninstall', '--json'], { setup(home) {
+    fs.mkdirSync(path.join(home, '.config', 'housesitter'), { recursive: true });
+  } });
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.notEqual(JSON.parse(existing.stdout).nothing_installed, true);
   const kvm = { endpoints: [{ url: 'https://kvm.example.invalid' }] };
   const notify = { kind: 'ntfy', url: 'https://ntfy.example.invalid/synthetic' };
   for (const [name, mac] of [['no-kvm', {}], ['bad-kvm', { kvm: { endpoints: [{ url: 'bad' }] } }], ['no-notify', { kvm }], ['bad-notify', { kvm, notify: { kind: 'ntfy', url: 'not a URL' } }], ['with-notify', { kvm, notify }], ['outbox-only', { outbox: { gist: 'synthetic' }, notify }]]) {
@@ -208,6 +224,11 @@ syncBuiltinESMExports();`;
           assert.match(r.stdout, /(?:no|without).*ntfy/i);
           assert.doesNotMatch(r.stdout, /one message if/);
         }
+      }
+      if (r.agentExists && !json) {
+        const removed = run(`uninstall-watch-${name}`, ['watch-kvm', 'studio', '--uninstall'], { existingHome: r.home, mac });
+        assert.equal(removed.status, 0, removed.stderr);
+        assert.equal(removed.agentExists, false);
       }
     }
   }
