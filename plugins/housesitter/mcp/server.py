@@ -641,6 +641,38 @@ def sitter_heartbeat(now=None):
             "state": st.get("state") if isinstance(st, dict) else None, "screen": ((st.get("obs") or {}).get("screen") if isinstance(st, dict) else None)}
 
 
+def house_card(a):
+    """One card in the desk's `house` track, in the form Desk writes and page.py's own_work reads. Desk's own server takes about 190 MB,
+    more than this KVM has to spare beside the sitter."""
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", a["id"]):
+        raise ValueError("id must be lowercase words with hyphens, like made-room-for-records")
+    said = {k: " ".join(a.get(k, "").split()) for k in ("title", "why", "needs", "note")}
+    if not said["title"] or not said["why"]:
+        raise ValueError("title and why need words")
+    if a["state"] == "waiting" and not said["needs"]:
+        raise ValueError("a card that waits needs `needs`: what the person has to do")
+    state = os.environ.get("HOUSESITTER_AGENT_STATE") or "/userdata/ouro/home/AgentBundles/Housesitter.ouro/state"
+    path = os.path.join(os.path.dirname(state.rstrip("/")), "desk", "house", a["id"], "task.md")
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = f.read()
+        began, notes = re.search(r"^created: *'?([^'\n]+)", old, re.M)[1], re.findall(r"^- .*$", old, re.M)
+    except (OSError, TypeError):
+        began, notes = now, []
+    if said["needs"] and a["state"] == "waiting":
+        notes.append("- %s: Blocker: %s" % (now[:10], said["needs"]))
+    if said["note"]:
+        notes.append("- %s: %s" % (now, said["note"]))
+    status = {"working": "processing", "waiting": "blocked", "done": "done"}[a["state"]]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        f.write("---\nschema_version: 1\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\ntrack: house\nflow:\n  delivered_at: %s\n---\n\n%s\n%s" % (
+            json.dumps(said["title"], ensure_ascii=False), status, began, now, "'%s'" % now if status == "done" else "null", said["why"], "\n" + "\n".join(notes) + "\n" if notes else ""))
+    os.replace(path + ".new", path)
+    return {"ok": True, "result": {"card": a["id"], "state": a["state"], "since": began}}
+
+
 def kvm_health():
     proc = env("HOUSESITTER_PROC", "/proc")
     out = {"at": now_iso()}
@@ -728,6 +760,9 @@ TOOLS = [
     ("peer_inbox", "New messages from Ouroboros, oldest first, each with its id, time and text. Each comes back once; then it's marked read. It also sends any of your queued messages that are due.", schema(), 45000, False),
     ("kvm_health", "This KVM's own health: memory available, load, uptime, free space on /userdata, and whether the sitter's heartbeat (its status.json, rewritten every interval) is fresh. The sitter comes first: keep memory free for it. A part it can't read carries its error and a code beside it: action-failed for memory, load, uptime or disk; sitter-silent for a sitter heartbeat that is missing or stale.",
      schema(), 10000, True),
+    ("house_card", "Write down one piece of my own work where the owner's app shows it: what I'm doing now, what waits for someone, what I finished. id names the card (lowercase words with hyphens); the same id changes that card. title says it in the owner's words, and once state is done, as finished. why is one plain sentence, shown under the title. state is working, waiting or done; waiting needs `needs`, one plain sentence saying what the person has to do. note is kept on the card with its time and isn't shown.",
+     schema({"id": {"type": "string", "maxLength": 48}, "title": {"type": "string", "maxLength": 200}, "why": {"type": "string", "maxLength": 300}, "state": {"type": "string", "enum": ["working", "waiting", "done"]},
+             "needs": {"type": "string", "maxLength": 300}, "note": {"type": "string", "maxLength": 2000}}, ["id", "title", "why", "state"]), 10000, False),
 ]
 
 
@@ -862,6 +897,8 @@ def call(name, a):
         return peer.inbox(), []
     if name == "kvm_health":
         return kvm_health(), []
+    if name == "house_card":
+        return house_card(a), []
     raise KeyError(name)
 
 

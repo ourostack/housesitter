@@ -65,7 +65,7 @@ def main():
         mem = {l.split(":")[0]: int(l.split()[1]) for l in f if l.startswith(("MemAvailable", "MemTotal"))}
     body = {"at": iso(), "telegram": tg,
             "channel_to_ari": "telegram" if tg.get("chat_bound") else "through Ouroboros (Telegram not bound yet)",
-            "daemon": sh("/etc/init.d/S99ouro status"), "watcher": sh("/etc/init.d/S99housesitter-watch status"),
+            "daemon": sh("/etc/init.d/%s status" % ("S99ouro-v2" if os.path.exists("/etc/init.d/S99ouro-v2") else "S99ouro")), "watcher": sh("/etc/init.d/S99housesitter-watch status"),
             "sitter": sh("/etc/init.d/S99housesitter status"),
             "mem_available_mb": mem.get("MemAvailable", 0) // 1024, "mem_total_mb": mem.get("MemTotal", 0) // 1024}
     add_health(body, os.environ.get("HOUSESITTER_STATE_DIR", os.path.dirname(TG)),

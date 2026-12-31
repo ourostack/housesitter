@@ -9,7 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from plugin_base import FLEET, IN, PLUGIN, PluginCase, iso, slurp
+from fake_v2 import FakeV2
+from plugin_base import FLEET, IN, OUT, PLUGIN, PluginCase, iso, slurp
 import peer  # noqa: E402
 import watch  # noqa: E402
 
@@ -342,6 +343,98 @@ class WatchTest(PluginCase):
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         self.assertEqual(json.loads(r.stdout.decode().splitlines()[0])["event"], "start")
 
+
+class OnV2(PluginCase):
+    """Housesitter on ouro-v2, with a strand on each KVM."""
+    def setUp(self):
+        super().setUp()
+        state = os.path.join(self.dir, "Housesitter.ouro", "state")
+        os.environ.update({"HOUSESITTER_AGENT_STATE": state, "HOUSESITTER_FLEET_GIST": "none", "HOUSESITTER_PEER_NAME": "housesitter@aris-mac-mini-kvm"})
+        self.write_status()
+        self.v2, self.now, self.lines = FakeV2(state), time.time(), []
+        self.up = {"aris-mac-mini-kvm": True, "studio-kvm": False}
+        self.w = watch.Watcher(clock=lambda: self.now, out=self.lines.append, run=self.doctor)
+        settle = patch.object(watch.Watcher.turn, "__defaults__", (0.3,))
+        settle.start()
+        self.addCleanup(settle.stop)
+
+    def tearDown(self):
+        for t in self.v2.turns.values():
+            t["over"].set()
+        super().tearDown()
+
+    def doctor(self, cmd, **_):
+        self.assertEqual(cmd[:2], ["ouro-v2", "doctor"])  # the old engine is never asked for anything
+        copies = [{"name": n, "here": here, "alive": True, "stopped": False} for n, here in self.up.items()]
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"copies": copies}}).encode())
+
+    def message(self, mid, host="aris-mac-mini", age=0):
+        self.put_message(IN, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.now - age)) + "-%s.json" % mid,
+                         {"v": 1, "id": mid, "at": peer.iso(self.now - age), "from": "slugger@" + host, "text": "How is the Mac?"})
+
+    def turns(self):
+        return [body["inbound_key"] for path, body in self.v2.asked if path == "/v1/conversations/housesitter-watch/messages"]
+
+    def test_a_message_becomes_one_turn_and_a_reply_to_its_event_answers_it(self):
+        self.message("0000aa01")
+        self.w.tick()
+        self.w.tick()
+        self.assertEqual(self.turns(), ["peer-0000aa01"])
+        self.assertIn("How is the Mac?", self.v2.asked[0][1]["message"])
+        peer.send("Fine.", re_id="peer-0000aa01", ts=self.now)
+        self.v2.finish("peer-0000aa01", "Told them.")
+        time.sleep(0.2)
+        agent = self.w.tick()["agent"]
+        self.assertEqual((agent["pending"], agent["last_turn_at"]), (0, int(self.now * 1000)))
+
+    def test_with_its_daemon_down_the_message_waits_and_the_old_engine_never_starts(self):
+        self.v2.stop()
+        self.message("0000aa02")
+        self.w.tick()
+        self.assertFalse(json.loads(self.lines[-1])["ok"])
+        self.v2.start()
+        self.now += 31
+        self.w.tick()
+        self.assertEqual(self.turns(), ["peer-0000aa02"])
+
+    def test_a_refusal_from_the_daemon_is_no_delivery(self):
+        self.v2.refuse = 409
+        self.message("0000aa03")
+        self.w.tick()
+        self.assertIn("answered 409", json.loads(self.lines[-1])["error"])
+
+    def test_a_message_from_another_mac_is_its_own_kvms_while_that_one_is_up(self):
+        self.message("0000aa04", host="Studio.local")
+        self.w.tick()
+        self.assertEqual(self.turns(), [])
+        del self.up["studio-kvm"]  # its KVM went quiet
+        self.now += 61
+        st = self.w.tick()
+        self.assertEqual(self.turns(), ["peer-0000aa04"])
+        self.assertEqual(st["peer_left"], {})
+
+    def test_one_the_other_strand_has_answered_is_left_alone_for_good(self):
+        self.message("0000aa05", host="studio")
+        del self.up["studio-kvm"]
+        self.put_message(OUT, "20261231T100000Z-0000bb05.json", {"v": 1, "id": "0000bb05", "at": peer.iso(self.now), "from": "housesitter@studio-kvm", "text": "Fine.", "re": "0000aa05"})
+        self.w.tick()
+        self.now += 61
+        self.w.tick()
+        self.assertEqual(self.turns(), [])
+
+    def test_exactly_one_strand_takes_a_message_from_a_mac_with_no_kvm(self):
+        took = []
+        for here in ("a-kvm", "b-kvm"):
+            self.up = {n: n == here for n in ("a-kvm", "b-kvm")}
+            took.append(watch.Watcher(clock=lambda: self.now, run=self.doctor).whose({"id": "x", "from": "ouroboros@laptop"}))
+        self.assertEqual(took, ["mine", "another's"])
+
+    def test_an_answer_that_comes_after_another_strands_is_not_sent(self):
+        self.put_message(OUT, "20261231T100000Z-0000bb06.json", {"v": 1, "id": "0000bb06", "at": peer.iso(self.now - 5), "from": "housesitter@studio-kvm", "text": "Fine.", "re": "0000aa06"})
+        got = peer.send("Fine, I think.", re_id="0000aa06", ts=self.now)
+        self.assertIn("another strand", got["status"])
+        self.assertEqual([m["id"] for m in peer.messages(peer.get_gist(OUT)[2])], ["0000bb06"])
+        self.assertEqual(peer.send("One more thing.", ts=self.now)["status"], "sent")
 
 if __name__ == "__main__":
     unittest.main()

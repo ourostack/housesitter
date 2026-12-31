@@ -231,12 +231,17 @@ def drill_note(label):
             "and don't relay it to Ari as an incident." % (label, label))
 
 
-def new_message(text, to="ouroboros", re_id=None, sender="housesitter@comet", now=None, do=None):
+def me():
+    """This strand of Housesitter: the KVM it lives on is named for the Mac on its cables."""
+    return env("HOUSESITTER_PEER_NAME", "housesitter@comet")
+
+
+def new_message(text, to="ouroboros", re_id=None, sender=None, now=None, do=None):
     now = time.time() if now is None else now
     mid = uuid.uuid4().hex[:8]
-    msg = {"v": 1, "id": mid, "at": iso(now), "from": sender, "to": to, "text": text}
+    msg = {"v": 1, "id": mid, "at": iso(now), "from": sender or me(), "to": to, "text": text}
     if re_id:
-        msg["re"] = re_id
+        msg["re"] = re.sub(r"^peer-(?=[0-9a-f]{8}$)", "", re_id)  # the watcher's event for a message is named peer-<id>
     if do:
         msg["do"] = do  # an action for the Mac's peer watch beside the free text; today only "ouro-up"
     return "%s-%s.json" % (stamp(now), mid), msg
@@ -259,7 +264,7 @@ def read_queue():
     return out
 
 
-def send(text, to="ouroboros", re_id=None, sender="housesitter@comet", now=False, ts=None, do=None):
+def send(text, to="ouroboros", re_id=None, sender=None, now=False, ts=None, do=None):
     """Queue one message for the out gist and flush the queue if it's due (now=True: at once, if the hourly cap allows).
     The message is on disk before anything is written to GitHub, so it is never lost; its status is sent or queued."""
     if not isinstance(text, str) or not text:
@@ -278,9 +283,20 @@ def send(text, to="ouroboros", re_id=None, sender="housesitter@comet", now=False
     except RuntimeError as e:
         r = {"error": str(e)}  # it stays queued; the next flush (the watcher's, within minutes) takes it
     out["status"] = "queued" if os.path.exists(os.path.join(queue_dir(), name)) else "sent"
+    if r.get("answered_by_another_strand"):
+        out["status"] = "not sent: another strand of you on another KVM has answered this already"
     for k in ("pruned", "queued", "rate_limited", "retry_at", "error"):
         if k in r:
             out[k] = r[k]
+    return out
+
+
+def answers(sent):
+    """Which strand answered each message first: {id of the message: who}. Labelled notes with no `re` answer nothing."""
+    out = {}
+    for m in sorted(sent, key=lambda m: str(m.get("at"))):
+        if m.get("re"):
+            out.setdefault(m["re"], m.get("from"))
     return out
 
 
@@ -305,9 +321,17 @@ def flush(now=False, ts=None, gist_id=None):
     if isinstance(retry_at, (int, float)) and ts < retry_at:
         return {"ok": True, "sent": [], "queued": len(queue), "rate_limited": True, "retry_at": iso(retry_at)}
     try:
-        pruned = stale_files(get_gist(gist_id)[2], ts)
+        there = get_gist(gist_id)[2]
+        pruned, given = stale_files(there, ts), answers(messages(there))
     except RuntimeError:
-        pruned = []  # pruning is housekeeping: a failed read never stops a message
+        pruned, given = [], {}  # pruning is housekeeping: a failed read never stops a message
+    # Cut off from GitHub, this strand may answer a message another one has answered meanwhile. The first answer stands.
+    for e in [e for e in queue if given.get(e["msg"].get("re"), e["msg"].get("from")) != e["msg"].get("from")]:
+        queue.remove(e)
+        os.replace(os.path.join(queue_dir(), e["file"]), os.path.join(queue_dir(), "." + e["file"] + ".late"))
+        log({"at": iso(ts), "event": "peer-late", "file": e["file"], "msg": e["msg"], "answered_by": given[e["msg"]["re"]]})
+    if not queue:
+        return {"ok": True, "sent": [], "queued": 0, "answered_by_another_strand": True}
     files = {n: None for n in pruned}
     for e in queue:
         files[e["file"]] = {"content": json.dumps(e["msg"])}
