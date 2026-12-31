@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
+import { macId, TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
 
 const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.repeat(32)}.${'c'.repeat(64)}`;
 const loader = `
@@ -320,6 +320,8 @@ function mac(t, fleet, configFields = {}) {
     require('node:fs').appendFileSync(process.env.SEEN, JSON.stringify({ agent, text }) + '\\n');
   `, { mode: 0o700 });
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
+    // The installed minute job's identity belongs to setup, before its no-deletion guard.
+    if (made.minute != null && !made.noSpace) macId(dir);
     for (const folder of Object.keys(made.folders || {})) fs.mkdirSync(path.join(dir, folder.slice(2)), { recursive: true });
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
@@ -376,8 +378,10 @@ test("the check-in and its worker together read a crash box's words no more ofte
 });
 
 test('delivery transactions do not relax the check-in disk-deletion guard', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
-  const r = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, foreignLock: true });
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const r = m.job({ minute: 0, foreignLock: true });
   assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.all.find((x) => x.page === 'on')?.record.mac_id, macId(m.dir));
   const attempts = r.all.filter((x) => x.deleted), held = r.all.filter((x) => x.foreignLockHeld);
   assert.ok(attempts.length > 0 && attempts.every((x) => x.deleted === 'unlinkSync'));
   assert.equal(held.length, attempts.length, 'every unrelated same-name unlink stays refused, including the measuring child');

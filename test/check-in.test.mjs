@@ -278,6 +278,52 @@ test('a damaged saved identity fails explicitly before sending any check-in', as
   await assert.rejects(checkIn({ name: 'Studio' }, [{ kvm: 'up', online: true }], { home, fetchFn: () => assert.fail('must not send a replacement identity') }), /Invalid Mac identity.*Restore/);
 });
 
+test('a full or inaccessible identity store still reports health, explicitly without a persistent identity', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  for (const code of ['EACCES', 'ENOSPC']) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-io-'));
+    const link = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error(`synthetic ${code}`), { code }); });
+    const seen = [];
+    const fetchFn = async (_, o) => { seen.push(JSON.parse(o.body)); return { ok: true }; };
+    const result = await checkIn({ name: 'Studio', problems: ['the disk is nearly full'] }, [{ kvm: 'up', online: true }], { home, fetchFn });
+    assert.deepEqual(result, [{ kvm: 'up', ok: true }]);
+    assert.deepEqual(seen[0].problems, ['the disk is nearly full']);
+    assert.equal('mac_id' in seen[0], false);
+    assert.match(errors.mock.calls.at(-1).arguments[0], new RegExp(`${code}.*Checking in without it.*housesitter fleet check-in`));
+    assert.deepEqual(fs.readdirSync(path.join(home, '.local', 'state', 'housesitter')), []);
+    link.mock.restore();
+  }
+});
+
+test('a failed identity write closes and removes only its exclusively created temporary file', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-mac-id-write-'));
+  const dir = path.join(home, '.local', 'state', 'housesitter');
+  const originalWrite = fs.writeFileSync;
+  let fd;
+  const write = t.mock.method(fs, 'writeFileSync', (file, _data, options) => {
+    if (typeof file === 'number') fd = file;
+    originalWrite(file, 'partial', options);
+    throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' });
+  });
+  assert.throws(() => macId(home), { code: 'ENOSPC' });
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.throws(() => fs.fstatSync(fd), { code: 'EBADF' });
+  write.mock.restore();
+  const originalOpen = fs.openSync;
+  let collision;
+  t.mock.method(fs, 'openSync', (file, flags, mode) => {
+    if (flags !== 'wx') return originalOpen(file, flags, mode);
+    collision = file;
+    const other = originalOpen(file, flags, mode);
+    originalWrite(other, 'not this process\'s file');
+    fs.closeSync(other);
+    throw Object.assign(new Error('synthetic collision'), { code: 'EEXIST' });
+  });
+  assert.throws(() => macId(home), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(collision, 'utf8'), 'not this process\'s file');
+  assert.equal(fs.existsSync(path.join(dir, 'mac-id')), false);
+});
+
 test('a Mac says the house is there for each phone, and drops only one the Worker does not know', async () => {
   const seen = [];
   const fetchFn = async (url, o) => { seen.push([o.method, new URL(url).pathname]); if (url.endsWith('c')) throw new Error('offline'); return { status: url.endsWith('b') ? 404 : url.endsWith('d') ? 500 : 200 }; };
