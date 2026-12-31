@@ -333,6 +333,15 @@ function mac(t, fleet, configFields = {}) {
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
 
+test('scheduled check-in read-only timing stand-in', (t) => {
+  const m = mac(t, on);
+  const r = m.job();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.said, ['ready=true']);
+  assert.equal(r.all.filter((x) => x.page === 'on').length, 1);
+  assert.ok(!r.all.some((x) => x.unexpected));
+});
+
 test('check-in and disk reporting finish while the prompt worker has a pending login lookup', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
   const result = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, pendingPromptLookup: true, free: 10 });
   assert.equal(result.status, 0, result.stderr);

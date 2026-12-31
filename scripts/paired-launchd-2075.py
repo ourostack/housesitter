@@ -11,7 +11,7 @@ import time
 
 
 CASES = [
-    ("check-in", "house-agent", "^a first manual check-in creates private state without installing anything$"),
+    ("check-in", "house-agent", "^scheduled check-in read-only timing stand-in$"),
     ("heartbeat", "heartbeat", "^a healthy app: both probes answer and nothing happens$"),
     ("macOS updates", "os-update", "^outside every trigger, or with a person at the Mac overnight, nothing is touched$"),
     ("steer", "steer", "^a healthy pass changes nothing and says nothing$"),
@@ -153,6 +153,11 @@ def main():
         }
 
     try:
+        (root / "runner.json").write_text(json.dumps({
+            "cpu_count": os.cpu_count(), "architecture": os.uname().machine,
+            "runner_environment": os.environ.get("RUNNER_ENVIRONMENT"),
+            "measurement": "scheduled check-in; other six unchanged synthetic stand-ins",
+        }))
         inspected = lc("print", domain)
         if inspected.returncode:
             raise RuntimeError("The standard hosted runner has no usable GUI launchd domain: " + diagnostic(inspected))
