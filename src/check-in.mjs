@@ -211,8 +211,9 @@ export function notForHouse({ kind } = {}, run = spawnSync) {
 // A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
 // when the daemon is down: status can report a ready bundle with no running daemon.
 // `ready` is null when this Mac couldn't find out: that is not a "no", and the Worker sends no notice for it.
+// `file` keeps the agent that last could answer here, because only for that one does a missing ouro-v2 mean it can't.
 // Ouroboros takes only its own spelling, the agent's folder: "slugger", where the fleet's name for it may be "Slugger".
-export function agentReport(name, { run = spawnSync, home = os.homedir() } = {}) {
+export function agentReport(name, { run = spawnSync, home = os.homedir(), file } = {}) {
   if (!name) return null;
   const agent = name.trim().toLowerCase();
   let folders = [];
@@ -224,8 +225,12 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
     try { data = JSON.parse(r.stdout)?.data; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
   }
   if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
-    const here = folders.some((f) => f.toLowerCase() === `${agent}.ouro`) && r.error?.code !== 'ENOENT';
+    const folder = folders.some((f) => f.toLowerCase() === `${agent}.ouro`), missing = r.error?.code === 'ENOENT', here = folder && !missing;
     const check = `Check ouro-v2 status --agent ${own} --json.`;
+    if (file && missing && folder && readJson(file)?.agent === agent) {
+      console.error(`${new Date().toISOString()} ${own} answered on this Mac before, and ouro-v2 is gone from ~/.local/bin, so the Worker is told it can't answer here.`);
+      return { agent, ready: false };
+    }
     console.error(here ? `${new Date().toISOString()} Couldn't find out whether ${own} can answer${r.error?.code === 'ETIMEDOUT' ? ': its status took over 10 seconds' : ''}. The Worker is told that, not that it can't. ${check}`
       : `No matching agent status, so the Worker isn't told whether ${own} can answer. ${check}`);
     return here ? { agent, ready: null } : null;
@@ -239,6 +244,9 @@ export function agentReport(name, { run = spawnSync, home = os.homedir() } = {})
     // A refusal can outlive the problem; a waiting message retries about once a minute.
     if (reason === 'sign_in' && !(typeof age === 'number' && age >= 0 && age < 5 * 60000)) return { agent, ready: null };
     return { agent, ready: false };
+  }
+  if (file && readJson(file)?.agent !== agent) {
+    try { fs.writeFileSync(file, JSON.stringify({ agent }), { mode: 0o600 }); } catch (e) { console.error(`Couldn't save ${file}: ${e.message}`); }
   }
   // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
   return { agent, ready: true };
