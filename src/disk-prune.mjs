@@ -46,6 +46,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { Worker } from 'node:worker_threads';
 import { archive, compressHistory, deps as shepherdDeps, readTail } from '@ouro.bot/shepherd';
 import { realDeps, snapshot, stateDir } from './copilot-app.mjs';
 import { iso, readJson, realTell, writeJson } from './recovery.mjs';
@@ -56,7 +57,7 @@ import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
-import { checkoutWork, inTurn, isXcodeOutput, namedBy, NO_TIME, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
+import { ASIDE, checkoutWork, EMPTYING, inTurn, isXcodeOutput, namedBy, NO_TIME, NOT_OURS, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
 import { colimaDiskIdentity, colimaJobProtection, colimaProbeError, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
 export const DP = {
@@ -131,6 +132,8 @@ export const DP = {
   idleAgentQuiet: 24 * 3600000, // ... once nothing in that folder changed for this long
   buildSweepBudget: 30 * 60000, // one build-sweep, all its stages together
   buildSweepStage: 5 * 60000, // ... of which each stage after the build output is left at least this much, so a slow one can't use up the time of those after it
+  buildSweepGrace: 60000, // what a stage began may go on this long past its end; after that nothing more is asked, and an unfinished check keeps the folder
+  buildSweepHardStop: 75 * 60000, // every stage using all its extra time ends within an hour, so a build-sweep still running after this is stuck: sweepHardStop records it and ends the process
   keptMeasure: 60000, // at its end a build-sweep spends this long measuring what it kept, to name the largest
   pruneWorktreePools: false, // opt-in for stage 1b (`reclaimLanded`) to also inspect non-reserved worktrees under tandem-wt.noindex and ~/.copilot/copilot-worktrees
   pruneUserTemp: false, // opt-in for safe mode to also reclaim quiet (24 h), closed, saved scratch in the per-user temp folder ($TMPDIR)
@@ -1193,7 +1196,7 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
   stageEnd = givenEnd ?? Date.now() + t.buildOutputBudget;
   const cmds = outputs.length ? deps.buildCommands?.() : [];
   if (!cmds) keep(K, 'ps did not answer');
-  for (const x of cmds ? outputs : []) {
+  for (const [n, x] of (cmds ? outputs : []).entries()) {
     if (late()) { turn?.cut('builds', keyOf(x)); break; }
     const root = x.checkout || x.dir, scope = t.folderOnly ? x.dir : root, what = scope === x.dir ? 'it' : 'its checkout';
     const building = (d) => cmds.some((c) => c.includes(`${d}/`) || c.endsWith(d) || c.includes(`${d} `));
@@ -1206,7 +1209,10 @@ export function sweepBuildOutput({ t, deps, dry, out, keep, isOpen, late = () =>
       if (!quiet.has(d)) quiet.set(d, deps.quietSince ? deps.quietSince(d, quietMs, { byGit: Boolean(x.checkout) && d === x.checkout }) : deps.quietFor(d, quietMs) >= quietMs);
       return quiet.get(d);
     };
-    if (!isQuiet(scope) || (x.link && !isQuiet(x.dir))) { keep(K, `${what} changed within ${quietMs / 3600000} h`, x.dir); continue; }
+    const calm = isQuiet(scope) && (!x.link || isQuiet(x.dir));
+    // The time ran out while it was looked at. One too slow for a whole run must not come first again in the next.
+    if (Date.now() > stageEnd) { turn?.cut('builds', keyOf(outputs[n || 1] || x)); wait(x.dir); continue; }
+    if (!calm) { keep(K, `${what} changed within ${quietMs / 3600000} h`, x.dir); continue; }
     // For a linked build, git is asked about the link: that is what the checkout holds.
     if (!x.standalone && !x.owner && !deps.ignored?.(x.link || x.dir)) { keep(K, 'git does not ignore it', x.dir); continue; }
     take(x.dir, x.owner ? 'build of a checkout that is gone' : 'idle build output', scope, what, x.link || x.owner ? () => removeLinkedBuild(x, deps.remove) : undefined, x.link);
@@ -1362,7 +1368,7 @@ function retainedColima(deps, until, simulation) {
 // the row names the largest folders that stayed; those it had no time to check come first in the next run. A fresh `lsof +D` right before each removal spares what a process uses. Each real run logs one row.
 export async function buildSweep(opts, deps, say = () => {}) {
   const t = { ...DP, buildOutputBudget: DP.buildSweepBudget, ...(opts.t || {}) };
-  const now = deps.now(), before = deps.usage(), memory = deps.readSweep() || {}, last = memory.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
+  const now = deps.now(), before = deps.usage(), read = deps.readSweep() || {}, last = read.at || 0, floor = floorOf(t, before.size), given = deps, sources = deps.buildOutputs;
   const low = before.free < floor, due = low ? `free space ${gib(before.free)} is under ${gib(floor)}` : now - last >= t.buildSweepEvery ? 'daily run' : null;
   if (opts.if_due && !due) return { action: 'not-due', free: before.free, last: last ? iso(last) : null };
   if (low) {
@@ -1371,7 +1377,8 @@ export async function buildSweep(opts, deps, say = () => {}) {
     deps = { ...deps, buildOutputs: (o) => [...sources(o), ...caches.map((dir) => ({ dir, standalone: true, cache: true }))] };
   }
   const late = () => low && opts.if_due && deps.usage().free >= floor + marginOf(t, before.size);
-  const keeps = {}, stayed = new Map(), turns = sweepTurns(memory.next);
+  let memory = read;
+  const keeps = {}, stayed = new Map(), turns = sweepTurns(read.next);
   const stay = (dir, why) => { if (dir) stayed.set(dir, why); };
   const keep = (_, why, dir) => { keeps[why] = (keeps[why] || 0) + 1; stay(dir, why); };
   const out = (m) => say(`${iso(now)} build-sweep: ${m}`), dry = opts.dry_run, preview = {};
@@ -1385,10 +1392,32 @@ export async function buildSweep(opts, deps, say = () => {}) {
   ].filter((s) => s.has && (s.on || dry)).sort((a, b) => Number(b.on) - Number(a.on)); // a preview does what is on first: nobody waits for the rest to see it
   // Every stage leaves the ones after it their share, and has its own from when it starts, however long a slow call before it took.
   const end = Date.now() + t.buildOutputBudget, share = Math.min(t.buildSweepStage, t.buildOutputBudget / (stages.length + 1));
-  const until = (after) => Math.max(end - after * share, Date.now() + share);
-  const r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length), turn: turns('') });
+  const until = (after) => { const at = Math.max(end - after * share, Date.now() + share); deps.endBy?.(at); return at; };
+  // Saved after each stage, so a run that is cut short loses only the stage it was in. `at` stays the last whole run's.
+  const write = (o) => { if (dry) return false; try { deps.writeSweep(o); return true; } catch (e) { out(`could not save where this run is (${e.code || e.message})`); return false; } };
+  const save = () => write({ ...memory, next: turns.all() });
+  // Those that `sweepHardStop` had to end are passed over once, or the stages after them would never have their turn. That is saved
+  // first: on a disk too full to save it, they run. When this run gets stuck too, `passed` has the next one pass over them all.
+  const { stuck, passed: _, ...rest } = read, passing = Boolean(stuck?.length) && write({ ...rest, passed: stuck });
+  memory = passing ? { ...rest, passed: stuck } : rest;
+  const starts = (label) => {
+    if (passing && stuck.includes(label)) {
+      keeps[`${label}: a run got stuck in it, so this one passed it over`] = 1;
+      out(`passed over ${label}: a run got stuck in it; the next one tries it again`);
+      return false;
+    }
+    opts.onStage?.(label);
+    return true;
+  };
+  let r = { removed: [], bytes: 0, open: [], scratchKept: [] };
+  if (starts('build output')) {
+    r = sweepBuildOutput({ t, deps, dry, out, keep, isOpen: deps.openFresh, late, stageEnd: until(stages.length), turn: turns('') });
+    save();
+  }
   for (const [i, s] of stages.entries()) {
+    if (!starts(s.label)) continue;
     const kept = {}, x = { kept, ...s.run(until(stages.length - 1 - i), s.on ? out : (m) => out(`with disk_prune.${s.name} on: ${m}`), kept) };
+    save();
     if (!s.on) {
       const p = preview[s.name] ??= { ...x, removed: [], bytes: 0, kept: {} };
       p.removed.push(...x.removed); p.bytes += x.bytes; if (x.hollow) p.hollow = x.hollow;
@@ -1399,10 +1428,15 @@ export async function buildSweep(opts, deps, say = () => {}) {
     for (const [k, v] of Object.entries(x.kept)) keeps[`${s.label}: ${k}`] = v;
   }
   // These copies often share almost every block. They still go, but never ahead of the substantive candidates.
-  const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(0), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
-  r.removed.push(...browsers.removed); r.bytes += browsers.bytes;
+  if (starts('browser copies')) {
+    const browsers = sweepBrowserCopies({ t, deps: given, now, dry, late, until: until(0), keep: (why, dir) => keep(null, `browser copy: ${why}`, dir), out });
+    r.removed.push(...browsers.removed); r.bytes += browsers.bytes;
+    save();
+  }
+  deps.endBy?.(Infinity);
+  const measured = starts('the end');
   const row = { at: iso(now), why: due || 'asked', free_before: before.free, free_after: opts.dry_run ? before.free : deps.usage().free, freed: r.bytes, removed: r.removed, ...(r.hollow ? { removed_without_files: r.hollow } : {}), kept: keeps, open: r.open, scratch_kept: r.scratchKept };
-  if (low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
+  if (measured && low && !t.safeMode && deps.colima && row.free_after < floor + marginOf(t, before.size)) {
     const c = retainedColima(deps, end, opts.dry_run ? undefined : deps.colima.simulation);
     if (c?.retained_disks || c?.incomplete) {
       row.colima = c;
@@ -1411,7 +1445,7 @@ export async function buildSweep(opts, deps, say = () => {}) {
       out(`${kept}${c.incomplete ? 'Colima check incomplete. ' : ''}${check}`);
     }
   }
-  if (!dry) {
+  if (!dry && measured) {
     const largest = largestKept({ deps: given, stayed, last: memory.largest, until: Date.now() + t.keptMeasure, turn: turns('') });
     if (largest.length) row.largest_kept = largest;
     for (const x of largest.slice(0, 3)) out(`one of the largest kept: ${x.dir}, ${x.at_least ? 'at least ' : ''}${gib(x.bytes)}: ${x.why}`);
@@ -1419,8 +1453,48 @@ export async function buildSweep(opts, deps, say = () => {}) {
   const { idle_agents: idle, idle_simulators: sims, session_images: images } = preview;
   if (dry) return { action: 'preview', ...row, ...(idle?.removed.length || idle?.hollow || Object.keys(idle?.kept || {}).length ? { with_idle_agents: idle } : {}), ...(sims?.removed.length ? { with_idle_simulators: sims } : {}), ...(images?.removed.length ? { with_session_images: images } : {}) };
   const largest = row.largest_kept || [];
-  deps.writeSweep({ at: now, next: turns.all(), largest: largest.map((x) => x.dir), unchecked: largest.filter((x) => x.bytes >= SAVE.worth && x.why.endsWith(NO_TIME)).map((x) => x.dir) }); deps.sweepLog(row);
+  write({ at: now, next: turns.all(), largest: largest.map((x) => x.dir), unchecked: largest.filter((x) => x.bytes >= SAVE.worth && x.why.endsWith(NO_TIME)).map((x) => x.dir) });
+  try { deps.sweepLog(row); } catch (e) { out(`could not log this run (${e.code || e.message})`); }
   return { action: 'swept', ...row };
+}
+
+/** `buildSweep`, ended by `hardStop` when it gets stuck. That starts with the first stage, so a check that finds nothing due starts none. */
+export async function runBuildSweep(opts, deps, say, hardStop = sweepHardStop) {
+  let stop = null;
+  const onStage = opts.dry_run ? undefined : (name) => { stop ??= hardStop(); stop.stage(name); };
+  try { return await buildSweep({ ...opts, onStage }, { ...deps, setAside: (dirs) => stop?.aside(dirs) }, say); } finally { await stop?.done(); }
+}
+
+// Ends a build-sweep that is still running after `ms`, whatever call it is stuck in: the sweep never lets go of its own thread, so a
+// timer there could not fire. The log says which stage it was in, the next run passes that one over, and this counts as the last run, so
+// launchd doesn't start the same one ten minutes later. What it had set aside gets its name back first; the sweep never deletes under
+// that name, so one that is only slow loses nothing by it. Time the Mac slept doesn't count: a tick that comes late counts as two.
+export function sweepHardStop({ ms = DP.buildSweepHardStop, home = os.homedir(), state = stateDir(home) } = {}) {
+  const w = new Worker(`
+    const { workerData: d, parentPort } = require('node:worker_threads'), fs = require('node:fs'), path = require('node:path'), began = new Date();
+    let stage = 'the start', aside = [], awake = 0, seen = Date.now();
+    parentPort.on('message', (m) => { if (Array.isArray(m)) aside = m; else stage = m; });
+    const step = d.ms / 50, tick = setInterval(() => {
+      const t = Date.now(); awake += Math.max(0, Math.min(t - seen, 2 * step)); seen = t;
+      if (awake < d.ms) return;
+      clearInterval(tick);
+      try {
+        let last = {}; try { last = JSON.parse(fs.readFileSync(d.file, 'utf8')); } catch { /* none yet */ }
+        fs.mkdirSync(path.dirname(d.file), { recursive: true });
+        fs.writeFileSync(d.file + '.stop', JSON.stringify({ ...last, at: Date.now(), stuck: [...new Set([...(last.passed || []), ...(last.stuck || []), stage])], passed: undefined })); fs.renameSync(d.file + '.stop', d.file);
+      } catch { /* the next run comes sooner */ }
+      try {
+        fs.mkdirSync(path.dirname(d.log), { recursive: true });
+        fs.appendFileSync(d.log, JSON.stringify({ at: began.toISOString(), action: 'hung', ms: Date.now() - began, stage }) + '\\n');
+      } catch { /* a courtesy */ }
+      const end = () => process.kill(process.pid, 'SIGKILL');
+      setTimeout(end, 5000); // a rename can be stuck too
+      Promise.all(aside.map((dir) => new Promise((ok) => fs.lstat(dir, (e) => (e?.code === 'ENOENT' ? fs.rename(dir + d.mark, dir, ok) : ok()))))).then(end);
+    }, step);
+  `, { eval: true, execArgv: [], workerData: { ms, mark: ASIDE, file: path.join(state, 'build-sweep.json'), log: path.join(home, 'Library', 'Logs', 'housesitter', 'build-sweep.jsonl') } });
+  w.on('error', () => {}); // without it a sweep still ends by its own times
+  w.unref();
+  return { stage: (name) => w.postMessage(name), aside: (dirs) => w.postMessage(dirs), done: () => w.terminate() };
 }
 
 // Where each list of a sweep starts: at the entry the last run ran out of time at. A list that wasn't gone through keeps its place.
@@ -1432,6 +1506,7 @@ function sweepTurns(last = {}) {
 
 function removeBrowserCopy(deps, dir, dry, out) {
   const allocated_bytes = deps.size(dir);
+  if (deps.timeUp?.()) return null; // the size may be only the part that was counted, and it caps what is reported as freed
   if (dry) return { dir, bytes: 0, allocated_bytes, browser_copy: true };
   const sample = () => {
     const s = deps.browserSpace(dir);
@@ -1463,7 +1538,7 @@ function sweepBrowserCopies({ t, deps, now, dry, late, until, keep, out }) {
     if (!open || Date.now() - at > t.openSnapshotFresh) { open = deps.cloneOpenSnapshot(); at = Date.now(); }
     if (open(dir)) { keep('a browser has it open', dir); continue; }
     let x;
-    try { x = removeBrowserCopy(deps, dir, dry, out); } catch (e) { keep('it could not be removed or measured', dir); out(`could not remove browser copy ${dir}: ${e.message}; try housesitter build-sweep --dry-run`); continue; }
+    try { x = removeBrowserCopy(deps, dir, dry, out); if (!x) { keep('out of time; it waits for the next run', dir); continue; } } catch (e) { keep('it could not be removed or measured', dir); out(`could not remove browser copy ${dir}: ${e.message}; try housesitter build-sweep --dry-run`); continue; }
     bytes += x.bytes; removed.push(x);
   }
   if (removed.length) out(`${dry ? 'would remove' : 'removed'} ${removed.length} old browser cop${removed.length === 1 ? 'y' : 'ies'}: ${dry ? 'reclaimable space unknown (APFS blocks may be shared)' : `${gib(bytes)} observed disk gain (other disk activity can affect this)`}`);
@@ -1506,7 +1581,7 @@ function idleScratch({ t, deps, idle, folders, now, dry, late, until, turn, held
 
 // The folders agents and tools leave in the shared and the user's own temp folder, by the same rules as a session's scratch.
 function sweepTempFolders({ t, deps, now, dry, late, until, stay, turn, ahead, out }) {
-  const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; if (why !== SMALL) stay(dir, `temp folder: ${why}`); }, idle = deps.idle();
+  const kept = {}, keep = (why, dir) => { kept[why] = (kept[why] || 0) + 1; if (why !== SMALL && why !== NOT_OURS) stay(dir, `temp folder: ${why}`); }, idle = deps.idle();
   const held = (dir) => (USER_TEMP_SKIP.test(path.basename(dir)) ? 'macOS or a tool keeps its own files in it' : whyHeld(deps, dir));
   const s = idleScratch({ t, deps, idle, folders: () => idle.tempFolders?.() || [], now, dry, late, until, turn, ahead, held, keep, out, temp: true });
   return { removed: s.removed, bytes: s.bytes, hollow: s.hollow, kept };
@@ -1818,7 +1893,7 @@ export function realOpenFresh(p, { until = Infinity, checkedFile = false, strict
     try { p = fs.realpathSync(p); } catch { /* a missing path is judged below */ }
     try { isDir = fs.statSync(p).isDirectory(); } catch (e) { return e.code !== 'ENOENT'; }
   }
-  const timeout = Math.min(120000, until - Date.now());
+  const timeout = Math.min(120000, Math.ceil(until - Date.now()));
   if (timeout <= 0) return true;
   const r = spawnSync(LSOF, ['-nP', ...(strict ? [] : ['-w']), '-F', 'p', ...(isDir ? ['+D', p] : ['--', p])], { encoding: 'utf8', timeout, ...(strict ? { killSignal: 'SIGKILL' } : {}) });
   if (r.error || r.status === null) return true;
@@ -1840,8 +1915,10 @@ export function realOpenAmong(files) {
 // a lookup is one read. A failed or empty listing counts everything as open. With `ignoreHardLinks` (for Chromium code-sign clones,
 // which hard-link the browser's main executable to /Applications), an open file with more than one link is ignored: removing one link
 // leaves the running app's intact, while any file only the clone has (frameworks, helpers, plists, lockfiles) still keeps the clone.
-export function realOpenSnapshot({ ignoreHardLinks = false } = {}) {
-  const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout: 240000, maxBuffer: 512 * 1024 * 1024 }), open = new Set();
+export function realOpenSnapshot({ ignoreHardLinks = false, until = Infinity } = {}) {
+  const timeout = Math.min(240000, Math.ceil(until - Date.now()));
+  if (timeout <= 0) return () => true;
+  const r = spawnSync(LSOF, ['-nP', '-w', '-F', 'n'], { encoding: 'utf8', timeout, maxBuffer: 512 * 1024 * 1024 }), open = new Set();
   const shared = (p) => { try { const st = fs.lstatSync(p); return st.isFile() && st.nlink > 1; } catch { return false; } };
   for (const l of r.error || r.status === null ? [] : r.stdout.split('\n')) {
     const n = l.startsWith('n/') && l.slice(1).replace(/ \(deleted\)$/, '');
@@ -1894,6 +1971,15 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     return found;
   };
   const base = realDeps({ copilotHome, state });
+  // When a build-sweep's stage has to be over (`endBy`). After it no command starts and no folder is walked further: each answers as if
+  // it had timed out, which keeps the folder. `whole` commands remove something, or say how much space is free, and always run.
+  let stopAt = Infinity;
+  const whole = sh;
+  const inTime = (cmd, args, o = {}) => {
+    const left = stopAt - Date.now();
+    if (left <= 0) return { status: null, signal: null, error: Object.assign(new Error('out of time'), { code: 'ETIMEDOUT' }), stdout: '', stderr: '' };
+    return whole(cmd, args, left === Infinity ? o : { ...o, timeout: Math.ceil(Math.min(o.timeout ?? Infinity, left)) });
+  };
   // The app lists a path under one spelling and git, lsof and the filesystem under another (~/code/copilot-worktrees is a symlink), so every comparison uses real paths.
   const canon = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
   const canonSet = (paths) => { const set = new Set(); for (const p of paths) { set.add(p); set.add(canon(p)); } return { has: (x) => set.has(x) || set.has(canon(x)), size: set.size }; };
@@ -1910,7 +1996,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const hung = new Set(), gitTimeouts = [];
   const runGit = (key, pre, args, o = {}) => {
     const timeout = o.timeout ?? readMs;
-    const r = sh(gitPath, ['-c', 'core.fsmonitor=false', ...pre, ...args], { killSignal: 'SIGKILL', ...o, timeout });
+    const r = (args[0] === 'worktree' && args[1] === 'remove' ? whole : inTime)(gitPath, ['-c', 'core.fsmonitor=false', ...pre, ...args], { killSignal: 'SIGKILL', ...o, timeout });
     if (r.error?.code === 'ETIMEDOUT') { hung.add(key); gitTimeouts.push({ cmd: `git ${[...pre, ...args].join(' ')}`.slice(0, 200), seconds: Math.round(timeout / 1000) }); }
     return r;
   };
@@ -2063,6 +2149,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     try { if (!fs.lstatSync(d).isDirectory()) return []; } catch { return null; }
     const found = [], stack = [d];
     while (stack.length) {
+      if (Date.now() > stopAt) return null;
       const cur = stack.pop();
       if (skip(cur)) continue;
       let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return null; }
@@ -2084,6 +2171,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     if (r.status !== 0 || !r.stdout?.trim()) return unknown;
     try { for (const f of fs.readdirSync(reg)) if (f.endsWith('.json')) { const x = JSON.parse(fs.readFileSync(path.join(reg, f), 'utf8')); known.set(Number(x.pid), x.sessionId); } } catch { return unknown; }
     for (const [, id, comm] of r.stdout.matchAll(/^ *(\d+) (.*)$/gm)) {
+      if (Date.now() > stopAt) return unknown;
       const pid = Number(id);
       if (known.has(pid)) { if (known.get(pid) === path.basename(d)) return `its session is running (pid ${pid})`; continue; }
       if (path.basename(comm.trim()) !== 'claude' && !comm.includes('/claude/versions/')) continue;
@@ -2145,6 +2233,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   };
   return {
     now: () => Date.now(),
+    endBy: (at) => { stopAt = at + DP.buildSweepGrace; },
+    timeUp: () => Date.now() > stopAt,
     gitPacks(options) {
       return packUpkeep({ ...options, state, repoRoots, pool: wt, protectedBy: (dir) => this.protectedBy(dir), gitPath, openFresh });
     },
@@ -2173,7 +2263,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       root: colimaRoot, volume, protection: colimaProtection, xdg: env.XDG_CONFIG_HOME !== undefined,
       custom: (env.COLIMA_HOME && env.COLIMA_HOME !== colimaRoot) || (env.LIMA_HOME && env.LIMA_HOME !== path.join(colimaRoot, '_lima')),
     },
-    size: sizeOf,
+    size: (p, o) => sizeOf(p, { until: stopAt, ...o }),
     browserSpace: (dir) => {
       const parent = path.dirname(dir), before = fs.statSync(parent), s = fs.statfsSync(parent), after = fs.statSync(parent);
       if (before.dev !== after.dev || before.ino !== after.ino) throw new Error('browser-copy parent changed');
@@ -2208,14 +2298,17 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     buildOutputs: ({ until = Infinity, xcode, from, onCut } = {}) => {
       const seen = new Set(), out = [], links = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
-      const trees = worktreesOf(reposUnder(repoRoots)).map((w) => ({ dir: w.dir, tree: true })), turned = from !== undefined, skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
+      const turned = from !== undefined, trees = worktreesOf(reposUnder(repoRoots, { late: () => Date.now() >= until })).map((w) => ({ dir: w.dir, tree: true })), skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
       const roots = [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir }));
       const all = [...trees, ...roots], places = turned ? inTurn(all, from, (p) => p.dir) : all;
+      // The time ran out before every checkout was listed, so what comes after the place it has can't be known: it keeps that one.
+      const listed = Date.now() < until;
+      if (turned && !listed && from) onCut?.(from);
       for (const [i, p] of places.entries()) {
         for (const dir of buildOutputsIn(p.dir, { ...(p.tree ? {} : { maxDepth: 7 }), until, xcode, links, skip })) { const checkout = p.tree ? p.dir : checkoutOf(dir); if (checkout) add({ dir, checkout }); }
         if (p.tree) skip.add(canon(p.dir)); // searched, or in its turn
         // One too big for a search of its own must not hold up the rest.
-        if (turned && Date.now() >= until) { const next = places[i || 1]; if (next) onCut?.(next.dir); break; }
+        if (turned && Date.now() >= until) { const next = listed && places[i || 1]; if (next) onCut?.(next.dir); break; }
       }
       const partial = Date.now() >= until;
       for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
@@ -2225,7 +2318,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
     // Command lines of the cargo and rustc processes running now; null when ps fails.
     buildCommands: () => {
-      const r = sh('/bin/ps', ['-axww', '-o', 'command='], { timeout: 60000 });
+      const r = inTime('/bin/ps', ['-axww', '-o', 'command='], { timeout: 60000 });
       if (r.error || r.status !== 0) return null;
       return String(r.stdout).split('\n').filter((l) => /(^|\/)(cargo|rustc)( |$)/.test(l.split(' ')[0]) || /\/(cargo|rustc) /.test(l));
     },
@@ -2627,9 +2720,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const f of pending()) result.set(f, { waiting: true, unanswered });
       return result;
     },
-    openFresh,
-    openSnapshot: realOpenSnapshot,
-    cloneOpenSnapshot: () => realOpenSnapshot({ ignoreHardLinks: true }),
+    openFresh: (p, o) => openFresh(p, { until: stopAt, ...o }),
+    openSnapshot: () => realOpenSnapshot({ until: stopAt }),
+    cloneOpenSnapshot: () => realOpenSnapshot({ ignoreHardLinks: true, until: stopAt }),
     ghCacheOld: (cutoff) => {
       const root = path.join(home, '.cache', 'gh'), out = [];
       const walk = (d) => {
@@ -2769,6 +2862,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         const cur = stack.pop();
         let ents; try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return false; }
         for (const e of ents) {
+          if (Date.now() > stopAt) return false;
           const p = path.join(cur, e.name);
           let est; try { est = fs.lstatSync(p); } catch { return false; }
           if (counts(p, est)) return false;
@@ -2780,7 +2874,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // The folder's own modification time: a clone is created whole and never touched, so its age is its folder's.
     mtimeOf: (d) => { try { return fs.statSync(d).mtimeMs; } catch { return Date.now(); } },
     changedAt: (d, days = 1) => {
-      const rec = sh('/usr/bin/find', [d, '-mtime', `-${days}`, '-print', '-quit'], { timeout: 300000 });
+      const rec = inTime('/usr/bin/find', [d, '-mtime', `-${days}`, '-print', '-quit'], { timeout: 300000 });
       if (rec.error || rec.stdout.trim()) return Date.now();
       const c = Number(git(d, ['log', '-1', '--format=%ct']).stdout.trim());
       if (hung.has(d)) return Date.now();
@@ -2841,9 +2935,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       list: () => {
         const root = path.join(home, 'Library', 'Developer', 'CoreSimulator', 'Devices');
         if (!fs.existsSync(root)) return [];
-        const r = sh('/usr/bin/xcrun', ['simctl', 'list', '-j', 'devices', 'devicetypes'], { timeout: 120000 });
+        const r = inTime('/usr/bin/xcrun', ['simctl', 'list', '-j', 'devices', 'devicetypes'], { timeout: 120000 });
         // DefaultDevices names, by runtime and device type, each simulator macOS made itself.
-        const own = sh('/usr/bin/plutil', ['-extract', 'DefaultDevices', 'xml1', '-o', '-', path.join(root, 'device_set.plist')], { timeout: 60000 });
+        const own = inTime('/usr/bin/plutil', ['-extract', 'DefaultDevices', 'xml1', '-o', '-', path.join(root, 'device_set.plist')], { timeout: 60000 });
         if (own.error || own.status !== 0) return null;
         const record = (udid) => { try { return fs.statSync(path.join(root, udid, 'device.plist')).mtimeMs; } catch { return NaN; } }; // no date: it stays
         try {
@@ -2863,10 +2957,10 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       list: (until) => (fs.existsSync(sessions) ? sessionImages(canon(sessions), until) : []),
       attached: () => {
         if (process.platform !== 'darwin') return '';
-        const r = sh('/usr/bin/hdiutil', ['info', '-plist'], { timeout: 60000 });
+        const r = inTime('/usr/bin/hdiutil', ['info', '-plist'], { timeout: 60000 });
         return r.error || r.status !== 0 || !r.stdout.includes('</plist>') ? null : r.stdout.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
       },
-      openFresh: realOpenFresh, remove: (f) => fs.unlinkSync(f),
+      openFresh: (p, o) => realOpenFresh(p, { until: stopAt, ...o }), remove: (f) => fs.unlinkSync(f),
     },
     // What `sweepIdleScratch` asks: every folder in a session's scratchpad and in the temp folders, and the git and process questions about one.
     idle() {
@@ -2875,12 +2969,13 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         // A scratchpad that is a link leads out of the session, so it is left alone.
         folders: () => this.sessionScratch().map((d) => path.join(canon(d), 'scratchpad')).filter((d) => fs.lstatSync(d, { throwIfNoEntry: false })?.isDirectory()).flatMap(dirs),
         // This user's folders in the temp folders. Claude Code's own has its sessions in it, and those have their own rules.
-        // Only the shared one holds other people's. The user's own can hold hundreds of thousands, too many to ask about one by one.
-        tempFolders: () => tempRoots.flatMap((root) => dirs(root).filter((d) => d !== claudeTmp && (root === userTmp || fs.lstatSync(d, { throwIfNoEntry: false })?.uid === process.getuid()))),
+        // Either can hold hundreds of thousands, too many to ask who owns each before one is judged: the sweep leaves another user's alone when
+        // it comes to it. One with a sweep's own ending is asked about here, since that one is finished without another look.
+        tempFolders: () => tempRoots.flatMap((root) => dirs(root).filter((d) => d !== claudeTmp && (![ASIDE, EMPTYING].some((x) => d.endsWith(x)) || fs.lstatSync(d, { throwIfNoEntry: false })?.uid === process.getuid()))),
         saved: (d, skip) => this.scratchSaved(d, skip), gitsIn, git, gitAt, untracked, rescueRoot, lock: path.join(state, 'idle-agents.lock'),
         // Every running process's command line and working folder; null when either could not be listed.
         processes: () => {
-          const ps = sh('/bin/ps', ['-axww', '-o', 'pid=,command='], { timeout: 60000 }), cwd = sh(LSOF, ['-nP', '-w', '-a', '-d', 'cwd', '-F', 'pn'], { timeout: 60000 });
+          const ps = inTime('/bin/ps', ['-axww', '-o', 'pid=,command='], { timeout: 60000 }), cwd = inTime(LSOF, ['-nP', '-w', '-a', '-d', 'cwd', '-F', 'pn'], { timeout: 60000 });
           if (ps.error || ps.status !== 0 || cwd.error || !cwd.stdout) return null;
           const at = new Map([...cwd.stdout.matchAll(/^p(\d+)\n(?:f.*\n)?n(\/.*)$/gm)].map((m) => [m[1], m[2]]));
           return ps.stdout.split('\n').map((l) => l.match(/^\s*(\d+)\s(.*)$/)).filter(Boolean).map((m) => ({ command: m[2], cwd: at.get(m[1]) }));
@@ -2889,7 +2984,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         // True too when it can't be looked through by `until`.
         locked: (d, until = Infinity) => {
           if (process.platform !== 'darwin') return false;
-          const r = sh('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: Math.max(1, Math.min(120000, until - Date.now())) });
+          const r = inTime('/usr/bin/find', [d, '-flags', '+uchg,uappnd,schg,sappnd', '-print', '-quit'], { timeout: Math.max(1, Math.min(120000, Math.ceil(until - Date.now()))) });
           return Boolean(r.error || r.status !== 0 || r.stdout);
         },
       };
@@ -2996,7 +3091,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     readState: () => readJson(path.join(state, 'disk-prune.json'), {}),
     writeState: (o) => writeJson(path.join(state, 'disk-prune.json'), o),
     readSweep: () => readJson(path.join(state, 'build-sweep.json'), {}),
-    writeSweep: (o) => writeJson(path.join(state, 'build-sweep.json'), o),
+    // Whole or not at all: a full disk must not cost it its place.
+    writeSweep: (o) => { const f = path.join(state, 'build-sweep.json'); writeJson(`${f}.new`, o); fs.renameSync(`${f}.new`, f); },
     sweepLog: (row) => { const dir = path.join(home, 'Library', 'Logs', 'housesitter'); fs.mkdirSync(dir, { recursive: true }); fs.appendFileSync(path.join(dir, 'build-sweep.jsonl'), `${JSON.stringify(row)}\n`); },
     // Reads the app's database once per pass; the pass calls this first.
     inReusablePool: (d) => {

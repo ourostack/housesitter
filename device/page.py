@@ -310,6 +310,17 @@ def of_other(o):
         return None
 
 
+def wait_of(v):
+    """What a part waits for, or None when it can't be read: optional, so a bad one must not cost the rest of what a Mac says."""
+    words = lambda s, most: isinstance(s, str) and s.strip() and len(s) <= most and not any("\ud800" <= c <= "\udfff" for c in s)
+    if not isinstance(v, dict) or not words(v.get("state"), 64) or not words(v.get("reason"), 8000):
+        return None
+    since = v.get("since")
+    if since is not None and not (type(since) is int and 0 <= since <= 9007199254740991):
+        return None
+    return {"state": v["state"], "reason": v["reason"], "since": since}
+
+
 def of_asked(body):
     """What a Mac says its owner asked for (src/asked.mjs), with only the fields the app knows, or None when it isn't that."""
     text = lambda v, most=8000: isinstance(v, str) and 0 < len(v) <= most
@@ -324,7 +335,10 @@ def of_asked(body):
                 who = p.get("who")
                 if not text(p["text"]) or type(p["done"]) is not bool or not when(p.get("at")) or not when(p.get("by")) or who and (type(who["now"]) is not bool or not when(who["next"])):
                     return None
-                parts.append({"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}})
+                part = {"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}}
+                if "wait" in p and not p["done"] and (p["wait"] is None or wait_of(p["wait"])):
+                    part["wait"] = wait_of(p["wait"])
+                parts.append(part)
             if not line(a["id"], 100) or not text(a["words"]) or not when(a["asked"]) or not when(a["changed"]) or type(a["waits"]) is not bool:
                 return None
             asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], "parts": parts})
@@ -398,7 +412,8 @@ def on_other_machines(told, at, now):
             continue
         has, asks = {(p["ask"], p["part"]): {"now": p["now"], "next": p["next"]} for p in o["parts"]}, []
         for a in (a for m in told if m["agent"] == agent and m is not own and (quiet or not m["quiet"]) for a in m["asks"]):
-            parts = [dict(p, who=None if p["done"] else has.get((a["id"], i))) for i, p in enumerate(a["parts"], 1)]
+            # What a part waits for is its keeper's to say. Repeated here, it would outlast the keeper's newer word on another KVM.
+            parts = [dict({k: v for k, v in p.items() if k != "wait"}, who=None if p["done"] else has.get((a["id"], i))) for i, p in enumerate(a["parts"], 1)]
             if any(p["who"] for p in parts) and all(a["id"] != b["id"] for b in asks):
                 asks.append(dict(a, waits=False, parts=parts))
         if asks:

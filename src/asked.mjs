@@ -12,7 +12,19 @@ const WATCHED_MS = 10 * 60000; // looks further apart than this can't say when a
 export const STEP_MS = 40000; // an overloaded Mac can need 25 s for one step, and one that is cut off starts again from nothing
 const LIVE = ['active', 'running', 'watching'];
 const GUESTS = ['acquaintance', 'stranger'];
-const short = (words) => String(words ?? '').slice(0, 8000); // the most a KVM takes, and one long ask must not cost the others
+// The most a KVM takes, and one long ask must not cost the others. A cut through an emoji leaves half of it, which the app can't read.
+const short = (words) => String(words ?? '').slice(0, 8000).toWellFormed();
+
+/** Optional producer-recorded state, never worked out from a job or from missing ownership. Null says that none is recorded, which
+ *  an older Housesitter can't say; a record that can't be read is left out, as if by one. */
+function waitOf(wait) {
+  if (wait == null) return null;
+  if (typeof wait.state !== 'string' || !wait.state.trim() || wait.state.length > 64 || typeof wait.reason !== 'string' || !wait.reason.trim() || !(wait.since == null || Number.isSafeInteger(wait.since) && wait.since >= 0)) {
+    return undefined;
+  }
+  const reason = short(wait.reason);
+  return reason.trim() ? { state: wait.state.toWellFormed(), reason, since: wait.since ?? null } : undefined;
+}
 
 /** The one person whose asks these are, by ouro's own rule: the only family member with an account on this Mac. */
 export function ownerOf(friends) {
@@ -115,7 +127,10 @@ export function asked({ asks, tasks, leave, others = [], machine, paused, friend
     const changed = Date.parse(a.updatedAt) || null, known = was?.asks?.[a.id], done = {};
     const parts = a.steps.map((s, i) => {
       const text = short(s.step) || 'A part with no words';
-      if (!s.done) return { text, done: false, ...(has.has(`${a.id}#${i + 1}`) ? { who: has.get(`${a.id}#${i + 1}`) } : {}) };
+      if (!s.done) {
+        const wait = waitOf(s.wait);
+        return { text, done: false, ...(has.has(`${a.id}#${i + 1}`) ? { who: has.get(`${a.id}#${i + 1}`) } : {}), ...(wait === undefined ? {} : { wait }) };
+      }
       done[text] = known?.[text] ?? (known && close ? { at: changed } : { by: changed });
       return { text, done: true, ...done[text] };
     });
