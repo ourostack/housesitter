@@ -211,7 +211,7 @@ export function notForHouse({ kind } = {}, run = spawnSync) {
 // A display name alone doesn't enroll an agent. A matching Ouro v2 status does, even
 // when the daemon is down: status can report a ready bundle with no running daemon.
 // `ready` is null when this Mac couldn't find out: that is not a "no", and the Worker sends no notice for it.
-// `file` is `watching`'s: there it notes that the agent could answer here, because only then does a missing ouro-v2 mean it can't.
+// `file` keeps the agent that last could answer here, because only for that one does a missing ouro-v2 mean it can't.
 // Ouroboros takes only its own spelling, the agent's folder: "slugger", where the fleet's name for it may be "Slugger".
 export function agentReport(name, { run = spawnSync, home = os.homedir(), file } = {}) {
   if (!name) return null;
@@ -227,8 +227,7 @@ export function agentReport(name, { run = spawnSync, home = os.homedir(), file }
   if (typeof data?.agent !== 'string' || data.agent.toLowerCase() !== agent) {
     const folder = folders.some((f) => f.toLowerCase() === `${agent}.ouro`), missing = r.error?.code === 'ENOENT', here = folder && !missing;
     const check = `Check ouro-v2 status --agent ${own} --json.`;
-    const noted = file && missing && folder ? readJson(file, {}) : {};
-    if (noted.on === agent && noted.answered) {
+    if (file && missing && folder && readJson(file)?.agent === agent) {
       console.error(`${new Date().toISOString()} ${own} answered on this Mac before, and ouro-v2 is gone from ~/.local/bin, so the Worker is told it can't answer here.`);
       return { agent, ready: false };
     }
@@ -246,9 +245,8 @@ export function agentReport(name, { run = spawnSync, home = os.homedir(), file }
     if (reason === 'sign_in' && !(typeof age === 'number' && age >= 0 && age < 5 * 60000)) return { agent, ready: null };
     return { agent, ready: false };
   }
-  const noted = file ? readJson(file, {}) : {};
-  if (noted.on === agent && !noted.answered) {
-    try { fs.writeFileSync(file, JSON.stringify({ ...noted, answered: true }), { mode: 0o600 }); } catch (e) { console.error(`Couldn't save ${file}: ${e.message}`); }
+  if (file && readJson(file)?.agent !== agent) {
+    try { fs.writeFileSync(file, JSON.stringify({ agent }), { mode: 0o600 }); } catch (e) { console.error(`Couldn't save ${file}: ${e.message}`); }
   }
   // A pause is the person's own choice, and stops only what the agent sends unprompted, never its replies.
   return { agent, ready: true };
@@ -310,7 +308,7 @@ export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
   // With nothing to remember and nothing remembered, there may not even be a folder to write in.
   const none = !on && !fs.lstatSync(file, { throwIfNoEntry: false });
-  const keep = (retiring) => { const now = { on, retiring, ...(was.on === on && was.answered ? { answered: true } : {}) }; if (!(none && !retiring.length) && JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
+  const keep = (retiring) => { const now = { on, retiring }; if (!(none && !retiring.length) && JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
   const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
   const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;
