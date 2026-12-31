@@ -806,7 +806,20 @@ test('two reloads at once take an updater out once', (t) => {
   fs.rmSync(note);
   let looks = 0;
   go({ launchctl: (a) => { if (a[0] === 'print' && fs.existsSync(note) && !looks++) lc.type[HOUSE] = 'interactive (4)'; return lc.fn(a); } });
-  assert.equal(looks, 1); assert.deepEqual(lc.changed(), []); assert.ok(!fs.existsSync(note));
+  assert.ok(looks); assert.deepEqual(lc.changed(), []); assert.ok(!fs.existsSync(note));
+  // It takes its note while this one looks: this one leaves both alone until it is done.
+  lc.type[HOUSE] = 'daemon (3)'; looks = 0;
+  go({ launchctl: (a) => { const seen = lc.fn(a); if (a[0] === 'print' && !looks++) fs.writeFileSync(note, String(process.ppid)); return seen; },
+    sleep: () => { assert.equal(fs.readFileSync(note, 'utf8'), String(process.ppid)); lc.type[HOUSE] = 'interactive (4)'; fs.rmSync(note); } });
+  assert.deepEqual(lc.changed(), []);
+  // The same, but it is stopped after its bootout: this one puts the updater back.
+  lc.type[HOUSE] = 'daemon (3)'; looks = 0;
+  go({ launchctl: (a) => {
+    const seen = lc.fn(a);
+    if (a[0] === 'print' && !looks++) assert.throws(() => go({ pid: 2 ** 30, launchctl: (x) => { if (x[0] === 'bootstrap') throw new Error('killed'); return lc.fn(x); } }), /killed/);
+    return seen;
+  } });
+  assert.ok(lc.loaded.has(HOUSE)); assert.equal(lc.type[HOUSE], 'interactive (4)'); assert.ok(!fs.existsSync(note));
   // It was stopped long ago, and its pid is somebody else's now.
   lc.loaded.delete(HOUSE); fs.writeFileSync(note, String(process.ppid)); fs.utimesSync(note, 1, 1);
   go();
@@ -816,7 +829,8 @@ test('two reloads at once take an updater out once', (t) => {
 test('the reload a deploy starts is a process of its own that waits for that deploy to end', async (t) => {
   const f = fixture(), calls = path.join(f.base, 'calls'), stand = path.join(f.base, 'launchctl.mjs'), parent = path.join(f.base, 'parent.mjs');
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
-  fs.mkdirSync(releasesRoot(f.home), { recursive: true }); writePlist(f, HOUSE, asReady(HOUSE)); fs.writeFileSync(calls, '');
+  assert.ok((await run(f)).ok);
+  writePlist(f, HOUSE, oldUpdater(HOUSE)); fs.writeFileSync(calls, '');
   fs.writeFileSync(stand, `import cp from 'node:child_process'; import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
 const real = cp.spawnSync;
 cp.spawnSync = (cmd, args, o) => {
@@ -827,13 +841,13 @@ cp.spawnSync = (cmd, args, o) => {
   return { status: 0, stderr: '', stdout: args[0] === 'print' ? args[1] + ' = {\\n\\tstate = not running\\n\\tspawn type = ' + (last ? 'interactive (4)' : 'daemon (3)') + '\\n}' : '' };
 };
 syncBuiltinESMExports();`);
-  fs.writeFileSync(parent, `import { startReload } from ${JSON.stringify(new URL('../src/deploy.mjs', import.meta.url).href)};
-startReload({ home: ${JSON.stringify(f.home)}, uid: ${UID}, labels: [${JSON.stringify(HOUSE)}] });
-console.log('started'); setInterval(() => {}, 1000);`);
+  fs.writeFileSync(parent, `import { deploy } from ${JSON.stringify(new URL('../src/deploy.mjs', import.meta.url).href)};
+const r = await deploy({ name: 'housesitter', why: 'test', home: ${JSON.stringify(f.home)}, uid: ${UID} });
+console.log(JSON.stringify(r.jobs)); setInterval(() => {}, 1000);`);
   const p = spawn(process.execPath, [parent], { env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(stand).href}` }, stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(() => p.kill('SIGKILL'));
   const wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), said = () => fs.readFileSync(calls, 'utf8');
-  await new Promise((ok) => p.stdout.once('data', ok));
+  assert.match(await new Promise((ok) => p.stdout.once('data', (d) => ok(String(d)))), /reload-later/);
   await wait(4000);
   assert.equal(said(), '', 'the deploy is still running');
   p.kill('SIGKILL');
