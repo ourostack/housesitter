@@ -375,7 +375,9 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/brief")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
         launch(["-looked", "YES", "-hour", "13"])
-        app.buttons["Ask Housesitter"].firstMatch.tap()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        ask.tap()
         XCTAssertTrue(app.staticTexts["Word 39"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30))
         XCTAssertFalse(app.staticTexts["Word 27"].exists)
         let more = app.buttons["Show earlier messages"].firstMatch
@@ -737,11 +739,14 @@ private extension XCUIElementQuery {
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         let settings = app.buttons["Open Settings"].firstMatch
         if offer.waitForExistence(timeout: 20) {
+            for _ in 0..<8 where !offer.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(offer.isHittable, "the notification offer can be reached from the house")
             _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
             offer.tap()
             if no.waitForExistence(timeout: 10) { no.tap() }
         } else {
             XCTAssertTrue(settings.waitForExistence(timeout: 20), "a visible answer leaves either the notification offer or the existing Settings route")
+            for _ in 0..<8 where !settings.isHittable { app.swipeUp(velocity: .slow) }
             XCTAssertTrue(settings.isHittable, "a previous no leaves the existing Settings route")
         }
     }
