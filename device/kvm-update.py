@@ -193,13 +193,15 @@ def locked(home, wait=20):
 
 
 def looks(home):
-    """Which look status.json holds, and the inbox requests taken so far."""
+    """Which look status.json holds, and the inbox requests taken so far. The requests are read first: a new
+    look beside old requests is caught by the check under the lock, and an old look beside new ones wouldn't be."""
+    seen = load(home / "state.json", {}).get("seen_ids")
     try:
         s = (home / "status.json").stat()
         at = (s.st_ino, s.st_mtime_ns)
     except FileNotFoundError:
         at = None
-    return at, load(home / "state.json", {}).get("seen_ids")
+    return at, seen
 
 
 @contextlib.contextmanager
