@@ -1,0 +1,39 @@
+name: Seven-job paired launchd probe (non-merging)
+on:
+  push:
+    branches: [probe/paired-launchd-2075-attempt-1]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install the pinned test dependencies
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Verify launchd capability, then measure synthetic stand-ins
+        env:
+          PROBE_OUTPUT: ${{ runner.temp }}/paired-launchd-2075
+        run: python3 scripts/paired-launchd-2075.py
+      - name: Publish measured results or the exact capability gap
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/paired-launchd-2075/summary.md"; then
+            cat "$RUNNER_TEMP/paired-launchd-2075/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No measurement: the probe did not reach its capability check.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-launchd-2075
+          path: |
+            ${{ runner.temp }}/paired-launchd-2075/*.json
+            ${{ runner.temp }}/paired-launchd-2075/summary.md
+          retention-days: 7
