@@ -85,12 +85,15 @@ for (const [waiting, words] of [
     'Blocked by design review.', 'Waiting for review: not done.', 'Back to the app when CI passes.',
     "We can't fail over until we rule out any more writes.", 'Resuming work on the app layout when the build finishes.',
     "QA signed off, but we're still blocked by Design.", 'The release check will run tomorrow.',
-    'Back to the remaining fixes for the app layout when the build finishes.']],
+    'Back to the remaining fixes for the app layout when the build finishes.',
+    'The build is still going.', 'The release is still in progress.', 'Parked until Apple answers.', 'This is parked until the vendor replies.', 'Alarm set for 07:30.', 'Set an alarm for 07:30.',
+    'Nothing more to do here until the certificate arrives.', "There's nothing left for me to do until you approve it.", 'Waiting for CI: passed on one Mac so far.']],
   [false, ['Everything is blocked by design now.', 'Back to the old layout when the window is small.',
     "It can't crash before login any more.", 'Waiting for review: done.', 'CI is no longer running.',
     'No reminder set for 9am.', 'The job is not on hold until Friday.', 'No check will run tomorrow.',
     "It can't crash before login any more, even offline.", 'Returning to the old layout when the window is small.',
-    'Back to the old layout when the app window is small.']],
+    'Back to the old layout when the app window is small.',
+    'Waiting for CI: passed.', 'Waiting for approval: approved.', 'No builds are still going.', 'No alarm set for 07:30.', 'Nothing happens until you click Save.', 'Nothing more to do.']],
 ]) {
   for (const content of words) test(`promiseOf: ${waiting ? 'keep' : 'finished'}: ${content}`, () => {
     const expected = waiting ? content : null;
@@ -121,6 +124,14 @@ for (const [content, summary, waiting] of [
   ['Waiting for CI on #12.', 'Opened PR #13: CI passed.', true],
   ['Waiting for CI on #12.', 'CI: passed.', false],
   ['Waiting for CI.', "Opened PR #12: CI hasn't passed.", true],
+  ['The build is still going.', 'Opened the PR.', true],
+  ['The build is still going.', 'The build passed.', false],
+  ['Parked until Apple answers.', 'Merged the docs fix.', true],
+  ['Parked until Apple answers.', 'Apple answered: approved.', false],
+  ['Nothing more to do here until the certificate arrives.', 'Merged the docs fix.', true],
+  ['Nothing more to do here until the certificate arrives.', 'The certificate arrived. Installed it.', false],
+  ['Waiting for the release.', 'The release notes are out of date.', true],
+  ['Waiting for the release.', 'The release is out.', false],
   ['Waiting for the server to start.', 'Fixed and tested the client.', true],
   ['Waiting for the server to start.', 'Fixed and tested. The server failed to start.', true],
   ['Waiting for the server to start.', 'Fixed and tested. The server failed to start. The app is up.', true],
@@ -161,6 +172,66 @@ for (const [content, summary, waiting] of [
   for (const work of [[], [ev('tool.execution_start', { toolName: 'bash' })]]) {
     assert.equal(promiseOf([said, ...work, done]), waiting ? content : null);
   }
+});
+
+test('promiseOf: a wait for news from outside outlives other work, until newer words are about it', () => {
+  const said = (content) => ev('assistant.message', { content }), done = (summary) => ev('session.task_complete', { summary });
+  const asked = (content) => ev('user.message', { content }), tool = ev('tool.execution_start', { toolName: 'bash' }), woken = ev('system.notification');
+  const cases = (wait, ask, words) => [[said(wait), asked(ask), tool, said(words)], [said(wait), asked(ask), tool, done(words)], [said(wait), asked(ask), said('Looking.'), tool, said(words), done('Finished.')]];
+  for (const [wait, other, news] of [
+    ['Waiting for the release.', ['Merged the docs fix.', 'Published the docs page.', 'Updated the release notes.', 'Cancelled the stale CI run and fixed the docs.', 'Closed #9 as superseded by #10.', 'Fixed the docs. Nothing else is left on the docs.', 'Fixed the docs. The release is not out yet.',
+      'Fixed the docs. Ran npm test: all pass.', 'Bumped lodash to 4.17.21.', 'Installed the linter and fixed the docs.', 'The page scores 99.5 now.', 'The docs site is live.'],
+      ['The release is out and the fix is in it.', 'Released in 1.2.0.', 'Yes, v1.2.0 is available on npm and the fix works.', 'The release finished. The fix works in the installed app.', 'Yes. Installed v1.2.0; the fix works.', 'Deployed v1.2.0 on both Macs.', 'The fix is in v1.2.0 and works.', 'I am no longer waiting for the release.', 'The release was cancelled.', 'Fixed the docs. Nothing is left.', 'The fix is live.', 'Published to the App Store.', 'All done. The card is closed.']],
+    ["Merged. I'll check it once it ships.", ['Merged the docs fix.'], ['v1.2.0 is out.', "It's live now.", 'Checked it: the fix works.']],
+    ["I'll tell you when the release is out.", ['Fixed the docs.'], ['It shipped.']],
+    ["Merged #12. I'll check the site once it is released.", ['Checked the links in the docs.'], ['Checked the site. The fix works.']],
+    ["I'll verify it after the deploy.", ['Fixed the docs.'], ['Verified on the site: the new page loads.']],
+    ['Waiting for the deploy to finish.', ['Merged the docs fix.'], ['Deploy succeeded. The page loads.']],
+    ['Parked until Apple answers.', ['Merged the docs fix.'], ['Apple answered.', 'They approved it.']],
+    ['Waiting for approval from Apple.', ['Merged the docs fix.', 'Fixed the Apple sign-in button.'], ['Apple said yes.']],
+    ['Parked until the vendor replies.', ['Merged the docs fix.'], ['The vendor sent the file.']],
+    ['Nothing more to do here until the certificate arrives.', ['Merged the docs fix.'], ['Installed the certificate.']],
+  ]) {
+    for (const words of other) {
+      for (const history of [...cases(wait, 'Also fix the docs.', words), [said(wait), woken, tool, said(words)]]) assert.equal(promiseOf(history) != null, true, `${wait} / ${words}`);
+    }
+    for (const words of news) {
+      for (const history of [...cases(wait, 'Any news?', words), [said(wait), woken, tool, said(words)]]) assert.equal(promiseOf(history), null, `${wait} / ${words}`);
+      assert.equal(promiseOf([said(wait), asked('Also fix the docs.'), said(other[0]), asked('Any news?'), said(words), asked('And a typo.'), said('Fixed the typo.')]), null, `${wait} / ${words}, then more work`);
+    }
+  }
+  assert.equal(promiseOf([said('Waiting for the release.'), asked('Also fix the docs.'), said('Merged the docs fix.')]), 'Waiting for the release.', 'listed with the words of the wait');
+  const out = asked('Is the release out?');
+  assert.equal(promiseOf([said('Waiting for the release.'), out, said('Checking.'), tool, said('Yes, and the fix works.')]), null, 'an answer about it');
+  for (const end of [[said('Not yet.')], [said('Checking.'), tool, said('Not yet.')], [said('Let me look at the release.'), tool, said('It is not out yet.')], [said('Not yet.'), asked('Fix the docs.'), said('Fixed the docs.')]]) assert.ok(promiseOf([said('Waiting for the release.'), out, ...end]), 'an answer that it is still to come');
+  for (const stop of ['Never mind, stop.', 'close out', 'ok, stop waiting for it']) assert.equal(promiseOf([said('Waiting for the release.'), asked(stop), said('Stopped.')]), null, stop);
+  // The clean-up keeps a session whose pull request is open by itself, and these end when it merges, whatever the agent then says.
+  for (const wait of ['Opened #12. Waiting for review.', 'Waiting for #12 to merge.', "Opened PR #12. Waiting for Sam's approval of #12.", 'Waiting for the reviewer to approve #12.']) assert.equal(promiseOf([said(wait), asked('Merge it.'), tool, said('Squash-merged and deleted the branch.')]), null, wait);
+  // A task summary can be all the agent says in a turn.
+  const only = [asked('Fix it.'), tool, done('Merged #12. Waiting for the release.')];
+  for (const next of [asked('Also fix the docs.'), woken]) assert.equal(promiseOf([...only, next, tool, said('Fixed the docs.')]), 'Waiting for the release.');
+  assert.equal(promiseOf([...only, asked('Never mind.'), tool, said('Fixed the docs.')]), null);
+  assert.equal(promiseOf([said('Waiting for the release.'), asked('Is the release out?'), tool, done('Yes. The fix works.')]), null);
+  for (const [wait, go, words] of [
+    ['PR #12 is open. Waiting for your approval before I push.', 'yes, go ahead', 'Pushed to main. All done.'],
+    ['Waiting for your approval to delete the old branches.', 'go ahead', 'Deleted the 14 old branches.'],
+    ['The plan is above. Waiting for approval.', 'looks good', 'Done. The settings page now uses the new layout.'],
+    ['I will start once you approve.', 'ok', 'Built it. Tests pass.'],
+    ['Waiting for your answer.', 'the second one', 'Fixed the docs.'],
+  ]) {
+    for (const history of cases(wait, go, words)) assert.equal(promiseOf(history), null, `${wait} / ${go}`);
+    assert.ok(promiseOf([said(wait), woken, tool, said('Fixed the docs.')]), `${wait} / nobody wrote`);
+  }
+  for (const own of ['Waiting for the tests to finish.', 'Alarm set for 07:30.', "I'll look at the release at 9am.", 'Waiting for Docker to start.']) assert.equal(promiseOf([said(own), asked('Fix the docs.'), said('Fixed the docs.')]), null, own);
+  assert.equal(promiseOf([said('Waiting for the review.'), tool, said('Fixed the docs.')]), null, 'words said on the way, in a turn that went on');
+});
+
+test('promiseOf: a long history with many open waits is read quickly', () => {
+  const words = 'The page now loads its list in one request, and the older path stays for the Macs that need it. '.repeat(6);
+  const lines = Array.from({ length: 400 }, (_, i) => [ev('user.message', { content: 'Next.' }), ev('assistant.message', { content: `${words}Opened #${i + 1}. Waiting for ${i % 2 ? 'the release' : `Vendor${i} approval`}.` })]).flat();
+  const start = performance.now();
+  assert.equal(promiseOf(lines), 'Waiting for the release.');
+  assert.ok(performance.now() - start < 5000, `took ${Math.round(performance.now() - start)} ms`);
 });
 
 test('promiseOf: only what was still to come when the agent finished', () => {
