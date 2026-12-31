@@ -245,6 +245,10 @@ export const agentPath = (label, home = os.homedir()) => path.join(home, 'Librar
 
 export const agentLoaded = async (label, launchctl = (a) => run('/bin/launchctl', a)) => (await launchctl(['list', label])).code === 0;
 
+/** 'loaded', 'none', or 'unknown' when launchd didn't say. It answers 113 for no such job, and 112 when nobody is logged in at
+ *  the screen, as over SSH: then no job of theirs is loaded at all. */
+export const agentState = async (label, { launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() } = {}) => ({ 0: 'loaded', 112: 'none', 113: 'none' })[(await launchctl(['print', `gui/${uid}/${label}`])).code] ?? 'unknown';
+
 // Is a job switched off on purpose? In the config's launchd_disabled list, or with launchctl.
 export async function jobOff(label, { launchctl, uid, held = loadConfig().launchd_disabled }) {
   if (Array.isArray(held) && held.includes(label)) return 'config';

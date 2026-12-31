@@ -298,7 +298,9 @@ async function retireCopies(pending, fetchFn) {
  *  from here. It is noted before it is sent, so a Mac that goes down in between still does it. False while some wait. */
 export async function watching(file, name, phones, { fetchFn = fetch } = {}) {
   const was = readJson(file, {}), on = name?.trim().toLowerCase() || null;
-  const keep = (retiring) => { const now = { on, retiring }; if (JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
+  // With nothing to remember and nothing remembered, there may not even be a folder to write in.
+  const none = !on && !fs.lstatSync(file, { throwIfNoEntry: false });
+  const keep = (retiring) => { const now = { on, retiring }; if (!(none && !retiring.length) && JSON.stringify(now) !== JSON.stringify(readJson(file))) fs.writeFileSync(file, JSON.stringify(now), { mode: 0o600 }); return retiring; };
   const ended = was.on && was.on !== on ? [{ agent: was.on, phones: phones.filter((key) => key.includes('.')) }] : [];
   const retiring = keep([...(was.retiring ?? []).filter((p) => p.agent !== was.on), ...ended].filter((p) => p.agent !== on && p.phones.length));
   return !retiring.length || !keep(await retireCopies(retiring, fetchFn)).length;

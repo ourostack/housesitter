@@ -49,9 +49,9 @@ import * as MacJobs from '../src/mac-jobs.mjs';
 import { keepAsked, shareAsked } from '../src/asked.mjs';
 import { doctorShepherd, installShepherd, shepherdInstalled, shepherdJob, shepherdProblems } from '../src/shepherd-job.mjs';
 import { diskCleaner, doctorCleaner, dropCleaner, keepCleaner, sweepByHand } from '../src/disk-cleaner.mjs';
-import { setMarksJob } from '../src/memory-marks.mjs';
-import { setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
-import { keptByHand, pushLineCommand, pushLineFinding, setPushLineJob, workMac, workMacKept } from '../src/push-line.mjs';
+import { PLIST as MARKS_JOB, setMarksJob } from '../src/memory-marks.mjs';
+import { PLIST as SPOTLIGHT_JOB, setSpotlightJob, spotlightProblem } from '../src/spotlight.mjs';
+import { PLIST as PUSH_LINE_JOB, keptByHand, pushLineCommand, pushLineFinding, setPushLineJob, workMac, workMacKept } from '../src/push-line.mjs';
 import * as Apple from '../src/apple-account.mjs';
 import * as Steer from '../src/steer.mjs';
 import * as Hold from '../src/hold.mjs';
@@ -366,6 +366,15 @@ async function keepHands(on) {
   } catch (e) { console.error(`housesitter: could not ${on ? 'add' : 'remove'} ${MacJobs.HANDS}, which does what Housesitter asks of this Mac: ${e.message}`); }
 }
 
+// Has this Mac a job a check-in adds, or the settings folder that even one by hand makes? A folder that can't be read is an
+// error, never a no. The heartbeat adds the memory job too, and keeps it. launchd may hold a job whose file is gone.
+async function everCheckedIn() {
+  const there = (f) => fs.lstatSync(f, { throwIfNoEntry: false });
+  const jobs = [CHECK_IN, Rec.SWEEP, MacJobs.HANDS, ...(there(Rec.agentPath(Rec.AGENTS.heartbeat.label)) ? [] : [Memory.WATCH])];
+  const files = [path.dirname(configPath()), ...jobs.map((l) => Rec.agentPath(l)), SPOTLIGHT_JOB, MARKS_JOB, PUSH_LINE_JOB];
+  return files.some(there) || (await Rec.agentState(CHECK_IN)) !== 'none';
+}
+
 // `fleet check-in`: this Mac on the page every KVM serves to your phone (device/page.py). --install repeats it every minute.
 async function fleetCheckIn(opt, json, password = null) {
   if (opt['dry-run']) throw new Refusal('input-invalid', 'fleet check-in: --dry-run is not supported; nothing was sent, installed or removed.');
@@ -376,6 +385,10 @@ async function fleetCheckIn(opt, json, password = null) {
   if (opt.hands != null && !['on', 'off'].includes(opt.hands)) throw new Refusal('input-invalid', `--hands is on or off; got ${opt.hands}`);
   if (opt.hands && !opt.install) throw new Refusal('input-invalid', `--hands ${opt.hands} is saved for the job that checks in every minute, so give it with --install`);
   const label = CHECK_IN;
+  if (opt.uninstall && !await everCheckedIn()) {
+    if (json) emit({ told: [], nothing_installed: true, spotlight: { ok: true, changed: false }, marks: { ok: true, changed: false } }); else if (!opt.quiet) say("Nothing to uninstall: this Mac doesn't check in");
+    return 0;
+  }
   if (opt.uninstall) {
     const r = await Rec.uninstallAgent({ label });
     if (!r.ok) throw new Refusal('action-failed', `launchctl would not unload ${label}: ${r.error}`);
