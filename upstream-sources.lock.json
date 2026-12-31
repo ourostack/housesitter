@@ -4,7 +4,7 @@
     {
       "id": "ourostack-ouro-ui-ax",
       "repository": "ourostack/ouro-ui",
-      "commit": "6948a4f23dcf4782a74394f7292a68e1f18659a3",
+      "commit": "6877dbf419b2dd3a679a7acadda12338c2d1a04f",
       "license": "MIT",
       "files": [
         {
@@ -20,7 +20,7 @@
         {
           "sourcePath": "registry/ouro/ax/ax-claims.ts",
           "generatedPath": "lib/ouro-ui/registry/ouro/ax/ax-claims.ts",
-          "sha256": "bd266c64857c0bc9a7d6051b9b06c97c8e6a486d709ca1445cb66706448f5d66"
+          "sha256": "19a2d2eca7a92a78421113226c7e2c81f29fc067be2514033243df796c3a4f0c"
         },
         {
           "sourcePath": "registry/ouro/ax/cli.ts",
@@ -105,7 +105,7 @@
         {
           "sourcePath": "registry/ouro/ax/precise-copy.ts",
           "generatedPath": "lib/ouro-ui/registry/ouro/ax/precise-copy.ts",
-          "sha256": "3cf4ae137f2f81a207d9bfcf71cdcef3b19912f9596ed435d0d9e33017a3c593"
+          "sha256": "331482e3d439e9a91c0723ed3f31fc3a74b4411439e997ccb0c4f8f05f62a739"
         },
         {
           "sourcePath": "registry/ouro/ax/problem.ts",
@@ -150,12 +150,12 @@
         {
           "sourcePath": "registry/ouro/ax/xray.kit.mts",
           "generatedPath": "lib/ouro-ui/registry/ouro/ax/xray.kit.mts",
-          "sha256": "17b8318c1a152a798bac5d1a691220c68611e6bf2aa4a6c56936a7948d2a580f"
+          "sha256": "bb7540d823803e3b480697595512c864e00d40275378d5ac72861fcd502c24f0"
         },
         {
           "sourcePath": "registry/ouro/ax/xray.ts",
           "generatedPath": "lib/ouro-ui/registry/ouro/ax/xray.ts",
-          "sha256": "d1af2b150bc1410758304af5c82f5182cdb84217c096e09f6b626ebe6430af41"
+          "sha256": "36f0e3647396930e1cea0411659d7e29693e5b4803eac9e42d07720360bf1f27"
         },
         {
           "sourcePath": "scripts/ouro-census/base.mts",
@@ -175,12 +175,12 @@
         {
           "sourcePath": "scripts/ouro-census/census.mts",
           "generatedPath": "ax/scripts/ouro-census/census.mts",
-          "sha256": "9ab11ff55011d4940c551b232edb7d68dc72b0558ec01a5a729fd4c137df8484"
+          "sha256": "2fa8b9bf4b689fbdf4cc1311169d906036740dc5ec08e4bbe760c32f39e18bd2"
         },
         {
           "sourcePath": "scripts/ouro-census/checker.mts",
           "generatedPath": "ax/scripts/ouro-census/checker.mts",
-          "sha256": "0abc2e0c5a50a6b1aab3f341f5d60199a6ee335e0c1924d219aceec6eba520fa"
+          "sha256": "8a7b2c82ea5a036b4e4863337dfbc0a07114c15e0f494ee382fec74d334d5ad0"
         },
         {
           "sourcePath": "scripts/ouro-census/child.mts",
@@ -190,12 +190,22 @@
         {
           "sourcePath": "scripts/ouro-census/dist-manifest.json",
           "generatedPath": "ax/scripts/ouro-census/dist-manifest.json",
-          "sha256": "5fc57571d6a8df578efe5c01b92a43ebcc9bd6a7ab5cbbc784e21b485bf945cc"
+          "sha256": "d98cccfdd8636e58846509f07a8c9e151eaf94e378d662f9f4b6e944599f18e6"
         },
         {
           "sourcePath": "scripts/ouro-census/guard.mjs",
           "generatedPath": "ax/scripts/ouro-census/guard.mjs",
-          "sha256": "dc1f6da80c7168e042f90c3ca5333337351b7177ac476d679f34e818e0b16f0c"
+          "sha256": "59e4158630d32e99f75412b5065ff06465d58c45e64512c641ebf98749bc497a"
+        },
+        {
+          "sourcePath": "scripts/ouro-census/job.ps1",
+          "generatedPath": "ax/scripts/ouro-census/job.ps1",
+          "sha256": "f5d9cb85afbc083edb621a0d03a2165e322c9fd210bc2a3bb5ee3661c1d82011"
+        },
+        {
+          "sourcePath": "scripts/ouro-census/processes.mts",
+          "generatedPath": "ax/scripts/ouro-census/processes.mts",
+          "sha256": "de04ef3194ee8c71e3042c7e2a74e37f35ccfb34f78e381203f0eb95e3df96e7"
         },
         {
           "sourcePath": "scripts/ouro-census/report.mts",
@@ -260,7 +270,7 @@
         {
           "sourcePath": "site/public/css/ouro-base.css",
           "generatedPath": "device/page/ouro/ouro-base.css",
-          "sha256": "3561ceb7484dcd5e779917ec18af83417a1264ff96a24b9944bb28350fe3235d"
+          "sha256": "1111be6f110ae934599f04303521419dfc9eca785037ce233fbb00c0e157fbef"
         },
         {
           "sourcePath": "site/public/css/ouro-theme.css",
