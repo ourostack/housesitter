@@ -6,15 +6,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loopState } from '@ouro.bot/shepherd';
-import { iso, readJson, writeJson } from './recovery.mjs';
+import { loopState, tookTurnSince } from '@ouro.bot/shepherd';
+import { hhmm, iso, problemsText, readJson, short, writeJson } from './recovery.mjs';
 
 export const FRESH_MS = 24 * 3600000;
-// A schedule due before the app came back has this long after `after.at` to have run before it counts as missed.
-export const MISSED_GRACE_MS = 2 * 60000;
+// A schedule that fell due around a restart runs once the app gets to it: within 20 minutes of a restart with many sessions
+// (#2032). It has this long from when it was due, or from when the app came back if that is later, before it counts as missed.
+export const CATCH_UP_MS = 30 * 60000;
 const AWAIT = /ask_user|user_input|exit_plan|plan_approval|elicitation|permission|ask_question/i;
 const parse = (l) => { try { return JSON.parse(l); } catch { return null; } };
-const short = (id) => String(id).slice(0, 8);
 
 // Requests in a session's history that were opened and never closed since the session last started or resumed.
 // Returns { waits: [what], tools: [what] }. A stop by the person (abort) or a shutdown closes everything.
@@ -283,8 +283,10 @@ const idIn = (k) => (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 // What must be the same before and after: sessions, each worktree's branch and uncommitted files, schedules armed.
 // `st`: { sessions: [{ id, title, mode }], trees: { [id]: { path, branch, status } }, automations: [{ id, paused, next_run_at }],
 // drafts: [{ key, session, text }] | null }. A draft that is back with other text was edited after the restart, which is fine.
-export function compareStates(before, after) {
-  const problems = [];
+// `restartedAt` (ms): when the app came back. Returns { ok, sessions, problems, catching_up: [{ id, due, until }] }, the last one
+// being schedules that are due and still have time to run.
+export function compareStates(before, after, { restartedAt = 0 } = {}) {
+  const problems = [], catching_up = [];
   const have = new Map((after.sessions || []).map((s) => [s.id, s]));
   // A session archived since the snapshot, and the schedules it owned, left on purpose: not a restart problem.
   const archived = new Set(after.archived || []);
@@ -308,7 +310,11 @@ export function compareStates(before, after) {
     if (!n) problems.push({ what: 'schedule-missing', session: null, why: `schedule ${short(a.id)} is gone` });
     else if (!a.paused && !n.paused && !n.next_run_at) problems.push({ what: 'schedule-unarmed', session: null, why: `schedule ${short(a.id)} has no next run` });
     else if (!a.paused && n.paused) problems.push({ what: 'schedule-paused', session: null, why: `schedule ${short(a.id)} was paused by the restart` });
-    else if (!a.paused && a.next_run_at && n.next_run_at === a.next_run_at && Date.parse(a.next_run_at) < Date.parse(after.at) - MISSED_GRACE_MS) problems.push({ what: 'schedule-missed', session: null, why: `schedule ${short(a.id)} was due at ${a.next_run_at} and has not run` });
+    else if (!a.paused && a.next_run_at && n.next_run_at === a.next_run_at && Date.parse(a.next_run_at) < Date.parse(after.at)) {
+      const until = Math.max(Date.parse(a.next_run_at), restartedAt) + CATCH_UP_MS;
+      if (Date.parse(after.at) >= until) problems.push(missed(a.id, a.next_run_at));
+      else catching_up.push({ id: a.id, due: a.next_run_at, until: iso(until) });
+    }
   }
   if (Array.isArray(before.drafts) && before.drafts.length) {
     if (!Array.isArray(after.drafts)) problems.push({ what: 'drafts-unreadable', session: null, why: `${before.drafts.length} draft(s) could not be checked: the app's localStorage could not be read` });
@@ -317,8 +323,10 @@ export function compareStates(before, after) {
       for (const d of before.drafts) if (!back.has(d.key)) problems.push({ what: 'draft-lost', session: d.session, why: `the draft in ${d.session ? short(d.session) : d.key} did not come back (its text is kept in before.drafts)` });
     }
   }
-  return { ok: problems.length === 0, sessions: (before.sessions || []).length, problems };
+  return { ok: problems.length === 0, sessions: (before.sessions || []).length, problems, catching_up };
 }
+
+const missed = (id, due) => ({ what: 'schedule-missed', session: null, why: `schedule ${short(id)} was due at ${due} and has not run` });
 
 const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1 << 26, ...opts });
 const SQLITE = '/usr/bin/sqlite3';
@@ -374,26 +382,89 @@ export function realGuardDeps({ app, now = () => Date.now(), localStorage = read
   return { state };
 }
 
-function comparison(base, after, rec, now) {
-  const cmp = compareStates(base, after);
-  const notResumed = (rec?.results || []).filter((r) => !/^(resumed|already continued|handed off|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome }));
-  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec?.resumed ?? null, already_continued: rec?.already_continued ?? null };
+const TREE = new Set(['branch-changed', 'files-changed', 'worktree-missing']);
+
+// Compare one snapshot with the one at the quit. `worked(id)`: has a session, that one or another in the same folder, taken a turn
+// since the app came back? Agents switch branches and edit files, so there a difference no longer says anything about the restart.
+// Asked right after the snapshot, so no turn behind a change is missed.
+function look(deps, before, after, restartedAt) {
+  const turned = new Map();
+  const turn = (id) => { if (!turned.has(id)) turned.set(id, tookTurnSince(deps.history(id).lines, restartedAt)); return turned.get(id); };
+  const users = (dir) => [before, after].flatMap((s) => Object.entries(s.trees || {})).filter(([, t]) => t.path === dir).map(([id]) => id);
+  return { cmp: compareStates(before, after, { restartedAt }), worked: (id) => [id, ...users(before.trees[id].path)].some(turn) };
 }
 
+const atQuit = (deps, started) => { const s = readJson(path.join(deps.restartDir, 'restart-quit-state.json')); return s?.started === started ? s : null; };
+
+/** Before this run resumes anyone: what the restart did to the branches and files, for `recordRestart`, which looks once the
+ *  sessions are at work again. Null when it couldn't look. */
+export async function beforeResumes(deps, started, restartedAt) {
+  const before = atQuit(deps, started);
+  if (!before) return null;
+  try {
+    const { cmp, worked } = look(deps, before, await deps.restartSnapshot(), Date.parse(restartedAt));
+    return cmp.problems.filter((p) => TREE.has(p.what) && !worked(p.session));
+  } catch { return null; }
+}
+
+function comparison(base, after, rec, now, { deps, restartedAt, early }) {
+  const { cmp, worked } = look(deps, base, after, restartedAt);
+  // Where a session has worked since, the look before the resumes decides, even if things look right again by now. A worktree
+  // that is back was only not listed yet.
+  const archived = new Set(after.archived || []);
+  const lost = (early || []).filter((p) => !archived.has(p.session) && worked(p.session) && (p.what !== 'worktree-missing' || !after.trees?.[p.session]));
+  cmp.problems = [...cmp.problems.filter((p) => !TREE.has(p.what) || !worked(p.session)), ...lost];
+  cmp.ok = cmp.problems.length === 0;
+  const notResumed = (rec?.results || []).filter((r) => !/^(resumed|already continued|handed off|gone)/.test(r.outcome)).map((r) => ({ id: r.id, outcome: r.outcome }));
+  return { at: iso(now), ok: cmp.ok && notResumed.length === 0, sessions_before: cmp.sessions, sessions_after: after.sessions.length, problems: cmp.problems, ...(cmp.catching_up.length ? { catching_up: cmp.catching_up } : {}), not_resumed: notResumed, resume_checked: Boolean(rec), resumed: rec?.resumed ?? null, already_continued: rec?.already_continued ?? null };
+}
+
+const verifiedFile = (dir) => path.join(dir, 'restart-verified.json');
+
 // Compare the app with what was there at the quit, using this run's own resume results.
-export async function recordRestart(deps, started, report) {
-  const file = path.join(deps.restartDir, 'restart-verified.json');
-  const atQuit = readJson(path.join(deps.restartDir, 'restart-quit-state.json'));
-  const before = atQuit?.started === started ? atQuit : null;
+export async function recordRestart(deps, started, report, early = null) {
+  const file = verifiedFile(deps.restartDir);
+  const before = atQuit(deps, started);
   const results = report.resume;
   const rec = results && { results, ...report.resume_summary };
   let verified;
   try {
     if (!before) throw new Error('no snapshot at the quit');
-    verified = comparison(before, await deps.restartSnapshot(), rec, deps.now());
+    verified = comparison(before, await deps.restartSnapshot(), rec, deps.now(), { deps, restartedAt: Date.parse(report.restarted_at), early });
   } catch (e) {
     verified = { at: iso(deps.now()), ok: false, problems: [{ why: `could not compare restart snapshots: ${e.message}` }] };
   }
   writeJson(file, { lastRestartAt: Date.parse(report.restarted_at), before, verified });
   return verified;
+}
+
+/** Schedules that had time to catch up after the last restart, looked at again: one that ran, or that somebody paused or removed,
+ *  is settled; one still due when its time is up is a problem, and the restart failed its check after all. */
+export async function settleSchedules(deps) {
+  const file = verifiedFile(deps.restartDir), saved = readJson(file), v = saved?.verified;
+  if (!v?.catching_up?.length) return;
+  const rows = new Map((await deps.sql('SELECT id, next_run_at, paused_at IS NOT NULL AS paused FROM session_automations')).map((a) => [a.id, a]));
+  const due = v.catching_up.filter((c) => { const a = rows.get(c.id); return a && !a.paused && a.next_run_at === c.due; });
+  const late = due.filter((c) => deps.now() >= Date.parse(c.until)), left = due.filter((c) => !late.includes(c));
+  if (left.length === v.catching_up.length) return;
+  const { catching_up, ...rest } = v;
+  const verified = { ...rest, ...(left.length ? { catching_up: left } : {}), ...(late.length ? { ok: false, problems: [...(v.problems || []), ...late.map((c) => ({ ...missed(c.id, c.due), told: false }))] } : {}) };
+  // A restart that finished meanwhile has written its own.
+  if (readJson(file)?.lastRestartAt === saved.lastRestartAt) writeJson(file, { ...saved, verified });
+}
+
+/** Tells the agent, once, of schedules found missed after the restart had been reported as good. */
+export async function tellMissed(deps) {
+  const file = verifiedFile(deps.restartDir), saved = readJson(file);
+  const untold = (saved?.verified?.problems || []).filter((p) => p.told === false);
+  if (!untold.length) return;
+  for (const p of untold) p.told = true;
+  writeJson(file, saved);
+  await deps.tell(`The Copilot app came back at ${iso(saved.lastRestartAt)}, but not all its schedules ran: ${problemsText(untold)}. The app is up, so don't restart it for this. Read the report with housesitter restart-copilot --status.`);
+}
+
+/** Schedules still catching up after the restart at `restartedAt`, as a sentence, or null. */
+export function catchingUpText(list) {
+  if (!list?.length) return null;
+  return `${list.length === 1 ? '1 schedule is' : `${list.length} schedules are`} due and yet to run (${list.map((c) => short(c.id)).join(', ')}): not a problem unless still so at ${hhmm(Math.max(...list.map((c) => Date.parse(c.until))))}`;
 }

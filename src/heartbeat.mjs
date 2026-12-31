@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { appGeneration, appReady, appRestores, findMain, finishResumes, isDone, pendingRestart, restart, resumeSummary, runInProgress, skipOf, snapshot, stateDir, T, unheldResults, realDeps, DEFAULT_APP } from './copilot-app.mjs';
 import { judgeProgress, lastEvent } from './progress.mjs';
-import { readLocalStorage, realGuardDeps, staleQueued } from './restart-guards.mjs';
+import { readLocalStorage, realGuardDeps, settleSchedules, staleQueued, tellMissed } from './restart-guards.mjs';
 import { hhmm, iso, incidentsDir, readJson, recentIncidents, recordIncident, realTell, run, short, withoutMessages, writeJson } from './recovery.mjs';
 
 export const HB = {
@@ -367,6 +367,11 @@ export async function pass(opts, deps, say = () => {}) {
     Object.assign(res, r);
     if (!r.retry) save(r.state || {});
     return res;
+  }
+
+  // A schedule that was still to catch up when the last restart was checked.
+  if (!opts.dry_run) {
+    try { await settleSchedules(deps); await tellMissed(deps); } catch (e) { out(`could not look again at the schedules since the last restart: ${e.message}`); }
   }
 
   // A different app process than the last run saw: whatever the streak was, it was about the old one.

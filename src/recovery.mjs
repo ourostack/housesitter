@@ -311,9 +311,11 @@ export function verificationFailure(dir, restartedAt) {
   if (!restartedAt) return null;
   const state = readJson(path.join(dir, 'restart-verified.json'));
   if (state?.lastRestartAt !== Date.parse(restartedAt) || state.verified?.ok !== false) return null;
-  const problem = state.verified.problems?.[0];
-  return problem ? { stage: 'verify', why: problem.why } : null;
+  return state.verified.problems?.length ? { stage: 'verify', why: problemsText(state.verified.problems) } : null;
 }
+
+/** Every problem a check found, in one line. */
+export const problemsText = (problems) => (problems.length > 1 ? `${problems.length} problems: ` : '') + problems.map((p) => p.why).join('; ');
 
 // What --status shows of the recovery jobs: the heartbeat's last run and the last incidents. The six-hour health watch is Shepherd's.
 export function readRecovery(dir, now = Date.now()) {

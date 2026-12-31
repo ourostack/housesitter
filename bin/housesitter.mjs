@@ -595,9 +595,10 @@ async function restartCopilot() {
   if ([opts.t.settle, opts.t.settleMax, opts.t.grace, opts.t.person].some((n) => !Number.isFinite(n) || n < 0)) throw new Refusal('input-invalid', '--settle, --settle-max, --grace and --person-wait take a number of seconds');
   const stateDir = Copilot.stateDir();
   if (opt.status) {
+    const gd = Copilot.realDeps({ state: stateDir });
+    await RestartGuards.settleSchedules(gd).catch((e) => console.error(`housesitter: could not look again at the schedules since the last restart: ${e.message}`));
     const s = Copilot.readState(stateDir);
     const rec = Rec.readRecovery(stateDir);
-    const gd = Copilot.realDeps({ state: stateDir });
     const live = await Copilot.appLiveness(gd, app);
     const agents = await Agents.checkAgents();
     const prompts = await Prompts.readPromptsNow(stateDir, Prompts.realDeps({ state: stateDir }));

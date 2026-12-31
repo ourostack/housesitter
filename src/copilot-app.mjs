@@ -33,9 +33,9 @@ import { DEFER, READY, RESUME_T, ShepherdError, appReady, deps as shepherdDeps, 
 import { Refusal } from './hands.mjs';
 import { loadConfig } from './config.mjs';
 import { which } from './peer-watch.mjs';
-import { recordRestart } from './restart-guards.mjs';
+import { beforeResumes, catchingUpText, recordRestart } from './restart-guards.mjs';
 import { afterStart, beforeQuit, handoff, renderQueuedSends, savedSends } from './queued-sends.mjs';
-import { installAgent, readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
+import { installAgent, problemsText, readJson, recordIncident, verificationFailure, writeJson } from './recovery.mjs';
 
 // The app's sessions (the socket, the database, the histories) and the resume (its messages, its checks, its record) are Shepherd's; these are re-exported for the callers here.
 export { MAX_HISTORY_BYTES, appReady, lastReply, pickTargets, resumeText, sendTo, snapshot, tookTurnSince } from '@ouro.bot/shepherd';
@@ -555,8 +555,9 @@ async function runRestart(opts, deps, log, run) {
     } catch { /* the marker only stops a second resumer */ }
     if (deps.restartSnapshot && !opts.stand_in) {
       try {
-        const v = await recordRestart(deps, started, r);
-        if (!v.ok && v.problems.length) r.failed = { stage: 'verify', why: v.problems[0].why };
+        const v = await recordRestart(deps, started, r, run.beforeResumes);
+        if (!v.ok && v.problems.length) r.failed = { stage: 'verify', why: problemsText(v.problems) };
+        if (v.catching_up) { r.catching_up = v.catching_up; log(catchingUpText(v.catching_up)); }
       } catch (e) { r.failed = { stage: 'verify', why: `could not record restart verification: ${e.message}` }; }
       if (r.failed) { r.ok = false; log(`FAILED at verify: ${r.failed.why}`); }
     }
@@ -895,6 +896,7 @@ export async function finishResumes({ opts, deps, log, report, step, t, before, 
     log(`checked retained sends after relaunch\n  ${renderQueuedSends(status)}`);
   }
   if (!opts.resume) { report.ok = true; return report; }
+  if (deps.restartSnapshot && opts.run && !opts.stand_in) opts.run.beforeResumes = await beforeResumes(deps, opts.run.started, report.restarted_at);
   // 4. Resume and verify.
   const leftAlone = [], held = [];
   const res = await resumeAfter({ before, opts, startedAt, restartedAt: deps.now(), t, lanes, includeHeld: true, leftAlone, held }, deps, log);
@@ -1151,7 +1153,10 @@ export function readState(dir = stateDir(), now = Date.now(), boot = now - os.up
     Object.assign(st, { state: 'failed', step: 'failed at verify', failed });
     if (result) Object.assign(result, { ok: false, failed });
   }
-  return { ...base, state: st.state, step: st.step, started: st.started, updated: st.updated, ...(st.held_since ? { held_since: st.held_since } : {}), age_s: age, stale: st.state === 'running' && age > 600, ...(st.failed ? { failed: st.failed } : {}), ...(st.not_resumed ? { not_resumed: st.not_resumed } : {}), ...(st.archived ? { archived: st.archived } : {}), result };
+  const verified = st.state !== 'running' && st.restarted_at ? json('restart-verified.json') : null;
+  const catching_up = verified?.lastRestartAt === Date.parse(st.restarted_at) ? verified?.verified?.catching_up : null;
+  if (result) { delete result.catching_up; if (catching_up) result.catching_up = catching_up; }
+  return { ...base, state: st.state, step: st.step, started: st.started, updated: st.updated, ...(st.held_since ? { held_since: st.held_since } : {}), age_s: age, stale: st.state === 'running' && age > 600, ...(st.failed ? { failed: st.failed } : {}), ...(st.not_resumed ? { not_resumed: st.not_resumed } : {}), ...(st.archived ? { archived: st.archived } : {}), ...(catching_up ? { catching_up } : {}), result };
 }
 
 // A restart job that is running now (its last step under ten minutes ago): starting another would end it mid-way.
@@ -1167,6 +1172,7 @@ export function renderState(s) {
   L.push(`  started ${s.started}${s.updated ? `, last step ${s.age_s} s ago (${s.updated})` : ''}`);
   if (s.stale) L.push(`  no step for ${Math.round(s.age_s / 60)} min: the job may have died${s.log ? '; read the log below' : ''}`);
   if (s.failed) L.push(`  failed at ${s.failed.stage}: ${s.failed.why}`);
+  if (s.catching_up) L.push(`  ${catchingUpText(s.catching_up)}`);
   if (s.queued_sends) L.push(`  ${renderQueuedSends(s.queued_sends)}`);
   const not = s.not_resumed?.filter((id) => !s.result?.held?.some((h) => h.id === id));
   if (not?.length) L.push(`  not resumed: ${not.map(short).join(', ')}`);
