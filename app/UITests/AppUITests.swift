@@ -590,6 +590,19 @@ private extension XCUIElementQuery {
         XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 60))
     }
 
+    /// What may have been done is never called unsent, or you would have it done twice.
+    func testSaysWhenHousesitterMayHaveDoneIt() throws {
+        let left: [String: Any] = [sample: [["text": "Restart Garage mini", "id": "10570000-0000-4000-8000-000000000000", "triedAt": Date.now.timeIntervalSinceReferenceDate - 600, "state": "unsure"]]]
+        let data = try JSONSerialization.data(withJSONObject: left, options: .withoutEscapingSlashes)
+        launch(["-theirs", "<\(data.map { String(format: "%02x", $0) }.joined())>"])
+        _ = see("Studio")
+        see("Ask Housesitter").tap()
+        _ = see("Housesitter may have done this", 60)
+        XCTAssertTrue(app.buttons["Send again"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Not sent", "didn’t go")).firstMatch.exists)
+        picture("it may have been done")
+    }
+
     /// Trouble is never dressed up: at midnight on New Year's Eve, with a Mac frozen, the sky is as on any other night.
     func testNoFireworksWhileAMacNeedsYou() {
         launch(["-date", "2027-01-01T00:00"])

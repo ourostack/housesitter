@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class FakeV2:
     def __init__(self, state):
         self.state, self.turns, self.said, self.approvals, self.decided, self.refuse = state, {}, [], [], [], None
-        self.lock, self.asked = threading.RLock(), []
+        self.lock, self.asked, self.boot = threading.RLock(), [], "boot-1"
         os.makedirs(state, exist_ok=True)
         open(os.path.join(state, "ouro.db"), "w").close()
         self.start()
@@ -57,6 +57,8 @@ class FakeV2:
                     return self.reply(200, {"status": "completed", "text": "Done, as you said.", "approval": None})
                 with me.lock:
                     turn = me.turns.get(body["inbound_key"])
+                    if body.get("boot_id", me.boot) != me.boot and not (turn and turn["over"].is_set()):  # ourostack/ouroboros#6361
+                        return self.reply(200, {"status": "cancelled", "text": ""})
                     if turn:
                         return self.reply(200, {"status": "duplicate", "text": "already handled; the model was not called again"} if turn["over"].is_set() else {"status": "in_progress", "text": ""})
                     turn = me.turns[body["inbound_key"]] = {"over": threading.Event(), "report": {}}

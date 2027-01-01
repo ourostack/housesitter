@@ -244,6 +244,9 @@ threading.Thread(target=garage.serve_forever, daemon=True).start()
 at = "http://127.0.0.1:%d" % garage.server_address[1]
 page.CSP = page.CSP.replace("connect-src 'self'", "connect-src 'self' %s ws%s" % (at, at[4:]))
 heard = page.kvm_macs
+LOST = "10570000-0000-4000-8000-000000000000"  # a message this KVM can't account for: it may have been done
+take_back = page.take_back
+page.take_back = lambda turn: turn == LOST or take_back(turn)
 page.kvm_macs = lambda now: [dict(m, page=at + "/") if m["name"] == frozen["name"] else m for m in heard(now)]
 
 
