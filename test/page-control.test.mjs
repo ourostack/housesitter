@@ -69,6 +69,79 @@ async function open(t, options, config = {}) {
 const until = async (what) => { for (;;) { const got = await what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } };
 const EVIL = { origin: 'https://evil.example', 'x-forwarded-host': 'kvm.example.ts.net' };
 
+test('native fixture preparation shares its overall deadline without changing the default limit', () => {
+  const child = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-c', `
+import ast, pathlib, types, os
+source = pathlib.Path("scripts/page-sample.py").read_text()
+function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == "existing_macs")
+expected = 50
+def output(arguments, timeout):
+    assert 0 < timeout <= expected, (timeout, expected)
+    return b""
+scope = {
+    "importlib": types.SimpleNamespace(util=types.SimpleNamespace(module_from_spec=lambda spec: object())),
+    "spec": types.SimpleNamespace(loader=types.SimpleNamespace(exec_module=lambda module: None)),
+    "subprocess": types.SimpleNamespace(check_output=output), "os": os, "ROOT": "synthetic",
+    "native_context": None, "native_limit": 5, "native_clock": 10,
+    "time": types.SimpleNamespace(monotonic=lambda: 11),
+}
+exec(compile(ast.Module(body=[function], type_ignores=[]), "page-sample.py", "exec"), scope)
+assert list(scope["existing_macs"]()) == []
+expected = 4
+scope["native_context"] = {"job": "synthetic"}
+assert list(scope["existing_macs"]()) == []
+`], { cwd: ROOT, encoding: 'utf8', timeout: 10000 });
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, child.stderr);
+});
+
+test('a native fixture exits after real result export, and fails on missing or malformed results', {
+  skip: process.platform === 'win32',
+  timeout: 20000,
+}, async (t) => {
+  for (const kind of ['exported', 'malformed', 'missing']) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'native-fixture-'));
+    const results = path.join(temp, 'results');
+    fs.mkdirSync(results);
+    const page = spawn('python3', ['scripts/page-sample.py', '0'], {
+      cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env, GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted',
+        GITHUB_REPOSITORY: 'synthetic/app', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_JOB: 'phone', GITHUB_SHA: '1'.repeat(40), RUNNER_TEMP: temp,
+        UDID: '00000000-0000-0000-0000-000000000001',
+        HOUSESITTER_FIXTURE_RESULTS: results, HOUSESITTER_FIXTURE_SECONDS: '5',
+      },
+    });
+    const exited = once(page, 'exit');
+    t.after(() => { if (page.exitCode === null && page.signalCode === null) page.kill(); });
+    let stderr = '';
+    page.stderr.on('data', (data) => { stderr += data; });
+    const ready = await Promise.race([
+      once(page.stdout, 'data'),
+      exited.then(([code]) => { throw new Error(`fixture ended before listening (${code}): ${stderr}`); }),
+    ]);
+    assert.match(String(ready[0]).trim(), /^http:\/\/127\.0\.0\.1:\d+$/);
+    if (kind !== 'missing') {
+      const metadata = path.join(results, 'native-metadata');
+      fs.mkdirSync(metadata);
+      fs.writeFileSync(path.join(metadata, 'index.json'), kind === 'exported' ? '{"bundle":"attempt.xcresult","cases":[]}' : '{"cases":42}');
+    }
+    const [code] = await exited;
+    const started = JSON.parse(stderr.split('\n').find((line) => line.startsWith('Native fixture started: ')).slice('Native fixture started: '.length));
+    const proof = JSON.parse(stderr.split('\n').find((line) => line.startsWith('Native fixture: ')).slice('Native fixture: '.length));
+    assert.equal(started.pid, page.pid);
+    assert.equal(started.started_at, proof.started_at);
+    assert.equal(started.deadline, started.started_at + 5);
+    assert.equal(proof.pid, page.pid);
+    assert.equal(proof.context.GITHUB_JOB, 'phone');
+    assert.equal(proof.udid, '00000000-0000-0000-0000-000000000001');
+    assert.ok(proof.completed_at >= proof.started_at);
+    assert.equal(proof.status, kind === 'exported' ? 'stopped' : 'failed');
+    assert.equal(code === 0, kind === 'exported');
+  }
+});
+
 test('the sample says how long ago the app asked for its Macs, for a UI test that finds none', async (t) => {
   const { ask } = await open(t);
   assert.equal((await ask('/sample/asked')).macs_asked_for_seconds_ago, null);
