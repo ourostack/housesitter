@@ -14,7 +14,7 @@ export const required = [
 ];
 
 export function verify(summary, tree) {
-  if (summary.failedTests !== 0 || summary.passedTests < required.length) {
+  if (summary?.failedTests !== 0 || !Number.isInteger(summary.passedTests) || summary.passedTests < required.length) {
     throw new Error(`Native proof is incomplete or failed: ${JSON.stringify(summary)}`);
   }
   const cases = [];

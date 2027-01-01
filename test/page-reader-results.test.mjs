@@ -17,6 +17,9 @@ test('missing, skipped and zero-test native results never count as proof', () =>
   assert.throws(() => verify(summary, {}), /did not pass/);
   assert.throws(() => verify(summary, { children: cases().slice(1) }), /did not pass/);
   assert.throws(() => verify({ failedTests: 0, passedTests: 0 }, {}), /incomplete/);
+  for (const malformed of [null, {}, { failedTests: 0 }, { ...summary, passedTests: null }, { ...summary, passedTests: '9' }]) {
+    assert.throws(() => verify(malformed, { children: cases() }), /incomplete or failed/);
+  }
   const tests = cases();
   tests[0].result = 'Skipped';
   assert.throws(() => verify(summary, { children: tests }), /did not pass/);
