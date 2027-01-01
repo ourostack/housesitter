@@ -1261,6 +1261,10 @@ test('archive files 2091: a spent budget stops a files/ stage, and the next pass
       await go(1000);
       assert.equal(looked[0], 'b', 'the next pass starts behind it');
       assert.deepEqual(log.cache, ['/s/b/files', '/s/c/files']);
+      log.cache.length = 0;
+      d.quietFor = () => { clock += 5000; return Infinity; };
+      await go(1000);
+      assert.deepEqual(log.cache.length, 1, 'a folder whose own checks outlast the turn still goes');
     } finally { Date.now = real; }
   }
 });
@@ -1343,6 +1347,8 @@ test('archive files 2091: unknown archive dates, running state, open files and c
     return read(p, ...args);
   });
   assert.deepEqual((await q.run({ low: true })).log.cache, []);
+  q.age(orphan.dir, new Date(Date.now() - 20 * DAY));
+  for (const safe of [true, false]) assert.deepEqual((await q.run({ low: true, safe })).log.cache, [], 'a workspace whose session row is gone keeps the whole folder too');
   for (const s of [malformedWorkspace, malformedSession, unknownRunning, unreadable, boundary, orphan, unknownLock]) assert.ok(fs.existsSync(s.files));
   q.db.exec('ALTER TABLE workspaces RENAME COLUMN archived_at TO unknown_archive');
   assert.deepEqual((await q.run({ low: true })).log.cache, [], 'an unreadable archive column is not an empty archive table');

@@ -580,13 +580,13 @@ export async function pass(opts, deps, say = () => {}) {
   const retain = async () => {
     if (!opts.dry_run && !t.safeMode) await timed('lean hooks', async () => { try { deps.ensureLeanHooks?.(); } catch { /* a courtesy; the pass goes on */ } });
     const rows = await timed('session rows', getRows);
-    const dropScratch = async (s, { quiet, archived, cat, what, stop }) => {
+    const dropScratch = async (s, { quiet, archived, cat, what }) => {
       const first = sessionWhy(rows, s.id, archived) || deps.scratchHeld?.(s);
       if (first) { keep(cat, first); return; }
       const n = deps.size(s.files); // before the checks: sizing a big folder takes a while, and they must be the last thing read
       const why = await scratchWhy(s, quiet, archived);
       if (why) { keep(cat, why); return; }
-      if (stop()) return;
+      // No look at the clock here: a folder that has passed every check goes, or one whose checks are slow never would.
       if (!opts.dry_run) { try { deps.remove(s.files); } catch (e) { out(`could not remove files/ of ${what} session ${s.id.slice(0, 8)}: ${e.message}`); return; } }
       retained.archivedFiles += n; out(`${opts.dry_run ? 'would remove' : 'removed'} files/ of ${what} session ${s.id.slice(0, 8)}: ${gib(n)}`);
     };
@@ -598,24 +598,24 @@ export async function pass(opts, deps, say = () => {}) {
       const at = Math.max(0, order.findIndex((id) => id >= from));
       const todo = [...order.slice(at), ...order.slice(0, at)];
       let next = 0;
-      while (next < todo.length && !stop()) await take(todo[next++], stop);
+      while (next < todo.length && !stop()) await take(todo[next++]);
       stamp({ scratchFrom: { ...(deps.readState()?.scratchFrom || {}), [stage]: todo[next] } });
       if (next < todo.length) out(`${stage} stage ended early; ${todo.length - next} session(s) wait for the next pass`);
     };
     await timed('archived files/', async () => {
       if (t.safeMode) return;
-      await scratchTurn('archived files/', rows?.filesArchived || [], async (id, stop) => {
+      await scratchTurn('archived files/', rows?.filesArchived || [], async (id) => {
         const s = deps.archivedScratch?.(id);
-        if (s) await dropScratch({ ...s, id }, { quiet: t.archivedQuiet, archived: true, cat: 'archived scratch', what: 'archived', stop });
+        if (s) await dropScratch({ ...s, id }, { quiet: t.archivedQuiet, archived: true, cat: 'archived scratch', what: 'archived' });
       });
     });
     await timed('idle session files/', async () => {
       // Out of safe mode the stage above has had the archived ones. In safe mode it is off, and this one takes them.
       const found = (rows ? deps.idleSessionScratch?.(now - t.idleScratchQuiet) || [] : []).filter((s) => t.safeMode || !rows.filesArchived?.has(s.id));
       const byId = new Map(found.map((s) => [s.id, s]));
-      await scratchTurn('idle session files/', byId.keys(), async (id, stop) => {
+      await scratchTurn('idle session files/', byId.keys(), async (id) => {
         const archived = Boolean(rows.filesArchived?.has(id));
-        await dropScratch(byId.get(id), { quiet: t.idleScratchQuiet, archived, cat: 'idle session scratch', what: archived ? 'archived' : 'idle', stop });
+        await dropScratch(byId.get(id), { quiet: t.idleScratchQuiet, archived, cat: 'idle session scratch', what: archived ? 'archived' : 'idle' });
       });
     });
     await timed('old sessions', async () => {
@@ -631,7 +631,7 @@ export async function pass(opts, deps, say = () => {}) {
       let gone = 0, bytes = 0, waiting = 0;
       for (const s of deps.oldSessions?.(now - minQuiet) || []) {
         if (late()) break;
-        if (rows.live.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
+        if (rows.live.has(s.id) || rows.orphans?.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
         if (s.held || PROTECTED_PATH.test(s.dir) || (deps.protectedDirect || deps.protectedBy)?.(s.dir)) { keep('old session', 'it is protected'); continue; }
         const known = rows.known.has(s.id);
         const need = known ? t.oldSessionQuiet : (TEMP_CWD.test(s.cwd || '') ? Math.min(t.unlistedSessionQuiet, t.scratchSessionQuiet) : t.unlistedSessionQuiet);
