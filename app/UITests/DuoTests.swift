@@ -42,8 +42,9 @@ import XCTest
             sleep(3)
             try hinge.shot(name)
             // Unfolded, `app.frame` can still be as it was before the last turn. The picture says which way it lies.
-            XCTAssertEqual(max(seen.frame.width, seen.frame.height), max(app.frame.width, app.frame.height), accuracy: 1, name)
-            XCTAssertEqual(min(seen.frame.width, seen.frame.height), min(app.frame.width, app.frame.height), accuracy: 1, name)
+            let shown = seen.frame, window = app.frame
+            XCTAssertEqual(max(shown.width, shown.height), max(window.width, window.height), accuracy: 1, name)
+            XCTAssertEqual(min(shown.width, shown.height), min(window.width, window.height), accuracy: 1, name)
         }
         func leave() {
             XCTAssertTrue(app.leavesFullScreen(of: seen, to: whole))
@@ -87,9 +88,10 @@ import XCTest
         XCTAssertTrue(pad.waitForExistence(timeout: 20))
         sleep(3)
         try hinge.shot("4-book-controlling")
-        XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
-        XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(screen.frame), "and is the pad")
-        XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, screen.frame.maxY, "the keys are clear of it")
+        let book = screen.frame
+        XCTAssertGreaterThan(book.width, app.frame.width * 0.8, "the picture has the width")
+        XCTAssertTrue(pad.frame.insetBy(dx: -1, dy: -1).contains(book), "and is the pad")
+        XCTAssertGreaterThan(app.buttons["Zoom"].firstMatch.frame.minY, book.maxY, "the keys are clear of it")
         XCTAssertEqual(app.buttons["Return"].firstMatch.frame.minY, app.buttons["Keyboard"].firstMatch.frame.minY, accuracy: 1, "in one row, so the picture has the height")
         XCTAssertEqual(app.buttons["Option"].firstMatch.frame.height, app.buttons["Shift"].firstMatch.frame.height, accuracy: 1, "no word is broken")
         app.buttons["Keyboard"].firstMatch.tap()
@@ -103,8 +105,9 @@ import XCTest
         try hinge.rotateRight()
         sleep(3)
         try hinge.shot("6-tall-controlling")
-        XCTAssertGreaterThan(screen.frame.width, app.frame.width * 0.8, "the picture has the width")
-        XCTAssertLessThan(screen.frame.maxY, pad.frame.minY, "the picture is above the pad")
+        let tall = screen.frame
+        XCTAssertGreaterThan(tall.width, app.frame.width * 0.8, "the picture has the width")
+        XCTAssertLessThan(tall.maxY, pad.frame.minY, "the picture is above the pad")
         XCTAssertLessThan(app.buttons["Return"].firstMatch.frame.maxX, app.frame.maxX, "no key is cut off")
         stop.tap()
 
@@ -403,7 +406,11 @@ extension DuoTests {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge(), app = XCUIApplication()
         continueAfterFailure = true // every picture is wanted
-        for (port, name) in [(4181, "one"), (4182, "two"), (4183, "three"), (4185, "five")] {
+        for (port, name, gables) in [
+            (4181, "one", ["All is well"]), (4182, "two", ["All is well"]),
+            (4183, "three", ["Can’t reach Evangeline’s Mac mini", "Can’t reach\nEvangeline’s Mac mini"]),
+            (4185, "five", ["3 Macs need a look"]),
+        ] {
             for hour in ["13", "22"] {
                 try hinge.set(.closed)
                 app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"http://127.0.0.1:\(port)\")"]
@@ -411,7 +418,8 @@ extension DuoTests {
                 let ada = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Mac mini'")).firstMatch
                 XCTAssertTrue(ada.waitForExistence(timeout: 40))
                 try turnUpright(app, on: hinge)
-                sleep(port >= 4183 ? 18 : 4) // one that can't be reached is called so after a while
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label IN %@", gables)).firstMatch
+                    .waitForExistence(timeout: port >= 4183 ? 18 : 4), "the house has heard from its Macs before its picture")
                 try hinge.shot("house-\(name)-\(hour)-shut")
                 if port == 4182 { // both windows and both names, without a swipe
                     let ask = app.buttons["Ask Housesitter"].firstMatch.frame

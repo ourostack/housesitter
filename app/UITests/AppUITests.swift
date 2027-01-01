@@ -875,8 +875,8 @@ extension XCUIApplication {
     func seesLastAnswer(over box: XCUIElement, line: UInt = #line) {
         let last = staticTexts.matching(NSPredicate(format: "label CONTAINS 'say what it stopped on'")).firstMatch
         guard last.exists else { return XCTFail("the last answer isn't there", line: line) }
-        let title = navigationBars.firstMatch.frame.maxY
-        XCTAssertTrue(last.frame.minY >= title && last.frame.maxY <= box.frame.minY, "the last answer (\(last.frame)) shows whole between the title (\(title)) and the message box (\(box.frame))", line: line)
+        let title = navigationBars.firstMatch.frame.maxY, answer = last.frame, composer = box.frame
+        XCTAssertTrue(answer.minY >= title && answer.maxY <= composer.minY, "the last answer (\(answer)) shows whole between the title (\(title)) and the message box (\(composer))", line: line)
         XCTAssertFalse(buttons["Jump to latest"].exists, "you are still at the latest message", line: line)
     }
 
@@ -887,8 +887,8 @@ extension XCUIApplication {
     func seesNewAnswer(over box: XCUIElement, line: UInt = #line) {
         let end = newAnswer
         guard end.exists else { return XCTFail("the answer isn't there", line: line) }
-        let title = navigationBars.firstMatch.frame.maxY
-        XCTAssertTrue(end.frame.maxY > title && end.frame.maxY <= box.frame.minY, "the answer's end (\(end.frame)) shows between the title (\(title)) and the message box (\(box.frame))", line: line)
+        let title = navigationBars.firstMatch.frame.maxY, answer = end.frame, composer = box.frame
+        XCTAssertTrue(answer.maxY > title && answer.maxY <= composer.minY, "the answer's end (\(answer)) shows between the title (\(title)) and the message box (\(composer))", line: line)
         XCTAssertFalse(buttons["Jump to latest"].exists, "you are at the latest message", line: line)
     }
 }

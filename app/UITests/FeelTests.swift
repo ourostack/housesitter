@@ -82,12 +82,12 @@ import XCTest
         for (posture, name) in [(OuroDuoHinge.Posture.open, "open"), (.partiallyOpen, "half open")] {
             try hinge.set(posture)
             for (light, hour) in hours {
-                start(hour)
-                sleep(2)
-                try hinge.shot("feel \(name) \(light) the clock")
-                let feel = OuroFeel(app)
-                XCTContext.runActivity(named: "the clock on the house, \(name), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
-                try await walk("\(name), \(light)", hour: hour) { try hinge.shot("feel \(name) \(light) \($0)") }
+                try await walk("\(name), \(light)", hour: hour, clock: {
+                    sleep(2)
+                    try hinge.shot("feel \(name) \(light) the clock")
+                    let feel = OuroFeel(self.app)
+                    XCTContext.runActivity(named: "the clock on the house, \(name), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
+                }) { try hinge.shot("feel \(name) \(light) \($0)") }
             }
         }
     }
@@ -300,14 +300,15 @@ import XCTest
         _ = see("Setting up the kitchen iMac")
     }
 
-    /// Each screen from a fresh start, so one that fails doesn't hide the next.
-    private func walk(_ posture: String, hour: String, shot: (String) throws -> Void = { _ in }) async throws {
+    /// Each route starts fresh; the fold's clock check uses that same house.
+    private func walk(_ posture: String, hour: String, clock: (() throws -> Void)? = nil, shot: (String) throws -> Void = { _ in }) async throws {
         let feel = OuroFeel(app)
         func look(_ screen: String) throws {
             try shot(screen)
             XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
         }
         start(hour)
+        try clock?()
         try look("the house")
         openItsWork()
         try look("its own work")
