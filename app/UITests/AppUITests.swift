@@ -1,5 +1,6 @@
 import OuroFeel
 import OuroFeelCore
+import Vision
 import XCTest
 
 @MainActor extension XCTestCase {
@@ -839,6 +840,7 @@ private extension XCUIElementQuery {
                 let draft = words.value as? String ?? ""
                 XCTAssertTrue(draft.contains(id) && draft.contains("expiring") && draft.contains("Build agent") && draft.contains("shell") && draft.contains("Kitchen iMac with a rather long name"), draft)
                 XCTAssertTrue(draft.contains("not giving approval"), draft)
+                try readUnsentQuestion(draft, named: "complete unsent question for \(id), \(name)")
                 drafts.append(draft)
                 let after = try await conversation()
                 XCTAssertEqual(after.count, before.count, "opening request and question sends no message or approval")
@@ -902,6 +904,7 @@ private extension XCUIElementQuery {
                 _ = see("Housesitter looks after your Macs", 40)
                 let draft = words.value as? String ?? ""
                 XCTAssertTrue(draft.contains("request-one") && draft.contains("not giving approval"), draft)
+                try readUnsentQuestion(draft, named: "complete unsent question through another box, \(name)")
                 let after = try await conversation(from: garage)
                 XCTAssertEqual(after.count, before.count, "opening a question through another strand sends nothing")
                 picture("unsent question through another box, \(name)")
@@ -918,6 +921,69 @@ private extension XCUIElementQuery {
             readRecord(reported, named: "wait from another box with \(mode), \(name)")
           }
         }
+    }
+
+    private func readUnsentQuestion(_ expected: String, named name: String) throws {
+        func compact(_ text: String) -> String {
+            text.lowercased().replacingOccurrences(of: "[^a-z0-9]", with: "", options: .regularExpression)
+        }
+        let whole = compact(expected)
+        guard !whole.isEmpty else {
+            XCTFail("no question to read: \(name)")
+            return
+        }
+        let screen = app.windows.firstMatch
+        var covered = 0, previous: String?
+        for index in 0..<30 {
+            let image = try XCTUnwrap(words.screenshot().image.cgImage, "no painted draft: \(name)")
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            let lines = try XCTUnwrap(request.results, "could not read the draft picture: \(name)")
+            let margin = 2 / CGFloat(image.height)
+            let text = compact(lines.filter { $0.boundingBox.minY >= margin && $0.boundingBox.maxY <= 1 - margin }
+                .sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+                .compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
+            picture("\(name), portion \(index), full phone")
+            XCTAssertEqual(words.value as? String, expected, "reading leaves the question unchanged: \(name)")
+            guard !text.isEmpty else {
+                XCTFail("no readable painted draft words: \(name)")
+                return
+            }
+            guard let range = whole.range(of: text) else {
+                XCTFail("draft picture does not match the question: \(name), \(text)")
+                return
+            }
+            let from = whole.distance(from: whole.startIndex, to: range.lowerBound)
+            let through = whole.distance(from: whole.startIndex, to: range.upperBound)
+            if covered == 0 && from > 0 {
+                guard text != previous else {
+                    XCTFail("draft stopped before its first line: \(name)")
+                    return
+                }
+                previous = text
+            } else {
+                guard from <= covered && through > covered else {
+                    XCTFail("draft stopped or skipped words: \(name), covered \(covered), from \(from), through \(through)")
+                    return
+                }
+                covered = through
+                if covered == whole.count { return }
+            }
+            let bounds = screen.frame, frame = words.frame.intersection(bounds)
+            let keyboard = app.keyboards.firstMatch
+            let bottom = min(frame.maxY, keyboard.exists ? keyboard.frame.minY : frame.maxY)
+            let span = bottom - frame.minY
+            guard frame.width > 40 && span > 40 else {
+                XCTFail("no usable draft viewport: \(name), \(frame)")
+                return
+            }
+            let up = covered > 0
+            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.minY + span * (up ? 0.7 : 0.3) - bounds.minY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: span * (up ? -0.35 : 0.35))), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTFail("did not read the draft from its first line through nonapproval: \(name)")
     }
 
     private func tapVisible(_ button: XCUIElement) {
@@ -973,6 +1039,7 @@ private extension XCUIElementQuery {
             } else {
                 XCTAssertTrue(clock.label.contains("requests to unlock Studio"), clock.label)
             }
+            readRecord(see("Started looking after the garage Mac"), named: "\(history) notes at their end, \(name)")
           }
         }
     }
@@ -1018,6 +1085,8 @@ private extension XCUIElementQuery {
             readRecord(missing, above: controls, named: "history without requester or reason, \(name)")
             XCTAssertTrue(missing.label.contains("No reason was recorded"), missing.label)
             XCTAssertFalse(missing.label.contains("Recorded requester:"), missing.label)
+            let last = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Housesitter last looked'")).firstMatch
+            readRecord(last, above: controls, named: "exact and missing Mac history at its end, \(name)")
         }
     }
 
