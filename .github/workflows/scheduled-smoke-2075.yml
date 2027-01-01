@@ -1,0 +1,70 @@
+name: Saved scheduled fixture smoke (non-merging)
+on:
+  push:
+    branches: [probe/scheduled-smoke-repair-2075-attempt-1]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: macos-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 3132e1fba76a87b3f1cb0f582e88890f25bec5cd
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --omit=dev --no-audit --no-fund
+      - name: Independently reproduce the saved smoke without load
+        timeout-minutes: 2
+        env:
+          NO_COLOR: '1'
+          FORCE_COLOR: '0'
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, tempfile
+          from pathlib import Path
+          command = ["node", "--test", "--test-reporter=tap", "--test-timeout=30000",
+                     "--test-name-pattern=^larger .* read-only timing stand-in$",
+                     "test/house-agent.test.mjs", "test/os-update.test.mjs"]
+          child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+          try:
+              text, _ = child.communicate(timeout=100)
+          except subprocess.TimeoutExpired:
+              child.kill()
+              text, _ = child.communicate(timeout=5)
+              text += "\nThe saved smoke exceeded its 100-second deadline."
+          text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+          text = re.sub(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", "", text)
+          text = "".join(c for c in text if c in "\n\t" or ord(c) >= 32 and not 127 <= ord(c) <= 159)
+          text = re.sub(r"^.*(?:PROBE_TIMING |duration_ms[: ]).*\n?", "", text, flags=re.M)
+          for value in [os.getcwd(), str(Path.home()), os.environ["RUNNER_TEMP"],
+                        os.environ.get("TMPDIR"), tempfile.gettempdir(), str(Path(tempfile.gettempdir()).resolve())]:
+              if value:
+                  text = text.replace(value, "<temporary>")
+          result = {
+              "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "workflow_commit": os.environ["GITHUB_SHA"],
+              "node": subprocess.check_output(["node", "--version"], text=True).strip(),
+              "macos": subprocess.check_output(["sw_vers"], text=True),
+              "code": child.returncode, "runner_pid": child.pid,
+              "runner_exited": child.poll() is not None,
+              "load_started": False, "launchd_jobs_started": False,
+              "totals": re.findall(r"^# (?:tests|pass|fail|skipped|cancelled) [0-9]{1,8}$", text, re.M)[:8],
+              "diagnostic": text[:16000],
+          }
+          Path(os.environ["RUNNER_TEMP"], "saved-smoke-2075.json").write_text(json.dumps(result, indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("Saved synthetic smoke only; no load or launchd jobs.\n\n")
+              summary.write("Source: `" + result["source_commit"] + "`\n\n")
+              summary.write("Exit: " + str(result["code"]) + "; " + "; ".join(result["totals"]) + "\n")
+          raise SystemExit(0 if child.returncode == 0 and re.search(r"^# pass 4$", text, re.M) else 1)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: saved-smoke-2075
+          path: ${{ runner.temp }}/saved-smoke-2075.json
+          retention-days: 7

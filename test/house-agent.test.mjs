@@ -155,7 +155,7 @@ const loader = `
       if (made.peers) return { status: 0, stdout: JSON.stringify({ Peer: made.peers.map((k) => ({ DNSName: k + '.example.ts.net.', Tags: ['tag:kvm'], Online: true })) }) };
       return made.offline ? { status: 1 } : made.words && (note({ tailscale: true }), fs.readFileSync(process.env.SEEN, 'utf8').split('"tailscale"').length - 1 <= made.words) ? { status: 0, stdout: 'The Tailscale CLI failed to start' } : { status: 0, stdout: JSON.stringify({ Peer: made.noKvm ? {} : { a: { DNSName: 'desk.example.ts.net.', Tags: ['tag:kvm'], Online: true } } }) };
     }
-    if (file.endsWith('/ouro-v2')) return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
+    if (path.basename(file) === 'ouro-v2') return ['ferry', 'gull'].includes(args[2]) ? { status: 0, stdout: JSON.stringify({ data: { agent: args[2], ready: true, daemon_running: true } }) } : { status: 1, stdout: '{"ok":false}' }; // a running agent answers only to its own spelling
     if (file === '/usr/bin/sudo') return { status: 0 };
     return { status: 1, stdout: '', stderr: 'made up' };
   };
@@ -323,7 +323,7 @@ function mac(t, fleet, configFields = {}) {
     for (const folder of Object.keys(made.folders || {})) fs.mkdirSync(path.join(dir, folder.slice(2)), { recursive: true });
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
-      encoding: 'utf8', timeout: made.backlogFile ? 20000 : 60000, maxBuffer: made.backlogFile ? 16 * 1024 * 1024 : undefined, env: { ...process.env, HOME: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
+      encoding: 'utf8', timeout: made.backlogFile ? 20000 : 60000, maxBuffer: made.backlogFile ? 16 * 1024 * 1024 : undefined, env: { ...process.env, HOME: dir, USERPROFILE: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
@@ -460,7 +460,7 @@ for (const count of [1000, 10000]) test(`larger scheduled backlog ${count} read-
   const r = m.job({ backlogFile });
   const ran = performance.now();
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.equal(r.all.filter((x) => x.readList).length, 1);
+  assert.equal(r.all.filter((x) => x.readList).length, 1, r.stderr);
   const reports = r.all.filter((x) => x.listAt);
   assert.equal(reports.length, 1);
   assert.equal(reports[0].report.asks.length, count);
