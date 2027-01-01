@@ -26,7 +26,7 @@ import XCTest
             let y = top + span * (up ? 0.7 : 0.3)
             let move = min(span * 0.4, max(span * 0.2, distance))
             let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -move : move)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -move : move)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         for _ in 0..<30 {
             if entry.frame.minY >= top && entry.frame.minY < bottom { break }
@@ -821,15 +821,18 @@ private extension XCUIElementQuery {
                 launch(adding: true, ["-looked", "YES"] + size)
                 let house = see("What you asked for", 40)
                 XCTAssertTrue(house.label.contains("3 things need you"), house.label)
+                let feel = OuroFeel(app)
+                feel.look().forEach { feel.expect($0) }
                 tapAboveTheBox(house, in: app)
                 let details = app.buttons["Request details for \(id)"].firstMatch
                 let before = try await conversation()
                 tapVisible(details)
                 let explanation = see("The exact action and the location")
                 XCTAssertTrue(explanation.label.contains(id) && explanation.label.contains("can’t approve it here"), explanation.label)
-                let feel = OuroFeel(app)
                 feel.look().forEach { feel.expect($0) }
                 readRecord(explanation, named: "unavailable approval action \(id), \(name)")
+                readRecord(see("Reported requester:"), named: "recorded request identity \(id), \(name)")
+                readRecord(see("This opens an unsent question"), named: "request nonapproval footer \(id), \(name)")
                 let ask = app.buttons["Ask Housesitter for missing details"].firstMatch
                 tapVisible(ask)
                 XCTAssertTrue(words.waitForExistence(timeout: 20))
@@ -851,6 +854,8 @@ private extension XCUIElementQuery {
             tapAboveTheBox(house, in: app)
             tapVisible(app.buttons["Request details for request-one"].firstMatch)
             readRecord(see("The recorded request expired"), named: "expired approval request")
+            readRecord(see("Reported requester:"), named: "expired request identity")
+            readRecord(see("This request has expired"), named: "expired request terminal status")
             XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
             picture("expired request has no approval or question action")
         }
@@ -860,9 +865,10 @@ private extension XCUIElementQuery {
             tapVisible(see("What you asked for", 40))
             tapVisible(app.buttons["Request details for request-one"].firstMatch)
             readRecord(see("The exact action and the location"), named: "complete unavailable request, \(name)")
+            readRecord(see("Reported requester:"), named: "unavailable request identity, \(name)")
             readRecord(see("Housesitter isn’t reachable"), named: "request without chat, \(name)")
             XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
-            tapTheMiddle(of: app.navigationBars.buttons.firstMatch, in: app)
+            tapTheMiddle(of: app.navigationBars["Request details"].buttons.firstMatch, in: app)
             let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
             tapVisible(garden)
             let wait = see("Waiting: a review of the invitation wording")
@@ -886,7 +892,9 @@ private extension XCUIElementQuery {
             _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/\(mode)")!)
             tapVisible(app.buttons["Request details for request-one"].firstMatch)
             readRecord(see("The exact action and the location"), named: "complete request with \(mode), \(name)")
+            readRecord(see("Reported requester:"), named: "request identity with \(mode), \(name)")
             if canAsk {
+                readRecord(see("This opens an unsent question"), named: "fallback request nonapproval footer, \(name)")
                 let (_, response) = try await URLSession.shared.data(from: URL(string: "\(sample)/api/talk")!)
                 XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 503)
                 tapVisible(app.buttons["Ask Housesitter for missing details"].firstMatch)
@@ -936,7 +944,7 @@ private extension XCUIElementQuery {
                 return
             }
             let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * span * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * span * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         XCTFail("the requested button was not exposed after 30 bounded scrolls")
     }

@@ -234,12 +234,15 @@ import XCTest
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
         picture("unreachable empty box keeps last known setup state")
         readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box setup in portrait")
+        let unreachable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Can’t reach it right now'")).firstMatch
+        readWholeRecord(unreachable, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box terminal status in portrait")
         for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             XCUIDevice.shared.orientation = orientation
             XCTAssertTrue(last.exists)
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
             XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
             readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box setup in \(orientation)")
+            readWholeRecord(unreachable, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box terminal status in \(orientation)")
             picture("unreachable empty box in \(orientation)")
         }
         XCUIDevice.shared.orientation = .portrait
