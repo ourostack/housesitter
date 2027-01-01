@@ -1,11 +1,13 @@
 import HousesitterKit
 import OuroHX
+import OuroIdeas
 import SwiftUI
 
 @main struct HousesitterApp: App {
     @UIApplicationDelegateAdaptor(Doorbell.self) private var doorbell
     @State private var fleet: Fleet
     @State private var screens = Screens()
+    @State private var ideas: Ideas
 
     init() {
         // A UI test (`fresh`) starts with nothing kept, and may name the KVMs: ones a link added (`kvms`), or what is on the tailnet (`tailnet`; none is Tailscale off, and an empty one a network with no name).
@@ -29,9 +31,10 @@ import SwiftUI
             { @Sendable () async -> [KVM]? in places.isEmpty ? nil : places.compactMap { KVM($0) } }
         }
         _fleet = State(initialValue: Fleet(store: defaults, find: find, offNetwork: offNetwork))
+        _ideas = State(initialValue: HouseIdeas.make(testing: testing))
     }
 
     var body: some Scene {
-        WindowGroup { HomeView().environment(fleet).environment(screens).environment(doorbell.alerts).ouroTheme(Paint.theme) }
+        WindowGroup { HomeView().environment(fleet).environment(screens).environment(doorbell.alerts).environment(ideas).ouroTheme(Paint.theme) }
     }
 }

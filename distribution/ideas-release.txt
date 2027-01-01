@@ -1,0 +1,9 @@
+The version that adds "Got an idea?" must not reach TestFlight or the App Store until these requirements have evidence:
+
+- The shared board maintainer registers housesitter in ourostack/ouro-work-substrate's BOARDS and confirms the service has it. That repository is outside this implementation's scope.
+- The privacy page in docs/privacy.md is published and independently checked against the service's current handling and retention. The service owner supplies a private data-request contact route, a lost-phone procedure and any missing legal contact information; none is invented here.
+- The store owner updates App Store Connect's privacy answers: Other User Content (ideas), Photos or Videos (optional attached pictures), User ID (the persistent random board code), and Product Interaction (wanted, reported and seen ideas). The notice also accounts for existing notifications: Device ID (Apple's phone token) and Other Diagnostic Data (house/agent readiness, tags and timing). All are linked and used for App Functionality, with no tracking. This worker must not change real store accounts.
+
+Keep the app pull request waiting with auto-merge off until the above are confirmed. Main's app CI can automatically send a TestFlight build, so this is a pre-merge requirement, not merely an App Store submission hold.
+
+Acceptance remains open after those prerequisites: the shared Ouro Feel hasAWayToSendAnIdea assertion must run in Housesitter after its released package contains it, and a made-up idea must complete on the rehearsal board in a released build. Never submit test ideas to Housesitter's production board.

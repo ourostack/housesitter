@@ -1,0 +1,45 @@
+name: Ideas native proof
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  ideas:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: node --test test/ideas-sample.test.mjs
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - name: Walk the real app with made-up data
+        working-directory: app
+        run: |
+          node ../scripts/ideas-sample.mjs > "$RUNNER_TEMP/ideas-sample.log" 2>&1 & ideas=$!
+          python3 ../scripts/page-sample.py 4173 > "$RUNNER_TEMP/page-sample.log" 2>&1 & page=$!
+          trap 'kill "$ideas" "$page" 2>/dev/null || true; wait "$ideas" "$page" 2>/dev/null || true' EXIT
+          for n in $(seq 20); do curl -fsS http://127.0.0.1:4194/sample/requests && break; sleep 1; done
+          xcodegen -q
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" \
+            -only-testing:HousesitterUITests/IdeasTests -resultBundlePath "$RUNNER_TEMP/ideas.xcresult" > "$RUNNER_TEMP/ideas.log" 2>&1
+      - name: Export full-screen visual evidence
+        if: always()
+        run: |
+          test ! -d "$RUNNER_TEMP/ideas.xcresult" ||
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ideas.xcresult" --output-path "$RUNNER_TEMP/ideas-pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ideas-native-proof
+          path: |
+            ${{ runner.temp }}/ideas.log
+            ${{ runner.temp }}/ideas.xcresult
+            ${{ runner.temp }}/ideas-pictures
+            ${{ runner.temp }}/ideas-sample.log
+            ${{ runner.temp }}/page-sample.log
