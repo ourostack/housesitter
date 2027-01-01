@@ -6,7 +6,7 @@ const inputs = new Set([
   'device/page.py', 'scripts/page-sample.py', 'scripts/off-network-sample.mjs', 'scripts/asked-waits-sample.mjs',
   '.github/workflows/app.yml', '.github/workflows/ci.yml',
   'scripts/app-ci.mjs', 'test/app-ci.test.mjs',
-  'scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'test/native-plan.test.mjs', 'test/test_native_results.py',
+  'scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'spec/native-duo-sdk.json', 'test/native-plan.test.mjs', 'test/test_native_results.py',
   'test/screen.h264', 'test/screen-garage.h264', 'test/fixtures/existing-macs.mjs',
   'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs',
   'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs',

@@ -86,7 +86,41 @@ function verifyFeelPairs(artifacts, job, cases) {
   }
 }
 
-const attachmentName = ({ name, type }) => type === 'public.png' && !name.endsWith('.png') ? `${name}.png` : name;
+const attachmentName = ({ name, type }) => {
+  const cleaned = name.replace(/_\d+_[0-9A-F-]{36}(?=\.)/g, '');
+  return type === 'public.png' && !cleaned.endsWith('.png') ? `${cleaned}.png` : cleaned;
+};
+const completeReference = ({ attachmentEvidence }) =>
+  ['database-and-exported-png', 'sdk-and-exported-png'].includes(attachmentEvidence);
+const attachmentKeys = (original, attachments) => attachments.map((attachment) => JSON.stringify(
+  original.attachmentEvidence === 'sdk-and-exported-png' ? [attachmentName(attachment)] : [attachmentName(attachment), attachment.type]));
+const originalDuo = JSON.parse(readFileSync(new URL('spec/native-duo-sdk.json', root), 'utf8'));
+const duoRecords = reference.cases.filter(({ family }) => family === 'duo');
+if (originalDuo.schema !== 1 || originalDuo.executed !== false || !Array.isArray(originalDuo.cases) ||
+  originalDuo.cases.length !== duoRecords.length || new Set(originalDuo.cases.map(({ method }) => method)).size !== duoRecords.length) {
+  fail('original Duo SDK reference has missing/extra/duplicate cases or invalid provenance');
+}
+for (const sdk of originalDuo.cases) {
+  const original = duoRecords.find(({ method }) => method === sdk.method);
+  if (!original || sdk.result !== original.result || !/^[a-f0-9]{64}$/.test(sdk.activitySha256) ||
+    !Array.isArray(sdk.gestures) || sdk.gestures.some((title) => gestureSignature(title) === null) ||
+    !Array.isArray(sdk.attachments) || !Array.isArray(sdk.exports)) fail('inconsistent original Duo SDK reference');
+  if (!isDeepStrictEqual(count(sdk.attachments.map(attachmentName)), count(sdk.exports.map(({ name }) => name)))) {
+    fail('original Duo SDK reference has missing/extra exported attachments');
+  }
+  for (const artifact of sdk.exports) {
+    if (artifact.method !== sdk.method || typeof artifact.textContent !== 'string' ||
+      Buffer.byteLength(artifact.textContent) !== artifact.bytes ||
+      createHash('sha256').update(artifact.textContent).digest('hex') !== artifact.sha256 ||
+      (artifact.name.endsWith('.json') && !isDeepStrictEqual(JSON.parse(artifact.textContent), artifact.jsonContent))) {
+      fail('original Duo SDK reference has inconsistent recorded content/hash/association');
+    }
+  }
+  // Keep the measured revision's gestures (including #2105) distinct from the older SDK recording.
+  original.sdkOriginal = sdk;
+  original.attachments = sdk.attachments.map((attachment) => ({ name: attachmentName(attachment), type: attachment.type }));
+  original.attachmentEvidence = 'sdk-and-exported-png';
+}
 const supportArtifact = (artifact) => artifact.method == null && artifact.validation === 'text-decoded' &&
   /^(test-load|(?:first|second)-look-[0-9]+)\.txt$/.test(artifact.name) &&
   artifact.path.split(/[\\/]/).at(-1) === artifact.name;
@@ -296,11 +330,11 @@ export function verifyRecordings(recordings, { requireDuration = true, requireCo
           const gestures = actual.activities.map(gestureSignature).filter((value) => value !== null);
           if (!isDeepStrictEqual(gestures, job.gestures.find(({ method }) => method === actual.method).signatures)) fail(`${job.id} missing/extra/inconsistent ordered scenario gestures for ${actual.method}`);
           const requiredAttachments = original.hourAttachments && job.scenario.hour ? original.hourAttachments[job.scenario.hour] : original.attachments;
-          if (original.attachmentEvidence === 'database-and-exported-png' && !isDeepStrictEqual(count(actual.attachments.map(({ name, type }) => JSON.stringify([name, type]))),
-            count(requiredAttachments.map(({ name, type }) => JSON.stringify([name, type]))))) fail(`${job.id} missing/extra scenario attachment records for ${actual.method}`);
+          if (completeReference(original) && !isDeepStrictEqual(count(attachmentKeys(original, actual.attachments)),
+            count(attachmentKeys(original, requiredAttachments)))) fail(`${job.id} missing/extra scenario attachment records for ${actual.method}`);
           const proof = aggregate.get(key(original)) ?? { checks: [], attachments: [] };
           proof.checks.push(...actual.activities.filter((title) => title.startsWith('Ouro Feel:')));
-          proof.attachments.push(...actual.attachments.map(({ name, type }) => JSON.stringify([name, type])));
+          proof.attachments.push(...attachmentKeys(original, actual.attachments));
           aggregate.set(key(original), proof);
           for (const shot of expectedShots(original, job)) {
             const found = attempt.artifacts.filter((artifact) => (artifact.name === shot.name ||
@@ -342,13 +376,13 @@ export function verifyRecordings(recordings, { requireDuration = true, requireCo
   for (const original of reference.cases.filter(({ result }) => result === 'passed')) {
     const proof = aggregate.get(key(original));
     if (!proof || !isDeepStrictEqual(count(proof.checks), count(original.checks)) ||
-      (original.attachmentEvidence === 'database-and-exported-png' &&
-      !isDeepStrictEqual(count(proof.attachments), count(original.attachments.map(({ name, type }) => JSON.stringify([name, type])))))) fail(`${key(original)} lost/extra named checks or attachment records across scenarios`);
+      (completeReference(original) &&
+      !isDeepStrictEqual(count(proof.attachments), count(attachmentKeys(original, original.attachments))))) fail(`${key(original)} lost/extra named checks or attachment records across scenarios`);
   }
-  const incomplete = reference.cases.filter(({ attachmentEvidence }) => attachmentEvidence !== 'database-and-exported-png');
-  if (requireCompleteReference && incomplete.length) fail('complete original Duo/fold native attachment exports are still required; legacy PNG/log inventory is not full-gate evidence');
+  const incomplete = reference.cases.filter((original) => !completeReference(original));
+  if (requireCompleteReference && incomplete.length) fail(`complete original Duo/fold native attachment exports are still required for ${[...new Set(incomplete.map(({ family }) => family))].join(', ')}; legacy PNG/log inventory is not full-gate evidence`);
   return { jobs: seen.size, originalRecords: reference.cases.length, legacyComplete: incomplete.length === 0, performanceClaim: false,
-    remaining: 'Hosted scene/gesture geometry review, legacy Duo/fold non-PNG attachment review, and 10–20 consecutive passing runs; this is not an equivalence or speed claim.' };
+    remaining: 'Hosted scene/gesture geometry review, original fold native attachment exports, native movie decode, and 10–20 consecutive passing runs; this is not an equivalence or speed claim.' };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
