@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { kit, strand } from '../src/strand.mjs';
 
@@ -80,7 +82,7 @@ case "$1" in
   --version) echo "ouro-v2 $(cat ${data}/version)" ;;
   up) mkdir -p ${proc}/77; echo ouro-v2 >${proc}/77/cmdline; echo '{"addr": "x", "pid": 77}' >${bundle}/state/daemon.json ;;
   down) rm -rf ${proc}/77 ${bundle}/state/daemon.json ;;
-  status) echo '{"data":{"active_turns":['$(cat ${data}/turns 2>/dev/null)'],"can_answer":true}}' ;;
+  status) echo '{"data":{"active_turns":['$(cat ${data}/turns 2>/dev/null)'],"ready":true,"can_answer":null}}' ;;
   update) [ "$2" != --check ] || { echo "{\\"latest_version\\":\\"$(cat ${data}/next)\\"}"; exit; }; [ ! -f ${data}/next ] || mv ${data}/next ${data}/version ;;
   rollback) echo v2-2.0.1 >${data}/version; rm -f ${data}/broken ;;
   doctor) cat ${data}/copies 2>/dev/null ;;
@@ -166,6 +168,8 @@ test('the way back puts the old engine on again, and the new one can no longer s
   fs.writeFileSync(path.join(m.bundle, 'state/ouro.db'), 'his');
   fs.writeFileSync(path.join(m.bundle, 'agent.json'), 'new');
   fs.writeFileSync(path.join(m.ouro, 'agent.json.before-v2'), 'old');
+  const meta = path.join(m.bundle, 'bundle-meta.json');
+  fs.writeFileSync(meta, '{"engine": "rust-v2", "previousEngine": null, "bundleSchemaVersion": 3, "migrations": {"arcV1Import": {"importer_version": 1}}}');
   fs.copyFileSync(path.join(SCRIPTS, 'S99ouro-v2'), path.join(m.init, 'S99ouro-v2'));
   for (const s of ['S99ouro', 'S99housesitter-watch']) fs.writeFileSync(path.join(m.init, s), `#!/bin/sh\necho "${s} $1" >>${m.data}/asked\necho "ouro running"\n`, { mode: 0o755 });
   fs.chmodSync(path.join(m.init, 'S99ouro-v2'), 0o755);
@@ -178,6 +182,7 @@ test('the way back puts the old engine on again, and the new one can no longer s
   assert.deepEqual([fs.existsSync(path.join(m.init, 'S99ouro-v2')), fs.existsSync(path.join(m.bundle, 'state/ouro.db'))], [false, false]);
   assert.equal(fs.readdirSync(path.join(m.bundle, 'state')).filter((f) => f.startsWith('ouro.db.v2-')).length, 1, 'what he did meanwhile is kept');
   assert.ok(m.asked().includes('S99ouro start'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(meta, 'utf8')), { bundleSchemaVersion: 3 }, 'the old engine hands nothing to an agent marked as ouro-v2\'s');
 });
 
 test('a move that was cut off is finished by running it again, and keeps the settings the old engine had', () => {
@@ -185,7 +190,7 @@ test('a move that was cut off is finished by running it again, and keeps the set
   const etc = path.join(m.data, 'etc'), web = path.join(m.data, 'web'), bin = path.join(m.data, 'bin'), old = path.join(m.data, 'old-runs');
   put(path.join(etc, 'machine-id'), 'x');
   put(path.join(m.bundle, 'agent.json'), '{"name": "Housesitter"}');
-  put(path.join(m.ouro, 'home/.ouro-cli/plugins/housesitter/mcp/server.py'), '');
+  for (const f of ['mcp', 'peer.py']) fs.cpSync(path.join(SCRIPTS, '../../plugins/housesitter', f), path.join(m.ouro, 'home/.ouro-cli/plugins/housesitter', f), { recursive: true });
   put(path.join(m.ouro, 'home/.ouro-cli/plugins/housesitter/watch.py'), 'on_v2');
   fs.mkdirSync(path.join(m.ouro, 'home/.local/bin'), { recursive: true });
   fs.copyFileSync(path.join(bin, 'ouro-v2'), path.join(m.ouro, 'home/.local/bin/ouro-v2'));
@@ -212,7 +217,46 @@ test('a move that was cut off is finished by running it again, and keeps the set
   assert.equal(m.asked().filter((a) => a === 'migrate-arc').length, 2, 'ouro.db was there already, and his records were not');
   assert.equal(fs.readFileSync(path.join(m.ouro, 'agent.json.before-v2'), 'utf8'), '{"name": "Housesitter"}');
   assert.doesNotMatch(fs.readFileSync(path.join(m.ouro, 'env.sh'), 'utf8'), /FLEET_GIST/, 'he goes on watching the heartbeats');
+  const front = JSON.parse(fs.readFileSync(path.join(m.bundle, 'agent.json'), 'utf8')).frontTools;
+  for (const t of ['send_message', 'mcp__housesitter__sitter_unlock', 'mcp__housesitter__peer_send', 'mcp__housesitter__house_card']) assert.ok(front.includes(t), t + ' is in view at every turn');
+  const heartbeat = path.join(m.bundle, 'habits/heartbeat.md');
+  assert.match(fs.readFileSync(heartbeat, 'utf8'), /^---\ntitle: Heartbeat\ncadence: 30m\nstatus: paused\n/);
+  put(heartbeat, '---\ncadence: 30m\nstatus: active\n---\n');
+  spawnSync('python3', [path.join(SCRIPTS, 'agent-json-v2.py'), path.join(m.bundle, 'agent.json'), path.join(m.ouro, 'env.sh'), path.join(m.ouro, 'home/.ouro-cli/plugins/housesitter/mcp/server.py')]);
+  assert.match(fs.readFileSync(heartbeat, 'utf8'), /status: active/, 'one his owner turned on stays on');
   m.put('copies', '{"data": {"copies": [{"name": "attic-kvm", "here": false, "alive": true, "stopped": false}]}}');
   assert.match(m.sh('way-back.sh').stdout, /he also lives on attic-kvm/);
   assert.equal(m.engine('status').status, 0);
+});
+
+test('the newest ouro-v2 with a build for this KVM is fetched, whatever else the repository releases', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-get-')), repo = '/repos/ourostack/ouroboros';
+  fs.mkdirSync(path.join(dir, 'pkg'));
+  fs.writeFileSync(path.join(dir, 'pkg/ouro-v2'), 'the engine');
+  assert.equal(spawnSync('tar', ['-czf', path.join(dir, 'a.tgz'), '-C', dir, 'pkg/ouro-v2']).status, 0);
+  const archive = fs.readFileSync(path.join(dir, 'a.tgz')), digest = 'sha256:' + createHash('sha256').update(archive).digest('hex');
+  const asked = [];
+  const server = http.createServer((q, r) => {
+    asked.push([q.url === '/a.tgz' ? 'download' : 'api', q.headers.authorization]);
+    if (q.headers.authorization === 'Bearer ended') return r.writeHead(401).end();
+    const build = (os_) => ({ name: `ouro-v2-${os_}.tar.gz`, digest, browser_download_url: `http://127.0.0.1:${server.address().port}/a.tgz` });
+    const json = {
+      [`${repo}/git/matching-refs/tags/v2-`]: ['v2-2.0.9', 'v2-2.0.805', 'v2-alpha.7', 'v2-2.0.806', 'v2-2.0.807'].map((t) => ({ ref: `refs/tags/${t}` })),
+      [`${repo}/releases/tags/v2-2.0.806`]: { assets: [build('aarch64-apple-darwin')] },
+      [`${repo}/releases/tags/v2-2.0.805`]: { assets: [build('aarch64-unknown-linux-gnu')] },
+    }[q.url];
+    if (q.url === '/a.tgz') r.end(archive);
+    else r.writeHead(json ? 200 : 404).end(JSON.stringify(json || {}));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    for (const token of ['synthetic-token', 'ended']) {
+      fs.writeFileSync(path.join(dir, 'token'), token + '\n');
+      const p = spawn('python3', [path.join(SCRIPTS, 'get-ouro-v2.py'), path.join(dir, token)], { env: { ...process.env, HOUSESITTER_TOKEN_FILE: path.join(dir, 'token'), HOUSESITTER_GITHUB_API: `http://127.0.0.1:${server.address().port}` }, stdio: 'inherit' });
+      assert.equal(await new Promise((done) => p.on('close', done)), 0, token);
+      assert.equal(fs.readFileSync(path.join(dir, token, 'ouro-v2'), 'utf8'), 'the engine');
+    }
+    assert.deepEqual(asked[0], ['api', 'Bearer synthetic-token'], 'it asks as the KVM');
+    assert.ok(asked.every(([what, token]) => what === 'api' || !token), 'the download never sees the token');
+  } finally { server.close(); }
 });

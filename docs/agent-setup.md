@@ -30,6 +30,8 @@ The config on the controller has to say each Mac's hostname (`macs.attic.watch.b
 
 **What it needs**, measured on a GL-RM1PE on 2026-12-31 with v2-2.0.344 and Opus 5.5: 22 to 27 MB while idle and 35 MB at most during a turn, plus 25 MB for the plugin's tools once they are used, against about 200 MB for the engine before it. On disk, 60 MB for each of two versions, and 20 MB for git. No Node: Desk's own server would take 187 MB, so the cards the app shows come from the plugin's `house_card`.
 
+**What he sees and what it costs.** ouro-v2 hides most tools behind a search, so the move puts all of his in `frontTools` in `agent.json`. The engine would also give him a heartbeat (48 model turns a day) and a weekly review of his tools. He had neither before, so both are in his `habits` as `status: paused`; change that to `active` to have one.
+
 **What keeps it going.** This firmware has no systemd, so `boot-start.sh`, from root's crontab every minute, starts the agent when it isn't running, has `ouro-v2 mind` restart one that has frozen, and once a day installs the newest release. It restarts him between turns, and goes back a version if the new one won't start; that version isn't tried again. `/etc/init.d/S99ouro-v2 stop` keeps him off until `start`.
 
 ### The way back

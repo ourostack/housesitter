@@ -245,6 +245,24 @@ class Watcher:
         return "mine" if up.get(first) else "another's"
 
     def watch_peer(self, st):
+        self.take_messages(st)
+        if on_v2():
+            self.answered_elsewhere(st)
+
+    def answered_elsewhere(self, st):
+        """A message that waits here may have had another strand's answer, which only the out gist shows."""
+        owed = sorted(mid for mid, at in st["peer_requests"].items() if at is not None)
+        known = st.get("peer_answers") or {}
+        if not owed:
+            return
+        status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_OUT", peer.H_TO_O), known.get("etag") if known.get("owed") == owed else None)
+        if status == 304:
+            return
+        given = peer.answers(peer.messages(gist))
+        st["peer_requests"].update({mid: None for mid in owed if mid in given})
+        st["peer_answers"] = {"owed": owed, "etag": etag}
+
+    def take_messages(self, st):
         checked = int(self.clock() * 1000)
         status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_IN", peer.O_TO_H), st.get("peer_etag") if "agent" in st else None)
         requests = st.setdefault("peer_requests", {})
@@ -264,7 +282,7 @@ class Watcher:
         missed = False
         left = {}
         for m in messages:
-            if m["id"] in woken or m["id"] in read:
+            if m["id"] in woken or m["id"] in read and not on_v2():
                 continue
             sent = peer.parse_iso(m.get("at"))
             if sent is not None and self.clock() - sent > PEER_STALE_SEC:
@@ -280,14 +298,21 @@ class Watcher:
                 st["peer_requests"].pop(m["id"], None)  # no answer is owed from here
                 if whose == "answered" or whose == "another's" and sent is not None and self.clock() - sent > LEFT_SEC:
                     woken.append(m["id"])
+                    if m["id"] in current:
+                        st["peer_requests"][m["id"]] = None  # kept, or the next look at the inbox would count it as waiting here
                 else:
                     left[m["id"]] = looked if fresh else self.clock()
+                continue
+            if m["id"] in read and not looked:  # he read it himself; one left to another strand he may have read long ago
+                woken.append(m["id"])
                 continue
             if self.wake("peer", "message", "peer-%s" % m["id"], "Ouroboros: %s" % m["text"],
                          {"kind": "peer-message", "message": m, "read_with": "peer_inbox", "reply_with": "peer_send with re=%s" % m["id"]}):
                 woken.append(m["id"])
             else:
                 missed = True
+                if looked:
+                    left[m["id"]] = 1  # still one he took over, and due for another look at once
         peer.write_json(self.woken_path, woken[-WOKEN_MAX:])
         # A wake that failed is tried again next time, and so is a message left to another strand, until it has been answered.
         st["peer_left"] = left
