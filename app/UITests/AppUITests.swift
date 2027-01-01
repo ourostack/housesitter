@@ -17,14 +17,16 @@ import XCTest
         let span = bottom - top
         XCTAssertGreaterThan(span, 100, name)
         func drag(up: Bool, distance: CGFloat) {
-            let y = up ? bottom - 20 : top + 20
-            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12 - bounds.minX, dy: y - bounds.minY))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -distance : distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            let x = min(viewport.maxX - 12, max(viewport.minX + 12, entry.frame.midX))
+            let y = top + span * (up ? 0.7 : 0.3)
+            let move = min(span * 0.4, max(span * 0.2, distance))
+            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -move : move)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         for _ in 0..<30 {
             if entry.frame.minY >= top && entry.frame.minY < bottom { break }
             let up = entry.frame.minY >= bottom
-            drag(up: up, distance: min(span * 0.4, abs(entry.frame.minY - top) + 2))
+            drag(up: up, distance: abs(entry.frame.minY - top) + 2)
         }
         XCTAssertGreaterThanOrEqual(entry.frame.minY, top, "first line is below navigation: \(name)")
         XCTAssertLessThan(entry.frame.minY, bottom, name)
@@ -44,7 +46,7 @@ import XCTest
                 XCTAssertEqual(covered, frame.height, accuracy: 1, "the final line was read: \(name)")
                 return
             }
-            drag(up: true, distance: min(span * 0.4, frame.maxY - bottom + 2))
+            drag(up: true, distance: frame.maxY - bottom + 2)
         }
         XCTFail("did not reach the final line: \(name)")
     }
@@ -875,16 +877,18 @@ private extension XCUIElementQuery {
         let navigation = app.navigationBars.firstMatch
         let top = max(viewport.minY, navigation.exists ? navigation.frame.maxY : viewport.minY)
         let bottom = viewport.maxY
+        let span = bottom - top
         for _ in 0..<30 {
             if button.frame.minY >= top && button.frame.maxY <= bottom && button.isHittable { break }
             let up = button.frame.minY >= top
-            let y = up ? bottom - 20 : top + 20
+            let x = min(viewport.maxX - 12, max(viewport.minX + 12, button.frame.midX))
+            let y = top + span * (up ? 0.7 : 0.3)
             guard scroll != nil else {
                 XCTFail("the button is outside the visible surface: \(button.label)")
                 return
             }
-            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12 - bounds.minX, dy: y - bounds.minY))
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * (bottom - top) * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
+            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * span * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         XCTAssertTrue(button.isHittable)
         XCTAssertGreaterThanOrEqual(button.frame.minY, top)

@@ -224,7 +224,7 @@ import XCTest
         XCUIDevice.shared.orientation = .portrait
         app.terminate()
         _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/hold")!)
-        defer { _ = try? Data(contentsOf: URL(string: "http://127.0.0.1:4173/sample/macs/go")!) }
+        addTeardownBlock { _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!) }
         app.launchArguments = ["-looked", "YES", "-hour", "13", "-patience", "1", "-kvms", "(\"http://127.0.0.1:4194\")", "-tailnet", "(\"http://127.0.0.1:9\")"] + size
         app.launch()
         XCTAssertTrue(empty.waitForExistence(timeout: 30))
