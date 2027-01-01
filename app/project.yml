@@ -64,6 +64,9 @@ targets:
         product: OuroHXTesting
       - package: OuroUIApple
         product: OuroFeel
+      # Films from inside the app, for `testTheMacBesideTheHouseMovesOnToTheNext`.
+      - package: OuroUIApple
+        product: OuroFeelRecorderInjectable
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.uitests

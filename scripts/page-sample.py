@@ -64,6 +64,8 @@ def tell_asked(now):
         ask("photos", "Put last summer's photos in one album, without the doubles", 3, [part("Find the doubles", at=ago(25)), part("Make the album", job(True)), part("Share it with the family")]),
         ask("bills", "Tell me when the power bill is in", 6, [part("Look for the bill every morning", job(next=now + 26 * 3600000))]),
         ask("recipes", "Scan grandma's recipe cards so I can search them", 9, [part("Scan the cards", by=ago(4 * 1440)), part("Make them searchable")]),
+        dict(ask("fence", "Find out who mends the garden fence and get a price", 2, [part("Ask the neighbours", by=ago(600)), part("Get two prices"), part("Pick a day")]), working="this"),
+        dict(ask("hedge", "Trim the hedge before the birds nest", 2, [part("Borrow the long shears")]), working="several"),
         ask("boiler", "Book someone to look at the boiler", 1, [part("Book a visit")]),
     ] + wait_sample["asks"]
     there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]
@@ -127,10 +129,12 @@ class Hands(Socket):
 
 class Video(Socket):
     """kvmd-media, with one frame: a key frame every second."""
+    screen = "screen.h264"
+
     def handle(self):
         self.open()
         self.send(0x81, b'{"event_type": "media", "event": {"video": {"h264": {}}}}')
-        with open(os.path.join(ROOT, "test", "screen.h264"), "rb") as f:
+        with open(os.path.join(ROOT, "test", self.screen), "rb") as f:
             frame = b"\x01\x01" + f.read()
         try:
             while True:
@@ -217,8 +221,20 @@ page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "
 
 
 
+class GarageVideo(Video):
+    """Another Mac's screen, so a test can tell the two apart. Encoded as screen.h264 is, with B-frames declared, or a browser draws it
+    two seconds sooner and the web page's rows change while it still loads."""
+    screen = "screen-garage.h264"
+
+
+GARAGE_VIDEO = listen("garage", GarageVideo)
+
+
 class Garage(page.Handler):
     """The other KVM, at an address of its own that this page reaches as it would one on the tailnet."""
+    def relay(self, path, *more):
+        return super().relay(GARAGE_VIDEO if path == page.VIDEO else path, *more)
+
     def seen(self, owner):
         return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], housesitter="Housesitter")]}
 

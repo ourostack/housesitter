@@ -1,3 +1,4 @@
+import OuroFeel
 import OuroHXTesting
 import XCTest
 
@@ -137,7 +138,7 @@ import XCTest
             app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"\(sample)\")"]
             app.launch()
             XCTAssertTrue(ask.waitForExistence(timeout: 40))
-            ask.tap()
+            tapTheMiddle(of: ask, in: app)
             let words = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
             XCTAssertTrue(words.waitForExistence(timeout: 20))
             sleep(3)
@@ -163,6 +164,14 @@ import XCTest
     func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         scrollAboveTheBox(window, in: app)
         window.tap()
+    }
+
+    /// Taps something's middle, as a finger does. `tap()` lets XCTest choose the point, and just after a restart its picture of the screen can still be the app it ended:
+    /// with the keyboard up in that one, it tapped the corner of "Ask Housesitter", outside its round end, and nothing opened (#2104).
+    func tapTheMiddle(of element: XCUIElement, in app: XCUIApplication) {
+        let screen = app.windows.firstMatch, place = element.frame, all = screen.frame
+        guard !place.isEmpty, all.contains(CGPoint(x: place.midX, y: place.midY)) else { return XCTFail("the middle of \(element) is on the screen: \(place) in \(all)") }
+        screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX - all.minX, dy: place.midY - all.minY)).tap()
     }
 
     func scrollAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
@@ -364,6 +373,29 @@ extension DuoTests {
 
 /// The same houses on the shut and the open Duo.
 extension DuoTests {
+    /// Open like a book the house stays, and only the Mac beside it becomes another: its window moves or fades into the next.
+    func testTheMacBesideTheHouseMovesOnToTheNext() throws {
+        // GitHub's Mac draws an open Duo about every 0.08 s, too slowly for the check to name a hard cut: it says it can't tell when it saw
+        // no picture between the two Macs. A fade shows one, so it goes again from the start and fails when three films have none.
+        for take in 1...3 {
+            let hinge = try shutDuo(), app = XCUIApplication()
+            app.launchEnvironment = OuroFeel.injectedRecorderEnvironment ?? [:]
+            openStudio(try launchHouse(app, on: hinge, hour: "13"), in: app)
+            try open(hinge, until: app.buttons["Ask Housesitter"].firstMatch)
+            XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20), "the Mac is beside the house")
+            let garage = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Garage mini'")).firstMatch
+            XCTAssertTrue(garage.waitForExistence(timeout: 20))
+            scrollAboveTheBox(garage, in: app)
+            sleep(3)
+            let feel = OuroFeel(app), moved = feel.picturesMoveOn(for: 3) { garage.tap() }
+            feel.expect(moved)
+            XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 20), "the other Mac didn't open, so nothing was checked")
+            if moved.measures["too slow to tell"] == 0 { return }
+            print("take \(take) had no picture between the two Macs")
+        }
+        XCTFail("no picture between the two Macs in three films: a hard cut, or a Mac too slow to film a fade")
+    }
+
     func testHousesOnTheFoldingPhone() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         let hinge = try OuroDuoHinge(), app = XCUIApplication()

@@ -202,9 +202,9 @@ const loader = `
       }
       if (made.promptCase?.startsWith('crash') && args.some((a) => a.includes('AXStaticText'))) {
         note({ wordsRead: true });
-        return done(null, made.promptCase === 'crash' ? '{"1":["Demo quit unexpectedly."]}' : 'null', '');
+        return done(null, made.promptCase === 'crash' ? '{"1":{"words":["Demo quit unexpectedly."],"buttons":["OK"],"others":0}}' : 'null', '');
       }
-      if (made.promptCase && args.some((a) => a.includes('AXStaticText'))) return done(null, JSON.stringify(Object.fromEntries(shown.map((w) => [w.id, ['Synthetic labels']]))), '');
+      if (made.promptCase && args.some((a) => a.includes('AXStaticText'))) return done(null, JSON.stringify(Object.fromEntries(shown.map((w) => [w.id, { words: ['Synthetic labels'], buttons: ['Deny'], others: 0 }]))), '');
       if (made.promptCase === 'failed-after-press' && shown.length === 0) return done(new Error('synthetic unreadable windows'), '', '');
       if (made.promptCase === 'delayed-read' && shown.length === 0 && !injected) {
         injected = true;

@@ -5,7 +5,7 @@ import Foundation
 public struct Wanted: Equatable, Sendable {
     /// One Mac's own word, as a KVM's `/api/asked` tells it.
     struct Report: Decodable, Sendable {
-        struct Ask: Decodable, Sendable { var id: String, words: String, asked: Double?, changed: Double?, waits: Bool, parts: [Part] }
+        struct Ask: Decodable, Sendable { var id: String, words: String, asked: Double?, changed: Double?, waits: Bool, working: String?, parts: [Part] }
         struct Part: Decodable, Sendable {
             struct Who: Decodable, Sendable { var now: Bool, next: Double? }
             struct Wait: Decodable, Equatable, Sendable { var state: String, reason: String, since: Double? }
@@ -81,12 +81,16 @@ public struct Wanted: Equatable, Sendable {
 
     public enum Group: CaseIterable, Sendable { case needsYou, now, later, nobody, old }
 
+    public enum Session: String, Sendable { case this, several }
+
     public struct Thing: Hashable, Identifiable, Sendable {
         public var id: String
         public var words: String
         public var asked: Date?
         /// Who waits for you, as their Macs last said.
         public var waiting: [Agent]
+        /// A session of an agent's has it, or one of several things kept with it. Nobody can say which part it is on.
+        public var session: Session?
         public var parts: [Part]
         /// Whose records it is in.
         public var keepers: [Agent]
@@ -102,7 +106,7 @@ public struct Wanted: Equatable, Sendable {
             if keepers.allSatisfy(\.quiet) { return .old }
             if !waiting.isEmpty { return .needsYou }
             let live = holders.filter { !$0.agent.quiet }
-            return live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
+            return session == .this || live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
         }
     }
 
@@ -151,6 +155,7 @@ public struct Wanted: Equatable, Sendable {
             let newest = word.max {
                 ($0.1.changed ?? 0, $0.0.heard ?? .distantPast, $0.0.mac) < ($1.1.changed ?? 0, $1.0.heard ?? .distantPast, $1.0.mac)
             }!.1
+            let sessions = word.filter { !$0.0.quiet }.compactMap { $0.1.working.flatMap(Session.init) }
             let parts = newest.parts.enumerated().map { i, part in
                 var out = Part(text: part.text, done: part.done, finished: part.at.map { Finish(at: Self.date($0), seen: true) } ?? part.by.map { Finish(at: Self.date($0), seen: false) })
                 if part.done {
@@ -181,7 +186,7 @@ public struct Wanted: Equatable, Sendable {
                 }
                 return out
             }
-            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), parts: parts, keepers: all.map(\.0))
+            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), session: sessions.contains(.this) ? .this : sessions.first, parts: parts, keepers: all.map(\.0))
         }
         .sorted { a, b in
             let seen = (a.moved?.seen == true, b.moved?.seen == true)

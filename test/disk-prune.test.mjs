@@ -1989,6 +1989,20 @@ const withLane = (f, real, root) => {
   return root;
 };
 
+test('the shared Rust build folder is trimmed in every pass, resting and safe mode included, and a failure stops nothing', async () => {
+  const asked = [], shared = (o) => { asked.push(o); return { dir: '/pool', removed: 3, bytes: 5 * GIB, kept: 2, busy: 1 }; };
+  for (const [over, opts] of [[{ freeGib: 900 }, {}], [{ freeGib: 60 }, { t: { safeMode: true } }], [{ freeGib: 60 }, { dry_run: true }]]) {
+    const { d } = fake(over), said = [];
+    const r = await pass(opts, { ...d, trimSharedBuilds: shared }, (m) => said.push(m));
+    assert.ok(said.some((m) => /3 build\(s\) nobody used lately from the shared Rust build folder \/pool: 5\.0 GiB/.test(m)), said.join('\n'));
+    assert.equal(r.keeps['shared builds']['in use, or whether it is could not be checked'], 2);
+  }
+  assert.deepEqual(asked.map((o) => [o.quiet, o.publishedQuiet, o.dry]), [[2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, true]]);
+  const { d } = fake({ freeGib: 900 }), said = [];
+  const r = await pass({}, { ...d, trimSharedBuilds: () => { throw new Error('EIO'); } }, (m) => said.push(m));
+  assert.equal(r.action, 'ok'); assert.ok(said.some((m) => /could not trim the shared Rust build folder: EIO/.test(m)));
+});
+
 test('lane build output: a stopped run\'s nested engine/target goes near the floor, and is kept when space is plentiful', async () => {
   const { home, work, real } = await lanePool();
   const near = fake({ freeGib: 510 }); withLane(near, real);
@@ -2980,6 +2994,7 @@ test('the daily breakdown can measure a previously stalled cache when macOS hold
   const b = breakdown({ stalled: ['Caches/five'] }, DP.breakdownBudget);
   assert.equal(b.roots.caches, 14 * 1048576);
   assert.equal(b.stalled, undefined);
+  assert.equal(b.measurementReasons, undefined);
 });
 
 test('the daily row names missing cache sizes, keeps measured siblings and compares only complete totals', async (t) => {
@@ -2996,6 +3011,7 @@ test('the daily row names missing cache sizes, keeps measured siblings and compa
   await pass({ t: { growRow: 1 } }, f.d);
   assert.equal(rows[0].breakdown.why, 'daily');
   assert.deepEqual(rows[0].breakdown.stalled, ['Caches/five']);
+  assert.deepEqual(rows[0].breakdown.measurementReasons, [{ name: 'Caches/five', reason: 'unreadable' }]);
   assert.deepEqual(rows[0].breakdown.grew, []);
   const partial = f.log.state.breakdown;
   assert.equal(partial.roots.caches, 9 * 1048576);
@@ -3009,11 +3025,15 @@ test('the daily row names missing cache sizes, keeps measured siblings and compa
 test('a cache walk that times out within the remaining budget cannot report an empty cache', (t) => {
   const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (name, timeout) => {
     assert.ok(timeout > 0 && timeout <= 5000);
-    return { status: null, signal: 'SIGKILL', stdout: `0\t${name}\n` };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: `0\t${name}\n` };
   });
   const b = breakdown(undefined, 5000);
   assert.deepEqual(b.stalled, ['Caches/slow']);
   assert.deepEqual(b.unmeasured, ['caches']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
   assert.equal('caches' in b.roots, false);
 });
 
@@ -3024,24 +3044,92 @@ test('a cache the walk never reached keeps its full allowance next time', (t) =>
   });
   const skipped = breakdown(undefined, 0);
   assert.equal(skipped.stalled, undefined);
-  assert.ok(skipped.unmeasured.includes('caches'));
+  assert.deepEqual(skipped.unmeasured, ['Caches/late', 'caches']);
+  assert.deepEqual(skipped.measurementReasons, [
+    { name: 'Caches/late', reason: 'skipped' },
+    { name: 'caches', reason: 'skipped' },
+  ]);
   assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
 });
 
-test('a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
-  const folders = ['code', 'Library/Caches/partial', '.copilot/session-state/abc'];
+test('a breakdown preserves each reason when a cache or session total has multiple failures', (t) => {
+  const folders = ['Library/Caches/a', 'Library/Caches/b', '.copilot/session-state/a', '.copilot/session-state/b'];
+  const breakdown = breakdownFixture(t, folders, (name) => {
+    if (name === 'a') return { status: 1, stdout: '' };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: '' };
+  });
+  const b = breakdown();
+  for (const name of ['sessions', 'caches']) {
+    assert.deepEqual(b.measurementReasons.filter((entry) => entry.name === name).map((entry) => entry.reason).sort(), ['timed_out', 'unreadable']);
+  }
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'caches']);
+});
+
+test('a du killed for an unknown reason or unable to start is not reported as a timeout or unreadable folder', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/a', 'Library/Caches/b'], (name) => name === 'a'
+    ? { status: null, signal: 'SIGKILL', stdout: '' }
+    : { status: null, error: Object.assign(new Error('cannot start'), { code: 'ENOENT' }), stdout: null });
+  const b = breakdown();
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/a', reason: 'unknown' },
+    { name: 'Caches/b', reason: 'unknown' },
+    { name: 'caches', reason: 'unknown' },
+  ]);
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['caches']);
+});
+
+test('a real breakdown distinguishes a locked cache, a skipped walk and a fully read cache', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-locked-'));
+  const caches = path.join(home, 'Library', 'Caches'), locked = path.join(caches, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.mkdirSync(path.join(caches, 'readable'));
+  fs.writeFileSync(path.join(locked, 'file'), 'x');
+  fs.writeFileSync(path.join(caches, 'readable', 'file'), 'x');
+  fs.chmodSync(locked, 0);
+  try {
+    const breakdown = realDiskDeps({ home, state: path.join(home, '.state') }).breakdown;
+    const skipped = breakdown(undefined, 0);
+    assert.deepEqual(skipped.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')).map((entry) => entry.reason), ['skipped', 'skipped']);
+    const measured = breakdown(undefined, DP.breakdownBudget);
+    assert.deepEqual(measured.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')), [{ name: 'Caches/locked', reason: 'unreadable' }]);
+    assert.ok(measured.unmeasured.includes('Caches/locked'));
+    assert.ok(measured.roots.caches > 0);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a subprocess actually cut off by the walk deadline is attributed to timeout', { skip: !fs.existsSync('/bin/sleep') }, (t) => {
+  const run = childProcess.spawnSync;
+  const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (_name, timeout) =>
+    run('/bin/sleep', ['10'], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' }));
+  const b = breakdown(undefined, 3000);
+  assert.deepEqual(b.stalled, ['Caches/slow']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
+});
+
+test('a locked cache with a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
+  const folders = ['code', 'Library/Caches/locked', '.copilot/session-state/abc'];
   let partial = true;
   const breakdown = breakdownFixture(t, folders, (name) => ({
     status: partial ? 1 : 0, stdout: `${partial ? 1024 : 5120}\t${name}\n`,
   }));
   const b = breakdown({ roots: { code: 5 * 1048576, caches: 5 * 1048576, sessions: 5 * 1048576 }, sessionSizes: { abc: 5 * 1048576 } });
-  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/partial']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/locked']);
+  assert.ok(b.measurementReasons.some((entry) => entry.name === 'Caches/locked' && entry.reason === 'unreadable'));
   assert.equal(b.stalled, undefined);
   assert.equal(b.roots.caches, 1048576);
   assert.ok(b.top.every((x) => x.grew === 0));
   partial = false;
   const next = breakdown(b);
   assert.equal(next.sessionSizes.abc, 5 * 1048576);
+  assert.equal(next.measurementReasons, undefined);
   assert.ok(next.top.every((x) => x.grew === 0));
 });
 

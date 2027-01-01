@@ -353,6 +353,12 @@ export async function hygiene(t, deps, ctx) {
         if (why) { keep('hygiene worktrees', why); unsure(why, `worktrees ${repo}`, w.dir); continue; }
         if (deps.cwdHeld(w.dir)) { keep('hygiene worktrees', 'a process has it as its working directory'); continue; }
         const bytes = deps.size(w.dir);
+        let currentUsers;
+        try { currentUsers = await deps.readUsers(); } catch { currentUsers = null; }
+        const currentIds = currentUsers == null ? null : deps.usersOf(currentUsers, w.dir);
+        const currentUse = currentIds == null ? null : currentIds.some((id) => !dry || !archived.has(id));
+        if (currentUse == null) { keep('hygiene worktrees', "the app's sessions could not be read"); continue; }
+        if (currentUse) { keep('hygiene worktrees', 'an unarchived app session uses it'); continue; }
         const how = tip.landedBy || tip.pr?.done || 'a detached checkout of commits a remote has';
         const entry = { dir: w.dir, branch: w.branch, sha: w.head, bytes, why: how };
         if (!dry) {
@@ -468,9 +474,12 @@ export function realHygieneDeps(x) {
   const sqlSet = async (sql, col) => { const r = await q(sql); return r ? new Set(r.map((x) => x[col]).filter(Boolean)) : null; };
   let usersRows = null, branchNames = null, poolSet, settings = HYGIENE;
 
-  const readApp = async () => {
+  const readUsers = async () => {
     const users = await q('SELECT w.path AS p, k.session_id AS sid FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
-    usersRows = users ? users.filter((r) => r.p) : null;
+    return users ? users.filter((r) => r.p) : null;
+  };
+  const readApp = async () => {
+    usersRows = await readUsers();
     const names = await q('SELECT branch FROM workspaces WHERE archived_at IS NULL');
     branchNames = names ? new Set(names.map((r) => r.branch).filter(Boolean)) : null;
     const pool = await q('SELECT path FROM reusable_worktree_pool');
@@ -696,6 +705,7 @@ export function realHygieneDeps(x) {
     pool: () => poolSet,
     inPool: (pool, dir) => pool.has(dir) || pool.has(canon(dir)),
     appUsers: () => usersRows,
+    readUsers,
     usersOf: (rows, dir) => { const rd = canon(dir); return rows.filter((r) => r.p === dir || canon(r.p) === rd || r.p.startsWith(`${dir}/`)).map((r) => r.sid || 'unknown'); },
     appBranches: () => branchNames,
     protectedBy: (d) => protectedDirect(d),

@@ -673,7 +673,7 @@ private extension XCUIElementQuery {
         _ = see("Pick a colour for the garden shed")
         _ = see("Build agent needs your OK to use shell")
         picture("what needs you")
-        for (group, name) in [("Being worked on now", "being worked on"), ("No one listed", "no one listed"), ("Find a train to the coast", "not heard from")] {
+        for (group, name) in [("Being worked on now", "being worked on"), ("An agent is working on it", "an agent has the whole of it"), ("No one listed", "no one listed"), ("An agent may be on this", "an agent may be on it"), ("Find a train to the coast", "not heard from")] {
             let it = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch
             for _ in 0..<8 where !(it.exists && it.isHittable) { app.swipeUp() }
             XCTAssertTrue(it.exists && it.isHittable, "no \(group)")
@@ -693,10 +693,11 @@ private extension XCUIElementQuery {
         let draft = words.value as? String ?? ""
         XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
         XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
-        words.tap()
+        // words.tap() touches the first letter's edge, which rightly puts the caret before it.
+        words.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -5, dy: -5)).tap()
         words.typeText("How far is it, in full?")
         let sent = try XCTUnwrap(words.value as? String)
-        XCTAssertTrue(sent.contains(draft) && sent.contains("How far is it, in full?"), "the complete part and your question stay together")
+        XCTAssertEqual(sent, draft + "How far is it, in full?", "your question comes after the part it is about")
         let before = try await conversation()
         picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()

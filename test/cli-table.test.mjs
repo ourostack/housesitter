@@ -202,6 +202,12 @@ test('command-first heartbeat keeps adopt URL arity without breaking boolean sch
   assert.equal(parseCall(['--heartbeat', 'restart-copilot']).input.heartbeat, true);
 });
 
+test('close-prompt --dry-run looks at the box and says what would happen to it', () => {
+  const r = spawnSync(process.execPath, [BIN, 'close-prompt', '1', '0123456789ab', '--dry-run', '--json'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(JSON.parse(r.stdout).would_refuse, /not on the screen|lacks the Accessibility permission/);
+});
+
 test('check-in dry-run refuses before doing anything and does not suggest a real install', () => {
   for (const args of [['fleet', 'check-in', '--dry-run'], ['fleet', 'check-in', '--install', '--dry-run']]) {
     const r = run(args);
@@ -278,6 +284,7 @@ const WHY = ['--why', 'Riley-asked'];
 const VERBS = [
   ['demo night', 'demo', { name: 'night' }],
   ['adopt mini --address 10.0.0.5 --heartbeat https://gist.github.com/x --notify ntfy --dry-run', 'adopt', { mac: 'mini', address: '10.0.0.5', heartbeat: 'https://gist.github.com/x', notify: 'ntfy', 'dry-run': true }],
+  ['strand attic --from mini --dry-run', 'strand', { mac: 'attic', from: 'mini', 'dry-run': true }],
   ['update-kvm mini --dry-run', 'update-kvm', { mac: 'mini', 'dry-run': true }],
   [`set-up mini --full-name Ada --short-name ada --region Canada ${WHY.join(' ')}`, 'set-up', { mac: 'mini', 'full-name': 'Ada', 'short-name': 'ada', region: 'Canada' }],
   ['secret mini kvm-admin', 'secret', { mac: 'mini', kind: 'kvm-admin' }],
@@ -324,6 +331,7 @@ const VERBS = [
   ['fleet --stale-min 15 --disk-floor-gb 20 --always-on mini,studio', 'fleet', { 'stale-min': '15', 'disk-floor-gb': '20', 'always-on': 'mini,studio' }],
   ['fleet check-in --install --as Studio --kind personal --agent Slugger', 'fleet check-in', { install: true, as: 'Studio', kind: 'personal', agent: 'Slugger' }],
   [`fleet run laptop runner --wait 60 ${WHY.join(' ')}`, 'fleet run', { host: 'laptop', step: 'runner', wait: '60' }],
+  [`close-prompt 7 0123456789ab ${WHY.join(' ')}`, 'close-prompt', { id: '7', read: '0123456789ab' }],
   ['tailnet-policy', 'tailnet-policy', {}],
   ['version', 'version', {}],
 ];
