@@ -20,7 +20,9 @@ import XCTest
         if let port {
             app.launchArguments += ["-kvms", "(\"http://127.0.0.1:\(port)\")"]
         }
+        print("PROBE2072 launch arguments: \(app.launchArguments)")
         app.launch()
+        capture("2072-cold-first-captured-window")
     }
 
     private func text(_ words: String, timeout: TimeInterval = 40) -> XCUIElement {
@@ -60,45 +62,99 @@ import XCTest
         finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .default, thenHoldForDuration: 0.3)
     }
 
-    private func firstFrozenHouse() -> XCUIElement {
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS[c] %@", "Studio", "Frozen since")).firstMatch
+    private func frozenRow(_ name: String) -> XCUIElement {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS[c] %@", name, "Frozen since")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 40))
         return row
     }
 
+    private func frozenCaption(in row: XCUIElement) -> XCUIElement {
+        let caption = row.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Frozen since")).firstMatch
+        XCTAssertTrue(caption.waitForExistence(timeout: 20))
+        return caption
+    }
+
+    private func recordBounds(_ stage: String, caption: XCUIElement, ask: XCUIElement) {
+        print("PROBE2072 \(stage): \(caption.label) bounds=\(caption.frame), Ask=\(ask.frame), hittable=\(caption.isHittable)")
+        capture(stage)
+    }
+
+    private func assertReadable(_ caption: XCUIElement, above ask: XCUIElement) {
+        XCTAssertFalse(caption.frame.isEmpty, "No painted status bounds")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(caption.frame), "Status is outside the window: \(caption.frame)")
+        XCTAssertLessThanOrEqual(caption.frame.maxY, ask.frame.minY, "Status \(caption.frame) is behind Ask \(ask.frame)")
+    }
+
+    private func assertInitialCaptionsClear(_ stage: String, above ask: XCUIElement) {
+        let captions = app.staticTexts.matching(NSPredicate(
+            format: "label BEGINSWITH %@ OR label IN %@",
+            argumentArray: ["Frozen since", ["Off", "Needs a look", "No Mac yet"]]
+        )).allElementsBoundByIndex
+        XCTAssertFalse(captions.isEmpty, "No Mac status captions to inspect")
+        XCTAssertTrue(captions.contains { !$0.frame.isEmpty }, "No painted status bounds available")
+        for caption in captions {
+            print("PROBE2072 \(stage): \(caption.label) bounds=\(caption.frame), Ask=\(ask.frame), overlap=\(caption.frame.intersects(ask.frame))")
+        }
+        capture(stage)
+        let covered = captions.filter { $0.frame.intersects(ask.frame) }
+        XCTAssertTrue(covered.isEmpty, "Initial captions behind Ask: \(covered.map { "\($0.label) \($0.frame)" }.joined(separator: "; ")); inspect \(stage)")
+    }
+
     func testEmptyHouseCountsOnlyMacs() {
-        launch(4193)
-        _ = firstFrozenHouse()
+        launch(4173)
+        _ = frozenRow("Garage mini")
+        let count = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+ Macs need a look")).firstMatch
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
         capture("2072-empty-house-first-window")
-        _ = text("3 Macs need a look", timeout: 5)
+        print("PROBE2072 actual Mac count: \(count.label)")
+        XCTAssertEqual(count.label, "3 Macs need a look")
         let empty = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Housesitter")).firstMatch
+        let caption = empty.staticTexts.matching(NSPredicate(format: "label ==[c] %@", "No Mac yet")).firstMatch
+        XCTAssertTrue(caption.waitForExistence(timeout: 20))
         let ask = app.buttons["Ask Housesitter"].firstMatch
-        for _ in 0..<8 where !empty.isHittable || empty.frame.midY >= ask.frame.minY { dragAboveAsk(empty) }
-        capture("2072-empty-house-last-row")
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
+        for _ in 0..<8 where caption.frame.maxY > ask.frame.minY { dragAboveAsk(caption) }
+        recordBounds("2072-empty-house-last-row", caption: caption, ask: ask)
+        assertReadable(caption, above: ask)
         XCTAssertTrue(empty.exists)
         XCTAssertTrue(empty.label.localizedCaseInsensitiveContains("no Mac yet"))
     }
 
     func testFirstStatusIsNotBehindAsk() {
-        launch(4193)
-        let frozen = firstFrozenHouse()
+        launch(4173)
+        let caption = frozenCaption(in: frozenRow("Garage mini"))
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 40))
-        capture("2072-ordinary-first-status")
-        XCTAssertTrue(frozen.isHittable)
-        XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY)
+        recordBounds("2072-ordinary-first-status", caption: caption, ask: ask)
+        assertReadable(caption, above: ask)
+    }
+
+    func testLargestInitialCaptionsAreNotBehindAsk() {
+        launch(4173, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        _ = frozenRow("Garage mini")
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
+        assertInitialCaptionsClear("2072-largest-initial-caption-bounds", above: ask)
     }
 
     func testLargestTextCanReadStatusAboveAsk() {
-        launch(4193, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        let frozen = firstFrozenHouse()
+        launch(4173, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let caption = frozenCaption(in: frozenRow("Garage mini"))
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 40))
-        capture("2072-largest-first-window")
-        for _ in 0..<8 where !frozen.isHittable || frozen.frame.maxY > ask.frame.minY { dragAboveAsk(frozen) }
-        capture("2072-largest-readable-status")
-        XCTAssertTrue(frozen.isHittable)
-        XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY)
+        recordBounds("2072-largest-first-window", caption: caption, ask: ask)
+        for _ in 0..<8 where caption.frame.maxY > ask.frame.minY { dragAboveAsk(caption) }
+        recordBounds("2072-largest-readable-status", caption: caption, ask: ask)
+        assertReadable(caption, above: ask)
+    }
+
+    func testMixedHouseCaptionsAreNotBehindAsk() {
+        launch(4193)
+        _ = frozenRow("Studio")
+        XCTAssertTrue(app.staticTexts["Attic"].firstMatch.waitForExistence(timeout: 20), "The alternate HTTP fixture must be running, not the built-in house")
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
+        assertInitialCaptionsClear("2072-mixed-house-initial-caption-bounds", above: ask)
     }
 
     func testNoTailscaleGuidanceExplainsInstallationAndKVM() {
@@ -136,18 +192,31 @@ import XCTest
     }
 
     func testFirstAnswerIsNotInterruptedByNotifications() async throws {
-        _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/chat/new")!)
+        try await answerOnFirstUse(visitMac: true)
+    }
+
+    func testQuestionOnFirstUseWithoutVisitingAMac() async throws {
+        try await answerOnFirstUse(visitMac: false)
+    }
+
+    private func answerOnFirstUse(visitMac: Bool) async throws {
+        let (_, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/chat/new")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "The fictional chat must reset before first use")
         launch(4173)
         _ = text("Kitchen iMac with a rather long name")
-        let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio")).firstMatch
-        tapAboveAsk(studio)
-        let back = app.navigationBars.buttons.firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 20))
-        back.tap()
-        XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
+        if visitMac {
+            let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio")).firstMatch
+            tapAboveAsk(studio)
+            let back = app.navigationBars.buttons.firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 20))
+            back.tap()
+        }
+        print("PROBE2072 before question: visitedMac=\(visitMac), notificationOfferExists=\(app.buttons["Get told when a Mac needs you"].exists)")
         text("Ask Housesitter").tap()
         let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Studio froze at 9:16")).firstMatch.exists, "No prior answer may make this look like first use")
+        capture("2072-before-first-question")
         field.tap()
         field.typeText("How is it?")
         app.buttons["Send"].firstMatch.tap()

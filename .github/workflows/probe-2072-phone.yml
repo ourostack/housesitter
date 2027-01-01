@@ -1,4 +1,4 @@
-name: Independent released first answer capture 2072
+name: Independent reported first-use comparison 2072
 on:
   push:
     branches: ["probe/independent-release-phone-2072"]
@@ -6,15 +6,25 @@ permissions:
   contents: read
 jobs:
   simulator:
-    name: Released build ${{ matrix.build }} first answer capture
-    runs-on: macos-26-intel
-    timeout-minutes: 60
+    name: Source build ${{ matrix.build }} Release ${{ matrix.walk }}
+    runs-on: xcode-27
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
+          - build: 32
+            commit: e1d715f7d9f0848d889568c5f17af60451bf709c
+            walk: reported
           - build: 33
             commit: e164445666ded08f2befa829fbed670f1784aa93
+            walk: reported
+          - build: 32
+            commit: e1d715f7d9f0848d889568c5f17af60451bf709c
+            walk: visited-control
+          - build: 33
+            commit: e164445666ded08f2befa829fbed670f1784aa93
+            walk: visited-control
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,11 +40,18 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: Select the same Xcode family as the released archive
+        run: |
+          xcode=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          test -n "$xcode"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR=$xcode/Contents/Developer xcodebuild -version
       - name: Print released identity and original package/build settings
         run: |
           mkdir -p "$RUNNER_TEMP/2072-phone"
           {
             echo "iPhone released build ${{ matrix.build }}, simulator-only comparison"
+            echo "Effective configuration=Release, build=${{ matrix.build }}, walk=${{ matrix.walk }}, signing=NO"
             git -C release rev-parse HEAD
             xcodebuild -version
             sw_vers
@@ -44,15 +61,16 @@ jobs:
             cat release/app/HousesitterKit/Package.swift
           } | tee "$RUNNER_TEMP/2072-phone/identity.txt"
           command -v xcodegen || brew install xcodegen
-          xcodegen --version
+          xcodegen --version | tee -a "$RUNNER_TEMP/2072-phone/identity.txt"
       - name: Build and walk the real app with identical fictional check-ins
         working-directory: release/app
         run: |
           set -o pipefail
           python3 ../../fixture/scripts/page-sample.py 4173 > "$RUNNER_TEMP/2072-phone/fixture.log" 2>&1 & fixture_pid=$!
           echo "Owned fictional fixture PID=$fixture_pid deadline=job timeout" | tee "$RUNNER_TEMP/2072-phone/processes.txt"
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name == "iPhone 17 Pro")][0].udid')
           test -n "$phone" && test "$phone" != null
+          xcrun simctl list devices available -j | jq --arg phone "$phone" '.devices[][] | select(.udid == $phone)' >> "$RUNNER_TEMP/2072-phone/identity.txt"
           cleanup() {
             if ps -p "$fixture_pid" -o command= | grep -Fq "fixture/scripts/page-sample.py"; then
               kill "$fixture_pid"
@@ -81,20 +99,47 @@ jobs:
           fi
           xcrun simctl bootstatus "$phone" -b
           echo "Owned disposable simulator=$phone; no real device, signing or upload"
+          if [ "${{ matrix.walk }}" = visited-control ]; then
+            tests=(-only-testing:HousesitterUITests/Probe2072UITests/testFirstAnswerIsNotInterruptedByNotifications)
+          else
+            tests=(
+              -only-testing:HousesitterUITests/Probe2072UITests/testEmptyHouseCountsOnlyMacs
+              -only-testing:HousesitterUITests/Probe2072UITests/testFirstStatusIsNotBehindAsk
+              -only-testing:HousesitterUITests/Probe2072UITests/testLargestInitialCaptionsAreNotBehindAsk
+              -only-testing:HousesitterUITests/Probe2072UITests/testLargestTextCanReadStatusAboveAsk
+              -only-testing:HousesitterUITests/Probe2072UITests/testMixedHouseCaptionsAreNotBehindAsk
+              -only-testing:HousesitterUITests/Probe2072UITests/testQuestionOnFirstUseWithoutVisitingAMac
+            )
+          fi
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter \
+            -configuration Release -parallel-testing-enabled NO \
             -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/2072-derived" \
             -resultBundlePath "$RUNNER_TEMP/2072-phone/walk.xcresult" \
-            -only-testing:HousesitterUITests/Probe2072UITests/testFirstAnswerIsNotInterruptedByNotifications \
+            "${tests[@]}" CURRENT_PROJECT_VERSION=${{ matrix.build }} \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/2072-phone/walk.log"
       - name: Preserve real full-window screenshots and accessibility records
         if: always()
         run: |
-          test -d "$RUNNER_TEMP/2072-phone/walk.xcresult" || exit 0
+          info="$RUNNER_TEMP/2072-derived/Build/Products/Release-iphonesimulator/Housesitter.app/Info.plist"
+          if [ -f "$info" ]; then
+            {
+              echo "Actual compiled simulator bundle:"
+              /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info"
+              /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info"
+              /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info"
+            } | tee -a "$RUNNER_TEMP/2072-phone/identity.txt"
+          else
+            echo "No compiled simulator bundle available; no installed app version claimed" | tee -a "$RUNNER_TEMP/2072-phone/identity.txt"
+          fi
+          if [ ! -d "$RUNNER_TEMP/2072-phone/walk.xcresult" ]; then
+            echo "No native result bundle; no completed UI walk claimed" | tee -a "$RUNNER_TEMP/2072-phone/identity.txt"
+            exit 0
+          fi
           xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/2072-phone/walk.xcresult" > "$RUNNER_TEMP/2072-phone/verdicts.json"
           xcrun xcresulttool export attachments --path "$RUNNER_TEMP/2072-phone/walk.xcresult" --output-path "$RUNNER_TEMP/2072-phone/evidence"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: released-first-answer-build-${{ matrix.build }}
+          name: released-first-use-${{ matrix.walk }}-build-${{ matrix.build }}
           path: ${{ runner.temp }}/2072-phone
           retention-days: 14
