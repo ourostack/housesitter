@@ -27,6 +27,7 @@ jobs:
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ci-simulator.py" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/v1.28.0/scripts/ci-simulator.py
           cd app && "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
       # Build before the first boot: compiling beside a new simulator's first boot makes both slower.
       - name: Build the native tests once
@@ -35,15 +36,19 @@ jobs:
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/off-network-build" \
             CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/off-network-build.log" 2>&1 \
             || { tail -60 "$RUNNER_TEMP/off-network-build.log"; exit 1; }
+      - name: Start the same phone model without first-day background work
+        run: |
+          export OURO_SIM_DEVICE=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].name')
+          python3 -I "$RUNNER_TEMP/ci-simulator.py" start housesitter-off-network --no-first-boot-jobs
+      - name: Wait for the prepared phone
+        run: python3 -I "$RUNNER_TEMP/ci-simulator.py" wait housesitter-off-network 1200 --no-first-boot-jobs
       - name: Run the real native screens with fictional off-network events
         run: |
           node scripts/off-network-sample.mjs > "$RUNNER_TEMP/sealed-sample.log" 2>&1 & sample=$!
           trap 'kill "$sample" 2>/dev/null || true' EXIT
           for attempt in $(seq 20); do curl -fsS http://127.0.0.1:4192/fresh > /dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:4192/fresh > /dev/null
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          xcrun simctl boot "$phone"
-          xcrun simctl bootstatus "$phone" -b
+          phone="$UDID"
           xcodebuild test-without-building -quiet -project app/Housesitter.xcodeproj -scheme Housesitter \
             -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/off-network-build" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/off-network.xcresult" \
@@ -64,3 +69,10 @@ jobs:
             ${{ runner.temp }}/off-network-pictures
             ${{ runner.temp }}/off-network-build.log
             ${{ runner.temp }}/sealed-sample.log
+      - name: Stop this proof's simulator
+        if: always()
+        run: |
+          if [ -n "${UDID:-}" ]; then
+            state=$(xcrun simctl list devices -j | jq -r --arg id "$UDID" '.devices[][] | select(.udid == $id) | .state')
+            if [ "$state" = Booted ]; then xcrun simctl shutdown "$UDID"; fi
+          fi
