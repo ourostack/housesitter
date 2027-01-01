@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 
 const inputs = new Set([
   'device/page.py', 'scripts/page-sample.py', 'scripts/off-network-sample.mjs', 'scripts/asked-waits-sample.mjs',
-  '.github/workflows/app.yml', '.github/workflows/ci.yml',
+  '.github/workflows/app.yml', '.github/workflows/ci.yml', '.github/workflows/off-network.yml',
   'scripts/app-ci.mjs', 'test/app-ci.test.mjs',
-  'scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'test/native-plan.test.mjs', 'test/test_native_results.py',
+  'scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'spec/native-duo-sdk.json', 'spec/native-fold-sdk.json', 'test/native-plan.test.mjs', 'test/test_native_results.py',
   'test/screen.h264', 'test/screen-garage.h264', 'test/fixtures/existing-macs.mjs',
   'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs',
   'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs',
@@ -101,6 +101,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     requireCheckInEvidence(process.env.BROWSER_COPIES_REQUIRED, process.env.BROWSER_COPIES_RESULT, 'browser-copy');
   } else if (process.argv[2] === 'ui') {
     requireUIEvidence(process.env.UI_APP_RESULT, process.env.UI_DUO_RESULT, process.env.UI_FEEL_RESULT, process.env.UI_FEEL_EVIDENCE);
+    if (Object.hasOwn(process.env, 'UI_NATIVE_RECORDINGS')) {
+      if (!process.env.UI_NATIVE_RECORDINGS) throw new Error('The App workflow has no complete native recording file');
+      const { verifyRecordings } = await import('./native-plan.mjs');
+      console.log(JSON.stringify(verifyRecordings(JSON.parse(readFileSync(process.env.UI_NATIVE_RECORDINGS, 'utf8')))));
+    }
     appendFileSync(process.env.GITHUB_OUTPUT, 'passed=true\n');
     console.log('The native app, Duo and Feel UI jobs all passed.');
   } else {
