@@ -57,7 +57,7 @@ class FakeV2:
                     return self.reply(200, {"status": "completed", "text": "Done, as you said.", "approval": None})
                 with me.lock:
                     turn = me.turns.get(body["inbound_key"])
-                    if body.get("boot_id", me.boot) != me.boot and not (turn and turn["over"].is_set()):  # from the release with ouroboros#ENGINE
+                    if body.get("boot_id", me.boot) != me.boot and not (turn and turn["over"].is_set()):  # ourostack/ouroboros#6361
                         return self.reply(200, {"status": "cancelled", "text": ""})
                     if turn:
                         return self.reply(200, {"status": "duplicate", "text": "already handled; the model was not called again"} if turn["over"].is_set() else {"status": "in_progress", "text": ""})
