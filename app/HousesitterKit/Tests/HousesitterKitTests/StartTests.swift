@@ -141,6 +141,21 @@ private final class IdentityKVM: @unchecked Sendable {
         #expect(fleet.gable.words == "Can’t check who you are")
     }
 
+    /// Finding the network's name can take long while Tailscale wakes. A KVM asked only once meanwhile isn't silent yet.
+    @Test func aFirstLookThatTakesLongIsStillConnecting() async throws {
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString)), looked = Switch()
+        store.set(["http://127.0.0.1:9"], forKey: "kvms")
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
+        let fleet = Fleet(store: store) {
+            if !looked.value { looked.value = true; try? await Task.sleep(for: .seconds(Fleet.patience + 1)) }
+            return []
+        }
+        await fleet.refresh()
+        #expect(fleet.gable.words == "Connecting…" && fleet.macs.map(\.lost) == [false])
+        await fleet.refresh()
+        #expect(fleet.gable.words == "Can’t reach home" && fleet.macs.map(\.lost) == [true], "asked again, and still nothing")
+    }
+
     /// A new phone: Tailscale is off, then on. Of the names a KVM may have, some are nobody's.
     @Test func findsYourMacsWithNothingTyped() async throws {
         let kvm = try #require(KVM(await SlowKVM().start())), nobody = try #require(KVM("http://127.0.0.1:9"))
