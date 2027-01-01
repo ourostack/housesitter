@@ -184,6 +184,9 @@ housesitter deploy housesitter|shepherd [--ref <tag|branch|sha>] [--clone <dir>]
                                          No lock: safe to run twice. Never git pull in a live clone
                                          --install looks for a newer release every hour; for shepherd it also adds Shepherd's
                                          own job, which a Mac that updates housesitter this way gets by itself
+housesitter close-prompt <id> <read> --why "<who asked>" [--dry-run]   press the only button of a macOS box on this Mac, without a KVM. restart-copilot --status --json
+                                         gives the command as `close`, for a box with one button and nothing to fill in or choose. Refused once
+                                         the box says anything else, or while somebody is using this Mac
 housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--install|--uninstall]   can another computer see and drive this Mac's
                                          agent sessions through Agency Hub? The daemon connected, tracking every session and under launchd; this Mac's
                                          device and live sessions readable in Hub's service; whether new sessions start with Remote control on.

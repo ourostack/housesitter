@@ -447,7 +447,7 @@ test('a pile does not schedule a duplicate aggregate report', async () => {
 test('the status shows the prompts on the screen now: closed ones are gone, a new one is named with what it asks for', async () => {
   const m = mac({ windows: [{ id: 1, owner: 'UserNotificationCenter', width: 410 }] });
   await m.pass(0);
-  const now = async (windows, words = async () => ({})) => renderPrompts(await readPromptsNow(m.state, { windows, words }));
+  const now = async (windows, words = async () => ({})) => renderPrompts(await readPromptsNow(m.state, { windows, boxes: async (owners) => Object.fromEntries(Object.entries(await words(owners)).map(([id, said]) => [id, { words: said, buttons: ['Allow', 'Deny'], others: 0 }])) }));
   assert.match(await now(async () => [{ id: 1, owner: 'UserNotificationCenter', width: 410 }]), /1 on the screen \(a system prompt, UserNotificationCenter, since \d\d:\d\d\)/);
   const later = await now(async () => [{ id: 2, owner: 'universalAccessAuthWarn', title: 'Screen Recording', width: 461 }]);
   assert.match(later, /1 on the screen \(a privacy permission prompt for Screen Recording, universalAccessAuthWarn, new\)/);

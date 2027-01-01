@@ -1074,6 +1074,20 @@ async function main() {
   if (cmd === 'peer' && ['flush', 'watch'].includes(name)) macConfig(rest[0]); // a wrong name never acts for another Mac
   if (cmd === 'peer') return peerCmd();
   if (cmd === 'restart-copilot') return restartCopilot();
+  if (cmd === 'close-prompt') {
+    need(name && rest[0], 'housesitter close-prompt <id> <read> --why "<who asked, and what they said>", both from restart-copilot --status --json');
+    const dry = !!opt['dry-run'];
+    const r = await Prompts.closePrompt({ id: name, mark: rest[0], dry }, Prompts.realDeps({ state: Copilot.stateDir() }));
+    if (dry) {
+      const message = `close-prompt: dry run; nothing was done. ${r.ok ? `Without --dry-run this presses the box's only button, ${r.would_press}, and anyone at this Mac's screen sees it close.` : `Without --dry-run this is refused, and nobody sees anything: ${r.why}.`}`;
+      if (json) emit({ ok: true, dry_run: true, nothing_done: true, ...(r.ok ? { would_press: r.would_press } : { would_refuse: r.why }), message }); else say(message);
+      return 0;
+    }
+    ScreenClear.recordAction(os.hostname(), 'close-prompt', { id: name, why: opt.why, ...(r.ok ? {} : { failed: r.why }) });
+    if (!r.ok) throw new Refusal('action-failed', `${r.unsure ? 'the prompt may still be open' : 'the prompt was not closed'}: ${r.why}. To see what is on the screen now: housesitter restart-copilot --status --json`);
+    if (json) emit(r); else say('closed: it is gone from the screen');
+    return 0;
+  }
   if (cmd === 'steer') return steerCmd();
   if (cmd === 'hold') return holdCmd();
   if (cmd === 'push-line') return pushLineCmd();

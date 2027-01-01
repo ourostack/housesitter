@@ -98,7 +98,7 @@ const COMMAND_FLAGS = {
 // Commands that act on the Mac or send a message: other people see them, so Housesitter needs --why (its own
 // rule: the kit takes a reason and asks for none), and a --dry-run that
 // does not act is answered with what it would do. adopt, restart-copilot and laptop-arrival keep their own --dry-run.
-const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold', 'build-sweep', 'update-kvm']);
+const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold', 'build-sweep', 'update-kvm', 'close-prompt']);
 
 // --why is for an action someone asked for. A dry run or a --status look acts on nothing, and a job the person installed
 // on a timer runs as the person set it up, so these run without one. Each list is the flags a command's installed job
@@ -159,6 +159,7 @@ const COMMANDS = [
   cmd({ name: 'peer watch', summary: 'wake the agent when Housesitter writes, and send queued messages when due', effect: 'others', args: [mac('the Mac this link is for')], examples: ['housesitter peer watch <mac> --once'] }),
   cmd({ name: 'peer drill', summary: 'mark a planned drill: the link labels everything sent meanwhile', effect: 'others', args: [word('label', 'what the drill is', { required: false, rest: true })], examples: ['housesitter peer drill "gist outage" --minutes 60'] }),
   cmd({ name: 'restart-copilot', summary: 'restart the GitHub Copilot app without losing any session\'s work', effect: 'others', flags: { mac: { type: 'string', description: 'with --install-recovery: the Mac whose apple-account agent to install too' } }, examples: ['housesitter restart-copilot --dry-run'] }),
+  cmd({ name: 'close-prompt', summary: 'close a macOS box on this Mac that has one button and nothing to choose, without a KVM; refused if it has changed since you read it', effect: 'others', args: [word('id', 'the prompt\'s id, from restart-copilot --status --json', { required: true }), word('read', 'the mark that goes with it there, which stands for all it said', { required: true })], examples: ['housesitter close-prompt <id> <read>'] }),
   cmd({ name: 'deploy', summary: 'make a tool\'s release live in one atomic swap (housesitter or shepherd)', effect: 'others', args: [word('name', 'housesitter or shepherd')], examples: ['housesitter deploy housesitter --dry-run', 'housesitter deploy shepherd --ref v0.3.1', 'housesitter deploy housesitter --install'] }),
   cmd({ name: 'build-sweep', summary: 'remove the build output (Rust, Swift, Xcode, package caches) of worktrees idle 2 h; under the disk floor, idle 30 min, and scratch of Claude sessions ended 6 h; --install runs it daily, and every 10 min under the floor', effect: 'others', examples: ['housesitter build-sweep --dry-run', 'housesitter build-sweep --now', 'housesitter build-sweep --install'] }),
   cmd({ name: 'hold', summary: 'keep launchd jobs listed in config off, stopping any that came back', effect: 'others', examples: ['housesitter hold --dry-run'] }),
