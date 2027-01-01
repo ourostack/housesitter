@@ -7,6 +7,10 @@ on:
   merge_group:
   workflow_dispatch:
     inputs:
+      page-reader-proof:
+        description: Run only the isolated standard-hosted iPhone page-reader proof on this exact head
+        type: boolean
+        default: false
       peer-proof:
         description: Run the isolated Mac peer proof against the head commit or a published v0.x.y tag
         type: string
@@ -17,8 +21,12 @@ concurrency:
   group: ${{ inputs.peer-proof && format('isolated-peer-proof-{0}-{1}', github.ref, inputs.peer-proof) || format('ci-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  page-reader-proof:
+    if: inputs.page-reader-proof
+    uses: ./.github/workflows/page-readers.yml
+    with: { sha: "${{ github.sha }}" }
   app-changes:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.page-reader-proof
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: { contents: read, actions: read }
@@ -40,7 +48,7 @@ jobs:
     permissions: { contents: read, issues: write }
     uses: ./.github/workflows/app.yml
   node:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.page-reader-proof
     name: node ${{ matrix.node }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -91,7 +99,7 @@ jobs:
             ${{ runner.temp }}/node-tests.tap
       - run: node bin/housesitter.mjs demo
   sitter:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.page-reader-proof
     name: sitter on python ${{ matrix.python }}
     # ubuntu-latest moved to 26.04 on 2026-11-16, which has no Python 3.9 build; 24.04 still does.
     runs-on: ubuntu-24.04
@@ -148,7 +156,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
   actions:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.page-reader-proof
     # The generator runs TypeScript as it is, which needs Node 22.18 or later.
     name: actions
     runs-on: ubuntu-latest
@@ -160,7 +168,7 @@ jobs:
           node-version: 22
       - run: node tools/ouro-actions/ouro-actions.mts check actions/housesitter.actions.mts actions/generated
   reports:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.page-reader-proof
     name: synthetic failure-report recipients
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -249,7 +257,7 @@ jobs:
             ${{ runner.temp }}/peer-proof/result.tap
   ci:
     name: ${{ inputs.peer-proof && 'PR gate not requested' || 'ci' }}
-    if: always() && inputs.peer-proof == ''
+    if: always() && inputs.peer-proof == '' && !inputs.page-reader-proof
     needs: [node, sitter, first-check-in, browser-copies, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2

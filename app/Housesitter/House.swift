@@ -95,6 +95,7 @@ extension Mac {
     /// How it is, when there is something to say: a Mac that is fine just has its light on.
     var news: String? {
         if lost { return "Can’t reach it right now" }
+        if empty { return state }
         if needsYou { return since.map { "\(state) since \(Date(milliseconds: $0).short)" } ?? state }
         if plugOff { return "Its smart plug is off" }
         return work?.now?.text ?? (tone == .good || !reached ? nil : word)
@@ -103,7 +104,7 @@ extension Mac {
 
 extension Fleet {
     /// The line under a Mac's window.
-    func news(_ mac: Mac) -> String? { identityTrouble(mac) ? "Its KVM can’t check who you are" : mac.news }
+    func news(_ mac: Mac) -> String? { identityTrouble(mac) ? "Its box can’t check who you are" : mac.news }
 }
 
 extension Date {

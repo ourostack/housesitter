@@ -33,15 +33,19 @@ import XCTest
         tapAboveTheBox(see("What you asked for"), in: app)
         _ = see("Needs you")
         save("What you asked for")
+        app.buttons["Request details for leave"].firstMatch.tap()
+        _ = see("The exact action and the location")
+        save("Request details: the action is not recorded here")
+        app.navigationBars.buttons.firstMatch.tap()
         let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
         for _ in 0..<8 where !(garden.exists && garden.isHittable) { app.swipeUp() }
         XCTAssertTrue(garden.exists && garden.isHittable)
         garden.tap()
-        let review = see("Waiting: a review of the invitation")
-        XCTAssertTrue(review.label.contains("Since"), review.label)
+        let review = see("Waiting: a review of the invitation wording")
+        XCTAssertTrue(review.label.contains("Waiting began"), review.label)
         _ = see("No one is listed for this")
-        _ = see("Waiting: a person to confirm the date. Start time not recorded")
-        _ = see("Wait ended: the sample review finished")
+        _ = see("Waiting: a person to confirm the date. When waiting began wasn’t recorded")
+        _ = see("Wait ended: the print layout review finished")
         save("Recorded waits: reasons, starts and a completed dependency")
 
         // The moments before an answer and without one, which everybody meets and whoever builds it seldom does (ouro-ui-apple#744).
@@ -54,7 +58,7 @@ import XCTest
         tapAboveTheBox(see("Studio"), in: app)
         _ = see("Connecting… Last known")
         save("Not answered yet: A Mac")
-        start(fresh: false, until: "reach home")
+        start(fresh: false, until: "reach your Macs")
         save("No answer: The house")
         tapAboveTheBox(see("Studio"), in: app)
         _ = see("reach it right now")

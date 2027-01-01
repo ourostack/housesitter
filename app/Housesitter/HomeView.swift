@@ -155,6 +155,10 @@ struct HomeView: View {
                         Text("Tap a Mac to see its details. Looking won’t disturb it.")
                             .font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if fleet.reachedAny == false, fleet.identityTrouble.isEmpty {
+                        Text(fleet.tailscaleOff ? "Turn on Tailscale on this phone, signed in to the same network as the boxes beside your Macs." : "This phone hasn’t reached a box beside your Macs. Check Tailscale on this phone and the boxes’ power and connection. This keeps trying.")
+                            .font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                    }
                     if needs > 0 { asked }
                     Floors(macs: fleet.macs, windows: windows, looks: here && (beside || path.isEmpty), away: fleet.identityTrouble.isEmpty ? fleet.reachedAny == false : fleet.identityTroubleEverywhere) { looked = true; open($0) }
                     // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
@@ -526,17 +530,17 @@ private struct Arrival: View {
 
     private var what: String {
         if fleet.tailscaleOff { return "Tailscale isn’t on this phone." }
-        if !fleet.identityTrouble.isEmpty { return "Your KVM answers, but can’t check who you are." }
+        if !fleet.identityTrouble.isEmpty { return "The box beside your Mac answers, but can’t check who you are." }
         guard long else { return "Looking for your Macs…" }
         return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
     }
 
     private var more: String {
-        if fleet.tailscaleOff { return "Install Tailscale, sign in to the same network as your Mac’s KVM, and turn it on. Housesitter must be running on that KVM." }
-        if !fleet.identityTrouble.isEmpty { return "Tailscale on the KVM isn’t saying who’s asking. This keeps trying." }
+        if fleet.tailscaleOff { return "Housesitter runs on a small box connected to your Mac’s screen and keyboard, called a KVM. Install Tailscale on this phone, sign in to the same network as that box, and turn it on." }
+        if !fleet.identityTrouble.isEmpty { return "Tailscale on that box isn’t saying who’s asking. This keeps trying." }
         guard long else { return "They’re found through Tailscale." }
         return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying."
-            : "Tailscale is on, so this phone is ready. Housesitter may be off, or on another Tailscale account. This keeps looking."
+            : "Tailscale is on, but no box beside a Mac has answered. Check that the box has power, Housesitter is running on it, and its Tailscale is signed in to the same network as this phone. This keeps looking."
     }
 
     /// The app itself, or its App Store page on a phone without it.

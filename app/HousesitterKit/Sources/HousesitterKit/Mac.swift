@@ -66,13 +66,14 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
 
     /// What a person would call it. The Mac's own name is kept for asking about it, since the KVMs know it by that.
     public var title: String {
-        if empty { return "New Housesitter" }
+        if empty { return "A box without a Mac" }
         let name = (displayNames.first ?? name).replacing("'", with: "’")
         guard let agent, Self.models.contains(name.lowercased()) else { return name }
         return "\(agent.replacing("'", with: "’"))’s \(name)"
     }
     /// Whose it is, where its name doesn't say.
     public var whose: String? {
+        guard !empty else { return nil }
         guard displayNames.isEmpty, let agent = agent?.replacing("'", with: "’"), !title.localizedCaseInsensitiveContains(agent) else { return nil }
         return "\(agent)’s Mac"
     }
@@ -81,11 +82,11 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     /// How it is, inside a sentence.
     public var how: String { needsYou || !plugOff ? state.prefix(1).lowercased() + state.dropFirst() : "its plug is off" }
     /// How it is. A KVM that has gone quiet leaves its Mac "Awake" by the Mac's own word, with a warning.
-    public var state: String { word == "Awake" && tone == .warn ? "Can’t see its screen" : word }
+    public var state: String { empty ? "No Mac connected" : word == "Awake" && tone == .warn ? "Can’t see its screen" : word }
     /// A name that says only what kind of Mac it is, which every other one of that kind has too.
     private static let models: Set = ["mac", "mac mini", "mac studio", "mac pro", "imac", "macbook", "macbook air", "macbook pro", "macbook neo"]
 
-    public var needsYou: Bool { tone == .bad || tone == .warn }
+    public var needsYou: Bool { !empty && (tone == .bad || tone == .warn) }
     /// Its plug is off, and not because it is being restarted or turned on right now.
     public var plugOff: Bool { plug?.on == false && doing == nil && !lost }
     /// Something is wrong with it, whichever way: the house says so, and nothing outside is dressed up.

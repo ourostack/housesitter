@@ -49,9 +49,11 @@ struct DeskView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     if let trouble { Entry(text: trouble, why: "This is the last it said.", alarm: true) }
                     speaker
-                    if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: gone ? now.start?.short.capitalizedFirst : "Now", current: !gone) }
-                    ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, needs: $1.needs, when: "On hold") }
-                    ForEach(Array((fleet.desk?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst) }
+                    Text("Notes are kept as written. The reporting box is not necessarily the machine a note concerns.")
+                        .font(.subheadline).foregroundStyle(Paint(scheme).soft)
+                    if let now = fleet.desk?.now { Entry(text: now.text, why: note(now.why), when: gone ? now.start?.short.capitalizedFirst : "Now", current: !gone) }
+                    ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: note($1.why), needs: $1.needs, when: "On hold") }
+                    ForEach(Array((fleet.desk?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: note($1.why), when: $1.date.short.capitalizedFirst) }
                 }
                 .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
             }
@@ -59,9 +61,20 @@ struct DeskView: View {
             .background { Paint(scheme).wall.ignoresSafeArea() }
             .navigationTitle("Housesitter’s work")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Paint(scheme).wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar) // or the list shows through behind the title
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
+    }
+
+    private func note(_ words: String?) -> String? {
+        guard let words else { return nil }
+        if words == "My disk was nearly full, and a full one stops me from keeping records." {
+            return words + "\n\nThis note doesn’t identify the disk or any files removed. “My” is Housesitter’s wording, not a machine name."
+        }
+        if words == "It said 1970, and the unlock depends on the right time." {
+            return words + "\n\nThis note doesn’t identify which machine’s clock or which unlock it means."
+        }
+        return words
     }
 
     /// Who "I" and "my" are in the entries, once for the whole list.
@@ -73,6 +86,10 @@ struct DeskView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Housesitter").font(.headline).foregroundStyle(house.ink)
                 Text("The AI assistant that looks after your Macs. These are its own notes.").font(.subheadline).foregroundStyle(house.soft)
+                if let sitter = fleet.sitter {
+                    Text("Reported by the box beside \(fleet.macs.title(of: sitter.mac)). Each note says which machine it concerns when that was recorded.")
+                        .font(.subheadline).foregroundStyle(house.soft)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
         }

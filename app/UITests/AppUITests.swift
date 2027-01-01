@@ -70,8 +70,8 @@ private extension XCUIElementQuery {
     func testANewPhoneFindsYourMacs() {
         launch(adding: false, ["-tailnet", "()"])
         _ = see("Tailscale isn’t on this phone")
-        _ = see("same network as your Mac’s KVM")
-        _ = see("Housesitter must be running on that KVM")
+        _ = see("small box connected to your Mac’s screen and keyboard")
+        _ = see("same network as that box")
         XCTAssertTrue(app.buttons["Open Tailscale"].firstMatch.exists)
         XCTAssertFalse(app.textFields.firstMatch.exists, "nothing to type")
         picture("tailscale off")
@@ -79,6 +79,8 @@ private extension XCUIElementQuery {
         _ = see("Looking for your Macs")
         picture("looking")
         _ = see("No Mac has answered yet", 40)
+        _ = see("Check that the box has power")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'this phone is ready'")).firstMatch.exists)
         picture("no answer")
         launch(adding: false, ["-tailnet", "(\"\")"])
         _ = see("Can’t tell where to look yet", 40)
@@ -582,7 +584,7 @@ private extension XCUIElementQuery {
         _ = see("Can’t check who you are", 60)
         picture("no KVM can check who you are")
         tapAboveTheBox(see("Garage mini"), in: app)
-        _ = see("Its KVM answers, but can’t check who you are")
+        _ = see("Its box answers, but can’t check who you are")
         _ = see("Last known: frozen")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
         picture("its KVM can’t check who you are")
@@ -671,7 +673,9 @@ private extension XCUIElementQuery {
         picture("what you asked for, on the house")
         tapAboveTheBox(note, in: app)
         _ = see("Pick a colour for the garden shed")
-        _ = see("Build agent needs your OK to use shell")
+        _ = see("Build agent needs your OK")
+        _ = see("Request “leave” on Kitchen iMac")
+        XCTAssertTrue(app.buttons["Request details for leave"].firstMatch.exists)
         picture("what needs you")
         for (group, name) in [("Being worked on now", "being worked on"), ("An agent is working on it", "an agent has the whole of it"), ("No one listed", "no one listed"), ("An agent may be on this", "an agent may be on it"), ("Find a train to the coast", "not heard from")] {
             let it = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch
@@ -683,7 +687,8 @@ private extension XCUIElementQuery {
         let photos = app.buttons.matching(NSPredicate(format: "label CONTAINS 'photos in one album'")).firstMatch
         let title = app.navigationBars["What you asked for"].firstMatch // a row behind it counts as hittable
         for _ in 0..<8 where !(photos.exists && photos.isHittable && photos.frame.minY > title.frame.maxY) { app.swipeDown() }
-        XCTAssertTrue(photos.label.contains("1 of 3 done") && photos.label.contains("Ada’s agent is on it, on Studio"), photos.label)
+        XCTAssertTrue(photos.label.contains("1 of 3 parts done") && photos.label.contains("Ada’s agent is on it, on Studio"), photos.label)
+        XCTAssertFalse(photos.label.contains("latest"), photos.label)
         photos.tap()
         _ = see("No one is listed for this")
         picture("one thing you asked for")
@@ -709,22 +714,225 @@ private extension XCUIElementQuery {
 
     /// Actual feed records keep wait reasons distinct from missing ownership and completed work.
     func testRecordedWaitsStaySeparateFromWhoHasThePart() {
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("What you asked for", 40), in: app)
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+            for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
+            XCTAssertTrue(row.exists && row.isHittable)
+            row.tap()
+            let review = see("Waiting: a review of the invitation wording")
+            XCTAssertTrue(review.label.contains("Waiting began") && !review.label.contains("wasn’t recorded"), review.label)
+            _ = see("No one is listed for this")
+            let person = see("Waiting: a person to confirm the date. When waiting began wasn’t recorded")
+            XCTAssertTrue(person.label.contains("doesn’t name anyone who needs to act"), person.label)
+            let ready = see("Wait ended: the print layout review finished")
+            XCTAssertTrue(ready.label.contains("Wait ended") && !ready.label.contains("Since"), ready.label)
+            let parts = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Waiting:' OR label CONTAINS 'Wait ended:' OR label CONTAINS 'Choose the flowers'")).allElementsBoundByIndex
+            XCTAssertEqual(parts.count, 4, "every unfinished part is walked, including the part without a wait")
+            for (index, entry) in parts.enumerated() {
+                readRecord(entry, named: "recorded wait \(index), \(name)")
+            }
+            readRecord(see("Find a venue"), named: "completed part without obsolete wait, \(name)")
+            XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Waiting: the print layout review'")).firstMatch.exists)
+            XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
+        }
+    }
+
+    func testAnApprovalOpensADetailsQuestionNotAnApproval() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/multiple")!)
+        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/requests/single")!)) }
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            var drafts: [String] = []
+            for id in ["request-one", "request-two"] {
+                _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
+                launch(adding: true, ["-looked", "YES"] + size)
+                let house = see("What you asked for", 40)
+                XCTAssertTrue(house.label.contains("3 things need you"), house.label)
+                tapAboveTheBox(house, in: app)
+                let details = app.buttons["Request details for \(id)"].firstMatch
+                let before = try await conversation()
+                tapVisible(details)
+                let explanation = see("The exact action and the location")
+                XCTAssertTrue(explanation.label.contains(id) && explanation.label.contains("can’t approve it here"), explanation.label)
+                readRecord(explanation, named: "unavailable approval action \(id), \(name)")
+                let ask = app.buttons["Ask Housesitter for missing details"].firstMatch
+                tapVisible(ask)
+                XCTAssertTrue(words.waitForExistence(timeout: 20))
+                let draft = words.value as? String ?? ""
+                XCTAssertTrue(draft.contains(id) && draft.contains("expiring") && draft.contains("Build agent") && draft.contains("shell") && draft.contains("Kitchen iMac with a rather long name"), draft)
+                XCTAssertTrue(draft.contains("not giving approval"), draft)
+                drafts.append(draft)
+                let after = try await conversation()
+                XCTAssertEqual(after.count, before.count, "opening request and question sends no message or approval")
+                picture("unsent question for \(id), \(name)")
+            }
+            XCTAssertNotEqual(drafts[0], drafts[1], "simultaneous requests never share an ambiguous question")
+        }
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/expired")!)
+        for size in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            let house = see("What you asked for", 40)
+            XCTAssertFalse(house.label.contains("3 things need you") || house.label.contains("needs your OK"), house.label)
+            tapAboveTheBox(house, in: app)
+            tapVisible(app.buttons["Request details for request-one"].firstMatch)
+            readRecord(see("The recorded request expired"), named: "expired approval request")
+            XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
+            picture("expired request has no approval or question action")
+        }
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/no-chat")!)
         launch(adding: true, ["-looked", "YES"])
-        tapAboveTheBox(see("What you asked for", 40), in: app)
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
-        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
-        XCTAssertTrue(row.exists && row.isHittable)
-        row.tap()
-        let review = see("Waiting: a review of the invitation")
-        XCTAssertTrue(review.label.contains("Since") && !review.label.contains("Start time not recorded"), review.label)
-        _ = see("No one is listed for this")
-        _ = see("Waiting: a person to confirm the date. Start time not recorded")
-        let ready = see("Wait ended: the sample review finished")
-        for _ in 0..<4 where !ready.isHittable { app.swipeUp() }
-        XCTAssertTrue(ready.isHittable)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the sample review'")).firstMatch.exists)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
-        picture("recorded waits and a completed dependency, full phone")
+        tapVisible(see("What you asked for", 40))
+        tapVisible(app.buttons["Request details for request-one"].firstMatch)
+        readRecord(see("Housesitter isn’t reachable"), named: "request without chat")
+        XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+        tapVisible(garden)
+        let wait = see("Waiting: a review of the invitation wording")
+        XCTAssertTrue(wait.label.contains("isn’t reachable to ask"), wait.label)
+        XCTAssertFalse(wait.label.contains("Tap this part"), wait.label)
+        readRecord(wait, named: "wait without chat")
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/multiple")!)
+            launch(adding: true, ["-looked", "YES"] + size)
+            _ = see("Ask Housesitter", 40)
+            tapAboveTheBox(see("What you asked for", 40), in: app)
+            _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/sitter-down")!)
+            tapVisible(app.buttons["Request details for request-one"].firstMatch)
+            let unavailable = see("Housesitter isn’t reachable", 45)
+            readRecord(unavailable, named: "retained but unreachable sitter, \(name)")
+            XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
+            app.navigationBars.buttons.firstMatch.tap()
+            tapVisible(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch)
+            let reported = see("Waiting: a review of the invitation wording")
+            XCTAssertTrue(reported.label.contains("isn’t reachable to ask"), reported.label)
+            XCTAssertFalse(reported.label.contains("Tap this part"), reported.label)
+            readRecord(reported, named: "wait from another box while sitter is down, \(name)")
+        }
+    }
+
+    private func tapVisible(_ button: XCUIElement) {
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        let top = app.navigationBars.firstMatch.frame.maxY + 12, bottom = app.frame.maxY - 40
+        for _ in 0..<30 {
+            if button.frame.minY >= top && button.frame.maxY <= bottom { break }
+            let up = button.frame.minY >= top
+            let y = up ? bottom - 20 : top + 20
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * (bottom - top) * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(button.isHittable)
+        XCTAssertGreaterThanOrEqual(button.frame.minY, top)
+        XCTAssertLessThanOrEqual(button.frame.maxY, bottom)
+        button.tap()
+    }
+
+    func testOldDeskNotesDoNotInventAMachineOrWhichFilesWereRemoved() async throws {
+        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/notes/current")!)) }
+        for history in ["current", "legacy", "mixed"] {
+          _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/notes/\(history)")!)
+          for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("Housesitter is working on", 40), in: app)
+            let disk = see(history == "current" ? "The box beside Studio was nearly full" : "My disk was nearly full")
+            let clock = see(history == "legacy" ? "It said 1970" : "The box beside Studio thought the year")
+            for entry in [disk, clock] {
+                readRecord(entry, named: "\(history) note \(entry == disk ? "disk" : "clock"), \(name)")
+            }
+            if history == "current" {
+                XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'My disk'")).firstMatch.exists)
+            } else {
+                XCTAssertTrue(disk.label.contains("doesn’t identify the disk or any files removed"), disk.label)
+            }
+            if history == "legacy" {
+                XCTAssertTrue(clock.label.contains("which machine’s clock or which unlock"), clock.label)
+                XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not files on your Macs'")).firstMatch.exists, "old notes get no invented deletion assurance")
+            } else {
+                XCTAssertTrue(clock.label.contains("requests to unlock Studio"), clock.label)
+            }
+          }
+        }
+    }
+
+    func testHistoricalPasswordReasonAndRequesterStayRecorded() {
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("Studio", 40), in: app)
+            _ = see("Control Studio")
+            let deed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Typed a password for it'")).firstMatch
+            let controls = app.buttons["Restart Studio"].firstMatch
+            let records = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Recorded reason:' OR label CONTAINS 'No reason was recorded.'")).allElementsBoundByIndex
+            XCTAssertGreaterThanOrEqual(records.count, 5, "the entire recorded history is present")
+            for (index, record) in records.enumerated() {
+                readRecord(record, above: controls, named: "complete Mac history record \(index), \(name)")
+            }
+            XCTAssertTrue(deed.label.contains("Recorded reason: “Allow the screen recorder in Privacy & Security”"), deed.label)
+            XCTAssertTrue(deed.label.contains("Recorded requester: “builder”") && deed.label.contains("doesn’t establish whether"), deed.label)
+            XCTAssertFalse(deed.label.contains("Build agent") || deed.label.contains("Builder asked") || deed.label.contains("permission granted") || deed.label.contains(".”."), deed.label)
+            XCTAssertTrue(app.buttons["Ask about it"].firstMatch.isHittable && app.buttons["Control Studio"].firstMatch.isHittable)
+            picture("historical password reason and exact requester, \(name), full phone")
+            let last = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Housesitter last looked'")).firstMatch
+            readRecord(last, above: controls, named: "Mac history at its end, \(name)")
+            picture("Mac history at its end, \(name), full phone")
+        }
+    }
+
+    func testPasswordHistoryDoesNotMatchSimilarNamesOrInventMissingDetails() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/history/cases")!)
+        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/history/original")!)) }
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("Studio", 40), in: app)
+            let controls = app.buttons["Restart Studio"].firstMatch
+            for requester in ["builder", "Build agent"] {
+                let entry = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Typed a password for it' AND label CONTAINS %@", "Recorded requester: “\(requester)”")).firstMatch
+                readRecord(entry, above: controls, named: "exact history requester \(requester), \(name)")
+                XCTAssertTrue(entry.label.contains("doesn’t establish whether"), entry.label)
+                XCTAssertFalse(entry.label.contains(".”."), entry.label)
+            }
+            let missing = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Typed a password for it' AND label CONTAINS 'Who requested it wasn’t recorded'")).firstMatch
+            readRecord(missing, above: controls, named: "history without requester or reason, \(name)")
+            XCTAssertTrue(missing.label.contains("No reason was recorded"), missing.label)
+            XCTAssertFalse(missing.label.contains("Recorded requester:"), missing.label)
+        }
+    }
+
+    /// A record may be taller than the viewport. Read overlapping portions without skipping or oscillating.
+    private func readRecord(_ entry: XCUIElement, above controls: XCUIElement? = nil, named name: String) {
+        XCTAssertTrue(entry.waitForExistence(timeout: 20), name)
+        let top = app.navigationBars.firstMatch.frame.maxY + 12
+        let bottom = (controls?.frame.minY ?? app.frame.maxY - 40) - 12
+        let span = bottom - top
+        XCTAssertGreaterThan(span, 100, name)
+        func drag(up: Bool, distance: CGFloat) {
+            let y = up ? bottom - 20 : top + 20
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
+            let end = start.withOffset(CGVector(dx: 0, dy: up ? -distance : distance))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        for _ in 0..<30 {
+            if entry.frame.minY >= top && entry.frame.minY < bottom { break }
+            let up = entry.frame.minY >= bottom
+            drag(up: up, distance: min(span * 0.4, abs(entry.frame.minY - top) + 2))
+        }
+        XCTAssertGreaterThanOrEqual(entry.frame.minY, top, "first line is below navigation: \(name)")
+        XCTAssertLessThan(entry.frame.minY, bottom, name)
+        var covered: CGFloat = 0
+        for index in 0..<30 {
+            let frame = entry.frame
+            let from = max(0, top - frame.minY), through = min(frame.height, bottom - frame.minY)
+            XCTAssertLessThanOrEqual(from, covered + 1, "no unread gap: \(name)")
+            XCTAssertGreaterThan(through, covered, "reading progresses: \(name)")
+            covered = through
+            picture("\(name), portion \(index), full phone")
+            if frame.maxY <= bottom {
+                XCTAssertEqual(covered, frame.height, accuracy: 1, "the final line was read: \(name)")
+                return
+            }
+            drag(up: true, distance: min(span * 0.4, frame.maxY - bottom + 2))
+        }
+        XCTFail("did not reach the final line: \(name)")
     }
 
     /// The same after dark and with the largest letters.

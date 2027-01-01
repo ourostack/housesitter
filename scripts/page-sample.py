@@ -31,6 +31,7 @@ page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
+REQUESTS = ["single"]
 wait_sample = json.loads(subprocess.check_output(["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True))
 ago = lambda minutes: now - minutes * 60000
 for name, value in {
@@ -45,6 +46,7 @@ for name, value in {
         json.dump(value, f)
 if config:
     os.environ["HOUSESITTER_HOME"] = page.HOME
+BASE_LEDGER = page.load("state.json")["ledger"]
 page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
 with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
@@ -71,7 +73,10 @@ def tell_asked(now):
     there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]
     away = [ask("trip", "Find a train to the coast for the long weekend", 5, [part("Compare the trains", by=ago(3 * 1440)), part("Hold two seats", job(True))])]
     page.check_in({"name": "Studio", "kind": "personal", "agent": "Ada's agent", "takes": True}, "5", now)
-    for device, agent, asks, leave, at in (("5", "Ada's agent", own, [], now), ("2", "Build agent", there, [{"id": "leave", "tool": "shell", "until": now + 3600000}], now), ("4", "Ada's agent", away, [], ago(40)), ("1", "Build agent", [], [], now)):
+    leave = [{"id": "leave", "tool": "shell", "until": now + 3600000}]
+    if REQUESTS[0] != "single":
+        leave = [{"id": "request-" + n, "tool": "shell", "until": now + (-3600000 if REQUESTS[0] == "expired" else 3600000)} for n in ("one", "two")]
+    for device, agent, asks, leave, at in (("5", "Ada's agent", own, [], now), ("2", "Build agent", there, leave, now), ("4", "Ada's agent", away, [], ago(40)), ("1", "Build agent", [], [], now)):
         wrong = page.hear_asked({"agent": agent, "asks": asks, "leave": leave}, device, at)
         assert not wrong, wrong
 
@@ -208,15 +213,26 @@ os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
 with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
     json.dump({"enabled": True}, f)
 stamp = lambda minutes: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ago(minutes) / 1000))
-for slug, title, status, minutes, why in (
-    ("room", "Making room for my own records", "processing", 12, "My disk was nearly full, and a full one stops me from keeping records."),
+DESK_NOTES = (
+    ("room", "Making room for my own records", "processing", 12, "The box beside Studio was nearly full. I am clearing old copies of my own records on that box, not files on your Macs."),
     ("cord", "Setting up the kitchen iMac", "blocked", 3 * 60, "It can't be restarted from here if it freezes.\n\nBlocker: Its power cord has to go in the smart plug."),
-    ("clock", "Found out why the clock was wrong after a restart", "done", 26 * 60, "It said 1970, and the unlock depends on the right time."),
+    ("clock", "Found out why the clock was wrong after a restart", "done", 26 * 60, "The box beside Studio thought the year was 1970 after it restarted. It needs the right time to check requests to unlock Studio."),
     ("camera", "Started looking after the garage Mac", "done", 5 * 1440, ""),
-):
-    os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug))
-    with open(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug, "task.md"), "w") as f:
-        f.write("---\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\n---\n\n%s\n" % (title, status, stamp(minutes + 30), stamp(minutes), why))
+)
+
+
+def desk_notes(legacy=False, mixed=False):
+    for slug, title, status, minutes, why in DESK_NOTES:
+        if legacy and slug == "room":
+            why = "My disk was nearly full, and a full one stops me from keeping records."
+        if legacy and not mixed and slug == "clock":
+            why = "It said 1970, and the unlock depends on the right time."
+        os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug), exist_ok=True)
+        with open(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug, "task.md"), "w") as f:
+            f.write("---\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\n---\n\n%s\n" % (title, status, stamp(minutes + 30), stamp(minutes), why))
+
+
+desk_notes()
 page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "Fake-admin-pw-1"]
 
 
@@ -236,7 +252,7 @@ class Garage(page.Handler):
         return super().relay(GARAGE_VIDEO if path == page.VIDEO else path, *more)
 
     def seen(self, owner):
-        return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], housesitter="Housesitter")]}
+        return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], **({} if REQUESTS[0] == "no-chat" else {"housesitter": "Housesitter"}))]}
 
 
 garage = page.http.server.ThreadingHTTPServer(("127.0.0.1", 0), Garage)
@@ -307,6 +323,7 @@ if not config and args[:1] != ["0"]:  # on any free port others may run beside i
     house(4187, dict(ADA), guest=True)
     house(4193, mac("Studio", "Ada", "Frozen", "bad", since=ago(40)), mac("Attic", "Ada", "Off", "bad"),
           mac("Garage", "Grace", "Needs a look", "bad"), {"name": "kvm-new", "word": "No Mac yet", "tone": "warn", "kvm": None})
+    house(4194, {"name": "kvm-empty", "word": "No Mac yet", "tone": "warn"})
 
 LONG = (  # as agents write: long, and in Markdown
     (None, "how's everything today?"),
@@ -346,6 +363,27 @@ def get(self):
     `/sample/macs/go`, and after `/sample/macs/unsure` none can check who asks until `/sample/macs/sure`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
     can't: only the Mac has `simctl`. After `/sample/late` the next message
     that begins a job is taken 3 s after it is sent, and `/sample/took-late` says how many were; `/sample/chat` and `/sample/chat/long` start both over."""
+    if self.path in ("/sample/notes/legacy", "/sample/notes/current", "/sample/notes/mixed"):
+        desk_notes(legacy=not self.path.endswith("current"), mixed=self.path.endswith("mixed"))
+        return self.answer(200, {"ok": True})
+    if self.path in ("/sample/requests/single", "/sample/requests/multiple", "/sample/requests/expired", "/sample/requests/no-chat", "/sample/requests/sitter-down"):
+        REQUESTS[0] = self.path.rsplit("/", 1)[1]
+        tell_asked(int(time.time() * 1000))
+        return self.answer(200, {"ok": True})
+    if self.path in ("/sample/history/cases", "/sample/history/original"):
+        state = page.load("state.json")
+        state["ledger"] = BASE_LEDGER if self.path.endswith("original") else [
+            {"at": ago(3 * 1440 + i), "kind": "type_secret", "by": by, "prompt": reason, "result": "typed mac and Return"}
+            for i, (by, reason) in enumerate((
+                ("ssh:builder", "Allow the screen recorder in Privacy & Security."),
+                ("ssh:Build agent", "Allow the screen recorder in Privacy & Security"),
+                ("request", None),
+            ))
+        ]
+        page.save("state.json", state)
+        return self.answer(200, {"ok": True})
+    if REQUESTS[0] == "sitter-down" and type(self) is page.Handler and self.path in ("/api/macs", "/api/talk", "/api/work"):
+        return self.answer(503, {"error": "The synthetic reporting box is unavailable."})
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
         return self.answer(200, {"ok": True})
@@ -392,6 +430,11 @@ def get(self):
         TELLS.wait(120)
         if UNSURE.is_set():
             return self.answer(503, {"error": "Can't check your identity with Tailscale. Try again in a moment."})
+        if REQUESTS[0] == "no-chat":
+            out = self.seen(True)
+            for m in out["macs"]:
+                m.pop("housesitter", None)
+            return self.answer(200, out)
     if self.path == "/sample/late":
         LATE.set()
         return self.answer(200, {"ok": True})

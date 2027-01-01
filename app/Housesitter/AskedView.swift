@@ -22,7 +22,7 @@ struct AskedView: View {
             .background { Paint(scheme).wall.ignoresSafeArea() }
             .navigationTitle("What you asked for")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Paint(scheme).wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar) // or the list shows through behind the title
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
             .navigationDestination(for: Wanted.Thing.ID.self) { id in PushedPage { ThingView(id: id, asking: $asking) } }
         }
@@ -38,11 +38,23 @@ struct AskedView: View {
         } else if let wanted = fleet.wanted, !wanted.told {
             Text("None of your Macs say what they were asked yet. They do once Housesitter on them is up to date.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
         } else if let wanted = fleet.wanted {
+            if !wanted.leave.isEmpty {
+                heading("Requests for your OK")
+                ForEach(wanted.leave) { leave in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Entry(text: leave.until <= Date() ? "\(leave.agent.name.typeset)’s request expired" : "\(leave.agent.name.typeset) needs your OK", why: "Request “\(leave.id)” on \(fleet.macs.title(of: leave.agent.mac)).")
+                        NavigationLink {
+                            PushedPage { RequestView(leave: leave, asking: $asking) }
+                        } label: {
+                            Label("Request details", systemImage: "chevron.forward").frame(minHeight: 44)
+                        }
+                        .buttonStyle(.ouroPress)
+                        .accessibilityLabel("Request details for \(leave.id)")
+                    }
+                }
+            }
             if wanted.needsYou > 0 {
                 heading("Needs you")
-                ForEach(wanted.leave) { leave in
-                    Entry(text: "\(leave.agent.name.typeset) needs your OK\(leave.tool.map { " to use \($0)" } ?? "")", why: "Answer where it asked you, on \(fleet.macs.title(of: leave.agent.mac)), before \(leave.until.deadline).")
-                }
                 things(wanted, .needsYou)
             } else if wanted.quiet.isEmpty {
                 Text("Nothing you asked for is waiting for you.").font(.subheadline).foregroundStyle(Paint(scheme).soft)
@@ -116,6 +128,37 @@ struct AskedView: View {
     }
 }
 
+private struct RequestView: View {
+    let leave: Wanted.Leave
+    @Binding var asking: Asking?
+    @Environment(Fleet.self) private var fleet
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Entry(text: "Request “\(leave.id)”", why: leave.explanation(on: fleet.macs.title(of: leave.agent.mac)))
+                Text("Reported requester: “\(leave.agent.name)”. Tool: \(leave.tool ?? "not recorded").")
+                if leave.until <= Date() {
+                    Text("This request has expired. It is not a current decision.")
+                } else if let sitter = fleet.reachableSitter {
+                    OuroButton("Ask Housesitter for missing details", variant: .outline) {
+                        asking = Asking(sitter: sitter, about: leave.agent.mac, starting: leave.question(on: fleet.macs.title(of: leave.agent.mac)))
+                    }
+                    Text("This opens an unsent question, not the approval conversation. Opening it sends nothing and approves nothing.")
+                } else {
+                    Text("Housesitter isn’t reachable, so you can’t ask it for the missing details here.")
+                }
+            }
+            .font(.subheadline).foregroundStyle(Paint(scheme).soft)
+            .padding(24).frame(maxWidth: 560, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background { Paint(scheme).wall.ignoresSafeArea() }
+        .navigationTitle("Request details").navigationBarTitleDisplayMode(.inline)
+        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+    }
+}
+
 /// One thing you asked for: your words, and every part with who has it.
 private struct ThingView: View {
     let id: Wanted.Thing.ID
@@ -156,7 +199,7 @@ private struct ThingView: View {
         .scrollBounceBehavior(.basedOnSize)
         .background { house.wall.ignoresSafeArea() }
         .navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(house.wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
     }
 
     @ViewBuilder private func part(_ part: Wanted.Part, of thing: Wanted.Thing) -> some View {
@@ -174,9 +217,7 @@ private struct ThingView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(part.text).foregroundStyle(part.done ? house.soft : house.ink)
                 Text(part.how(fleet.macs, working: working))
-                if let wait = part.wait {
-                    Text(thingWait(wait, old: old))
-                }
+                if let wait = part.wait { Text(thingWait(wait, old: old)) }
             }
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             if opens { Image(systemName: "bubble.left").foregroundStyle(.tint).accessibilityHidden(true) }
@@ -187,17 +228,14 @@ private struct ThingView: View {
     }
 
     private func thingWait(_ wait: Wanted.Wait, old: Bool) -> String {
-        let summary = (old ? "Last reported: " : "") + wait.summary
-        guard let since = wait.since else { return summary + ". Start time not recorded" }
-        if since > Date() { return summary + ". Recorded time is ahead of this phone’s clock" }
-        return summary + ". Since \(since.formatted(date: .abbreviated, time: .shortened)) (\(since.ago))"
+        wait.explanation(old: old) + (wait.state == "waiting" ? fleet.reachableSitter == nil ? " Housesitter isn’t reachable to ask for details." : " Tap this part to ask Housesitter for details." : "")
     }
 
     /// Opens the chat with Housesitter, or nil when none can be reached.
     private func chat(_ thing: Wanted.Thing, _ part: Wanted.Part? = nil) -> (() -> Void)? {
-        guard let sitter = fleet.sitter else { return nil }
-        let whole = "“\(thing.words.short)”", mac = (part?.first?.agent ?? thing.waiting.first ?? thing.first?.agent ?? thing.keepers.first)?.mac
-        return { asking = Asking(sitter: sitter, about: mac, starting: "About \(part.map { "“\($0.text.short)”, part of \(whole)" } ?? whole): ") }
+        guard let sitter = fleet.reachableSitter else { return nil }
+        let whole = "“\(thing.words.typeset)”", mac = (part?.first?.agent ?? thing.waiting.first ?? thing.first?.agent ?? thing.keepers.first)?.mac
+        return { asking = Asking(sitter: sitter, about: mac, starting: "About \(part.map { "“\($0.text.typeset)”, part of \(whole)" } ?? whole): ") }
     }
 }
 
@@ -209,7 +247,7 @@ extension Wanted {
     }
 
     /// What needs you first: an agent that waits for your OK gives up in time.
-    var first: String? { leave.first.map { "\($0.agent.name.typeset) needs your OK before \($0.until.deadline)" } ?? things(.needsYou).first?.words }
+    var first: String? { leave.first(where: { $0.until > .now }).map { "\($0.agent.name.typeset) needs your OK before \($0.until.deadline)" } ?? things(.needsYou).first?.words }
 
     func nothingWaits(_ macs: [Mac]) -> String {
         guard let one = quiet.first else { return "Nothing you asked for is waiting for you" }
@@ -271,21 +309,12 @@ private extension Wanted.Thing {
     }
 
     var progress: String {
-        let much = parts.isEmpty ? "Not done yet" : done == parts.count ? "Every part is done, but it isn’t closed yet" : parts.count == 1 ? "Not done yet" : "\(done) of \(parts.count) done"
-        guard let moved else { return parts.count < 2 ? much : much + ". No part finished yet" }
-        return "\(much)\(done == parts.count ? ". The latest finished" : ", the latest") \(moved.at.said)\(moved.seen ? "" : " or before")"
+        parts.isEmpty ? "Not done yet" : done == parts.count ? "Every part is done, but it isn’t closed yet" : "\(done) of \(parts.count) parts done"
     }
 }
 
 private extension String {
     var typeset: String { replacing("'", with: "’") }
-    /// On one line and no longer than it takes to know it again.
-    var short: String {
-        let line = split(whereSeparator: \.isWhitespace).joined(separator: " ").typeset
-        guard line.count > 80 else { return line }
-        let cut = line.prefix(80)
-        return (cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut) + "…"
-    }
 }
 
 private extension Date {

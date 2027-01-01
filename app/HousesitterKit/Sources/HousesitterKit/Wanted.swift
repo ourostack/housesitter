@@ -69,6 +69,19 @@ public struct Wanted: Equatable, Sendable {
             default: "Wait state unknown: \(reason)"
             }
         }
+
+        public func explanation(old: Bool = false, now: Date = .now) -> String {
+            let summary = (old ? "Last reported: " : "") + self.summary
+            let event = state == "waiting" ? "Waiting began" : state == "ready" ? "Wait ended" : "Wait state recorded"
+            let time: String
+            if let since {
+                time = "\(event) \(since.formatted(date: .abbreviated, time: .shortened))." + (since > now ? " The recorded time is ahead of this phone’s clock." : "")
+            } else {
+                time = state == "waiting" ? "When waiting began wasn’t recorded." : state == "ready" ? "When the wait ended wasn’t recorded." : "When this state was recorded is unknown."
+            }
+            let person = state == "waiting" ? " The report doesn’t name anyone who needs to act." : ""
+            return "\(summary). \(time)\(person)"
+        }
     }
 
     public struct Part: Hashable, Sendable {
@@ -116,6 +129,17 @@ public struct Wanted: Equatable, Sendable {
         public var tool: String?
         public var until: Date
         public var agent: Agent
+
+        public func explanation(on mac: String, now: Date = .now) -> String {
+            let action = tool == "shell" ? "It wants to run commands on \(mac)." : tool.map { "It wants to use the tool “\($0)” on \(mac)." } ?? "It hasn’t recorded what it wants to do on \(mac)."
+            let deadline = until.formatted(date: .abbreviated, time: .shortened)
+            let timing = until <= now ? "The recorded request expired \(deadline)." : "The request expires \(deadline)."
+            return "Request “\(id)”. \(action) \(timing) The exact action and the location of the conversation that asked aren’t recorded. Find this request in \(agent.name)’s conversation on \(mac) and check what it would change before deciding. You can’t approve it here."
+        }
+
+        public func question(on mac: String) -> String {
+            "About \(agent.name)’s request “\(id)” for my OK on \(mac)\(tool.map { " to use “\($0)”" } ?? ""), expiring \(until.formatted(date: .abbreviated, time: .complete)): what exactly would it do, and where is the conversation that asked me? I am asking for details, not giving approval. "
+        }
     }
 
     public var things: [Thing] = []
@@ -126,7 +150,7 @@ public struct Wanted: Equatable, Sendable {
     public var told = false
 
     public func things(_ group: Group) -> [Thing] { things.filter { $0.group == group } }
-    public var needsYou: Int { things(.needsYou).count + leave.count }
+    public var needsYou: Int { things(.needsYou).count + leave.count { $0.until > .now } }
 
     init() {}
 
