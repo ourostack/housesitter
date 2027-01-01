@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 
 const release = process.env.PROBE_RELEASE, output = process.env.PROBE_EVIDENCE;
 const { buildDoctor, renderDoctor } = await import(pathToFileURL(path.join(release, 'src', 'doctor.mjs')));
@@ -20,21 +21,27 @@ if (process.platform === 'darwin') {
     ['disk-prune', ['restart-copilot', '--install-recovery', '--disk-prune', '--dry-run', '--json']],
     ['plugin-check', ['restart-copilot', '--install-plugin-updates', '--dry-run', '--json']],
     ['hourly-update', ['deploy', 'housesitter', '--install', '--dry-run', '--json', '--why', 'fictional schedule preview']],
+    ['hourly-shepherd-update', ['deploy', 'shepherd', '--install', '--dry-run', '--json', '--why', 'fictional schedule preview']],
   ];
   const { currentLink } = await import(pathToFileURL(path.join(release, 'src', 'deploy.mjs')));
-  const current = currentLink('housesitter', home);
-  fs.mkdirSync(path.dirname(current), { recursive: true });
-  fs.symlinkSync(release, current);
+  const shepherd = path.dirname(path.dirname(createRequire(path.join(release, 'package.json')).resolve('@ouro.bot/shepherd')));
+  if (JSON.parse(fs.readFileSync(path.join(shepherd, 'package.json'), 'utf8')).name !== '@ouro.bot/shepherd') throw new Error('The installed Shepherd entry did not resolve to its package');
+  for (const [target, source] of [['housesitter', release], ['shepherd', shepherd]]) {
+    const current = currentLink(target, home);
+    fs.mkdirSync(path.dirname(current), { recursive: true });
+    fs.symlinkSync(source, current);
+  }
   for (const [name, args] of jobs) {
     for (const phase of ['new', 'existing']) {
       if (phase === 'existing') {
-        const label = name === 'disk-prune' ? 'bot.ouro.housesitter.disk-prune' : name === 'plugin-check' ? 'bot.ouro.housesitter.plugin-updates' : 'bot.ouro.housesitter.deploy-housesitter';
+        const label = name === 'disk-prune' ? 'bot.ouro.housesitter.disk-prune' : name === 'plugin-check' ? 'bot.ouro.housesitter.plugin-updates' : name === 'hourly-shepherd-update' ? 'bot.ouro.housesitter.deploy-shepherd' : 'bot.ouro.housesitter.deploy-housesitter';
         const agents = path.join(home, 'Library', 'LaunchAgents');
         fs.mkdirSync(agents, { recursive: true });
         fs.writeFileSync(path.join(agents, `${label}.plist`), `<plist><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>/fictional/node</string></array></dict></plist>`);
       }
+      const started = performance.now();
       const run = spawnSync(process.execPath, [path.join(release, 'bin', 'housesitter.mjs'), ...args], { env: { ...process.env, HOUSESITTER_CONFIG: path.join(home, 'fictional-config.json') }, encoding: 'utf8', timeout: 30000 });
-      const row = { scenario: `${name}-${phase}-read-only-preview`, exit: run.status, stdout: run.stdout.split(home).join('<fictional-home>'), stderr: run.stderr.split(home).join('<fictional-home>') };
+      const row = { scenario: `${name}-${phase}-read-only-preview`, pid: run.pid, deadlineMs: 30000, elapsedMs: Math.round(performance.now() - started), exit: run.status, signal: run.signal, error: run.error?.message ?? null, stdout: typeof run.stdout === 'string' ? run.stdout.split(home).join('<fictional-home>') : run.stdout, stderr: typeof run.stderr === 'string' ? run.stderr.split(home).join('<fictional-home>') : run.stderr };
       results.push(row);
     }
   }
