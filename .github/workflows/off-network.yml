@@ -11,6 +11,49 @@ concurrency:
   group: private-off-network-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  reference:
+    name: Export the permitted independent Duo results, without running them
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 15
+    permissions: { contents: read, actions: read }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { family: duo, artifact: duo-tour-Housesitter }
+          - { family: fold, artifact: "duo-tour-Housesitter screens" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: 53109688256
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/independent-results
+      - name: Read every original case activity and attachment
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          set -euo pipefail
+          bundle=$(find "$RUNNER_TEMP/independent-results" -name '*.xcresult' -type d)
+          test -n "$bundle"
+          test "$(printf '%s\n' "$bundle" | wc -l | tr -d ' ')" = 1
+          out="$RUNNER_TEMP/independent-reference"
+          mkdir -p "$out/activities"
+          xcrun xcresulttool get test-results tests --path "$bundle" > "$out/tests.json"
+          jq -er '..|objects|select(.nodeType=="Test Case")|.nodeIdentifier' "$out/tests.json" |
+            while IFS= read -r test; do
+              file=$(printf '%s' "$test" | tr -c 'A-Za-z0-9' '-')
+              xcrun xcresulttool get test-results activities --path "$bundle" --test-id "$test" > "$out/activities/$file.json"
+            done
+          xcrun xcresulttool export attachments --path "$bundle" --output-path "$out/attachments"
+          printf '{"family":"%s","run":53109688256,"executed":false}\n' "$FAMILY" > "$out/source.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independent-reference-${{ matrix.family }}
+          path: ${{ runner.temp }}/independent-reference
+          compression-level: 0
   proof:
     runs-on: macos-26
     timeout-minutes: 35
