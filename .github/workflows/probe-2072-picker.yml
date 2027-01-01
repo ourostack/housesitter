@@ -1,0 +1,54 @@
+name: Independent released picker 2072
+on:
+  push:
+    branches: ["probe/independent-release-picker-2072"]
+permissions:
+  contents: read
+jobs:
+  picker:
+    name: Released picker ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 30
+            commit: f9711a92774e24fa1725766a9a3cf301f0b5673c
+            variant: old
+          - build: 33
+            commit: e164445666ded08f2befa829fbed670f1784aa93
+            variant: new
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: probe
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.commit }}
+          path: release
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Print installed source identity and run the actual pick entrypoint
+        env:
+          PROBE_RELEASE: ${{ github.workspace }}/release
+          PROBE_EVIDENCE: ${{ runner.temp }}/2072-picker
+          PROBE_PICKER_VARIANT: ${{ matrix.variant }}
+        run: |
+          set -o pipefail
+          mkdir -p "$PROBE_EVIDENCE"
+          {
+            date -u
+            echo "Installed released build ${{ matrix.build }} source"
+            git -C release rev-parse HEAD
+            node --version
+            cat release/package.json
+          } | tee "$PROBE_EVIDENCE/identity.txt"
+          node probe/scripts/probe-2072-picker.mjs 2>&1 | tee "$PROBE_EVIDENCE/picker.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: released-picker-build-${{ matrix.build }}
+          path: ${{ runner.temp }}/2072-picker
+          retention-days: 14
