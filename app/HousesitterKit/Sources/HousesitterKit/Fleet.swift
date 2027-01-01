@@ -8,8 +8,8 @@ import Observation
     public private(set) var added: [KVM]
     /// Nil while connecting: Tailscale takes a moment to wake, so it is false only once none has answered for ``patience``, asked more than once.
     public private(set) var reachedAny: Bool?
-    /// Since when each KVM has been asked without an answer, and how many tries have ended that way.
-    private var silent: [URL: (since: Date, missed: Int)] = [:]
+    /// Since when each KVM has been asked without an answer, and how many rounds have ended that way.
+    private var silent: [URL: (since: Date, rounds: Int)] = [:]
     /// When each KVM last answered that it can't check who you are.
     private var unsure: [URL: Date] = [:]
     /// The KVMs that have only answered that for ``patience``: they are there, so their power and network are fine.
@@ -136,12 +136,13 @@ import Observation
                 for await (kvm, said, error) in group {
                     if Self.identityFailure(error) { unsure[kvm.url] = .now } else if said != nil || error?.status != nil { unsure[kvm.url] = nil }
                     answers[kvm] = said?.macs
-                    if said == nil { silent[kvm.url]?.missed += 1 }
                     if let said { (silent[kvm.url], desks[kvm.url]) = (nil, said.desk); settle(asked, answers) } // one that is slow holds up no other
                 }
             }
         }
         if !answers.isEmpty { unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } } } // while none does, one still being looked for is no less there
+        // An address no longer asked counts too, or it would keep "Can’t reach home" from ever being said.
+        for url in silent.keys { silent[url]?.rounds += 1 }
         settle(asked, answers, over: true)
         if offNetwork != nil, -askedWanted.timeIntervalSinceNow > 30 {
             askedWanted = .now
@@ -234,8 +235,8 @@ import Observation
     }
 
     private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]], over: Bool = false) {
-        // One try can outlast ``patience`` by itself, when the phone is busy or looks long for the network's name. That's no silence yet.
-        let old = silent.filter { $0.value.missed > 1 && -$0.value.since.timeIntervalSinceNow >= Self.patience }
+        // One round can outlast ``patience`` by itself, when the phone is busy or looks long for the network's name. That's no silence yet.
+        let old = silent.filter { $0.value.rounds > 1 && -$0.value.since.timeIntervalSinceNow >= Self.patience }
         // One try it doesn't answer at all is no reason yet to send anyone to its power and network.
         identityTrouble = Set(old.keys.filter { kvm in unsure[kvm].map { -$0.timeIntervalSinceNow < Self.patience + 5 } ?? false })
         guard let merged = Self.merge(asked, answers) else {

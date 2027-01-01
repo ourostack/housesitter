@@ -182,6 +182,22 @@ private final class IdentityKVM: @unchecked Sendable {
         #expect(fleet.macs.map(\.kvm) == [kvm.url] && fleet.macs.map(\.reached) == [true])
     }
 
+    /// Studio's old address is asked once and never again. That must not keep the app at "Connecting…" when its new one stops answering.
+    @Test func anOldAddressDoesNotHideThatHomeIsDown() async throws {
+        let server = IdentityKVM(), kvm = try #require(KVM(await server.start())), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9","page":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
+        server.set(200)
+        let fleet = Fleet(store: store) { [kvm] }
+        await fleet.refresh()
+        #expect(fleet.macs.map(\.kvm) == [kvm.url])
+        server.set(0)
+        await fleet.refresh()
+        #expect(fleet.gable.words == "Connecting…")
+        try await Task.sleep(for: .seconds(Fleet.patience + 1))
+        await fleet.refresh()
+        #expect(fleet.gable.words == "Can’t reach home")
+    }
+
     /// The list was already being asked for when Restart was pressed, so what comes back is from before it.
     @Test func whatYouStartedShowsAtOnceAndStays() async throws {
         let kvm = SlowKVM(), store = try #require(UserDefaults(suiteName: UUID().uuidString))
