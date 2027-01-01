@@ -70,9 +70,11 @@ jobs:
           }
           trap cleanup EXIT
           for _ in $(seq 60); do
-            curl -fsS http://127.0.0.1:4173/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs.json" && break
+            curl -fsS http://127.0.0.1:4173/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs.json" &&
+              curl -fsS http://127.0.0.1:4193/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs-4193.json" && break
             sleep 1
           done
+          curl -fsS http://127.0.0.1:4193/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs-4193.json"
           curl -fsS http://127.0.0.1:4173/api/asked > "$RUNNER_TEMP/2072-phone/fixture-asked.json"
           cp ../../probe/scripts/Probe2072UITests.swift UITests/Probe2072UITests.swift
           xcodegen -q
