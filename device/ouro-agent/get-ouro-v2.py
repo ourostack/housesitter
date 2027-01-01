@@ -8,9 +8,10 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 
-API = os.environ.get("HOUSESITTER_GITHUB_API", "https://api.github.com") + "/repos/ourostack/ouroboros/releases?per_page=30"
+API = os.environ.get("HOUSESITTER_GITHUB_API", "https://api.github.com") + "/repos/ourostack/ouroboros"
 WANT = "-aarch64-unknown-linux-gnu.tar.gz"
 
 
@@ -18,19 +19,38 @@ def get(url):
     return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "housesitter"}), timeout=120)
 
 
-def newest(releases):
-    """The v2 release with the highest number that has a build for this KVM: GitHub lists by date, and a release can be put out late."""
+def ask(what):
+    """GitHub's API, as this KVM's GitHub account when it has one: without, everything in the house shares 60 questions an hour."""
+    request = urllib.request.Request(API + what, headers={"User-Agent": "housesitter"})
+    try:
+        with open(os.environ.get("HOUSESITTER_TOKEN_FILE", "/userdata/ouro/secrets/github-token")) as f:
+            request.add_unredirected_header("Authorization", "Bearer " + f.read().strip())
+    except OSError:
+        pass
+    with urllib.request.urlopen(request, timeout=120) as r:
+        return json.load(r)
+
+
+def newest():
+    """The build for this KVM with the highest v2 number. The list of releases is no help: the old engine fills it. A tag can be there
+    before its release, so the next ones down are tried too."""
+    tags = [t["ref"].rsplit("/", 1)[1] for t in ask("/git/matching-refs/tags/v2-")]
     number = lambda tag: tuple(int(n) for n in tag[len("v2-"):].split("."))
-    ours = [(number(r["tag_name"]), a) for r in releases if r["tag_name"].startswith("v2-") and r["tag_name"][3:].replace(".", "").isdigit() and not r.get("draft")
-            for a in r["assets"] if a["name"].endswith(WANT) and str(a.get("digest")).startswith("sha256:")]
-    if not ours:
-        raise SystemExit("no ouro-v2 release for this KVM was found")
-    return max(ours, key=lambda o: o[0])[1]
+    for tag in sorted((t for t in tags if t[len("v2-"):].replace(".", "").isdigit()), key=number, reverse=True)[:10]:
+        try:
+            assets = ask("/releases/tags/" + tag)["assets"]
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            continue
+        for a in assets:
+            if a["name"].endswith(WANT) and str(a.get("digest")).startswith("sha256:"):
+                return a
+    raise SystemExit("no ouro-v2 release for this KVM was found")
 
 
 def main(folder):
-    with get(API) as r:
-        asset = newest(json.load(r))
+    asset = newest()
     os.makedirs(folder, exist_ok=True)
     work = tempfile.mkdtemp(dir=os.path.dirname(os.path.abspath(folder)))
     try:

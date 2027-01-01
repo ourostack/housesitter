@@ -21,6 +21,7 @@ for f in ouro.db ouro.db-wal ouro.db-shm; do [ ! -e "$B/state/$f" ] || mv "$B/st
 rm -f "$INIT/S99ouro-v2"
 if [ -x "$INIT/S99ouro" ]; then
   [ ! -f "$D/agent.json.before-v2" ] || mv "$D/agent.json.before-v2" "$B/agent.json"
+  for f in "$B"/habits/*.md; do ! grep -q '^paused_by_the_move: ' "$f" 2>/dev/null || rm -f "$f"; done
   "$INIT/S99ouro" start; "$INIT/S99housesitter-watch" restart
   echo "✓ back on the old engine: $("$INIT/S99ouro" status)"
 else
