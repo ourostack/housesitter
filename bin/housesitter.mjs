@@ -59,6 +59,7 @@ import * as Hold from '../src/hold.mjs';
 import * as Arrival from '../src/laptop-arrival.mjs';
 import * as Deploy from '../src/deploy.mjs';
 import * as KvmUpdate from '../src/kvm-update.mjs';
+import { strand } from '../src/strand.mjs';
 import * as Secrets from '../src/secrets.mjs';
 import * as Controller from '../src/controller.mjs';
 import * as KvmVault from '../src/kvm-vault.mjs';
@@ -321,6 +322,21 @@ async function addShepherd() {
     if (!r.ok) throw new Error(`launchctl would not load ${r.label}: ${r.error}`);
     for (const l of shepherdInstalled(r)) say(l);
   } catch (e) { console.error(`housesitter: Shepherd was not added: ${e.message}`); }
+}
+
+// `strand <mac> [--from <mac>]`: Housesitter lives on this Mac's KVM too, or moves there to ouro-v2 (src/strand.mjs).
+async function addStrand() {
+  need(name, 'housesitter strand <mac>');
+  const reach = (n) => {
+    const mac = macConfig(n), address = kvmHost(mac);
+    if (!address || !fs.existsSync(sshKeyPath(mac.name))) throw new Refusal('action-failed', `this Mac has no root key or address for ${n}'s KVM. Run this on a Mac that has them, or give this one them: housesitter controller add ${n} <this Mac>`);
+    return { name: mac.name, host: mac.watch?.by, ssh: sshRunner(mac.name, address, { check: true, run: (c, a, o) => spawnSync(c, a, { ...o, timeout: 15 * 60000 }) }) };
+  };
+  const to = reach(name);
+  if (!to.host) throw new Refusal('input-invalid', `the config doesn't say which hostname ${to.name} has, and Housesitter knows a Mac's messages and heartbeat by it. Set macs.${to.name}.watch.by to what \`hostname -s\` prints on that Mac`);
+  const r = await strand({ ...to, from: opt.from ? reach(opt.from) : null, dryRun: !!opt['dry-run'], say: json ? undefined : say });
+  if (json) emit(r.ok ? r : { ...r, code: 'action-failed', message: r.text }); else say(`${r.ok ? '✓' : '✗'} ${r.text}`);
+  return r.ok ? 0 : 1;
 }
 
 // `update-kvm [mac]`: this release's sitter, page and plugin on one KVM, or on every KVM whose root key is on this Mac.
@@ -1098,6 +1114,7 @@ async function main() {
     if (process.env.HOUSESITTER_JOB === 'deploy') await addShepherd();
     return updateKvms();
   }
+  if (cmd === 'strand') return addStrand();
 
   need(name, `housesitter ${cmd} <mac>`);
   // A Mac that lacks the KVM's keys gets them from the agent vault first. Said on stderr, so --json stays one object.

@@ -426,6 +426,14 @@
         { "code": "input-invalid", "means": "The config file is missing or malformed.", "fix": "Write ~/.config/housesitter/laptop-arrival.json or pass --config <file>." },
         { "code": "action-failed", "means": "launchctl would not load the agent; the message carries its error.", "fix": "Run it again with --install, or read the log in ~/Library/Logs." }
       ]
+    },
+    {
+      "id": "cli:strand", "group": "kvm-upkeep", "effect": "write",
+      "when": "To have Housesitter live on a Mac's KVM too, with --from a Mac whose KVM has him, or to move him to ouro-v2 on the one he lives on. --dry-run says which. Run again, it finishes a cut-off move.",
+      "errors": [
+        { "code": "input-invalid", "means": "No Mac was named, the config has none by that name, or it doesn't say which hostname that Mac has.", "fix": "Name a configured Mac, and set its watch.by to what hostname -s prints there." },
+        { "code": "action-failed", "means": "This Mac has no root key or address for the KVM, the KVM didn't answer, or a step there stopped; the message says which.", "fix": "Do what the message says, then run the same command again; it goes on from where it stopped." }
+      ]
     }
   ]
 }

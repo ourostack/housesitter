@@ -20,10 +20,12 @@ import getpass
 import glob
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import math
 import os
+import queue
 import re
 import select
 import socket
@@ -676,21 +678,37 @@ def housesitter():
     return None
 
 
-class Agent:
+def local_friend():
+    """The owner speaks as the person the agent already knows as this machine's own user, not as a stranger."""
+    me = None
+    for path in glob.glob(os.path.join(AGENTS, "%s.ouro" % housesitter(), "friends", "*.json")):
+        with open(path) as f:
+            if {"provider": "local", "externalId": getpass.getuser()}.items() <= next(iter(json.load(f).get("externalIds") or []), {}).items():
+                me = os.path.basename(path)[:-len(".json")]
+    return me
+
+
+def Agent():
+    """A line to the agent on this KVM, on whichever engine it runs. One with a database lives on ouro-v2, also while that is down."""
+    return AgentV2(state_v2()) if on_v2() else AgentV1()
+
+
+def state_v2():
+    return os.path.join(AGENTS, "%s.ouro" % housesitter(), "state")
+
+
+def on_v2():
+    return os.path.exists(os.path.join(state_v2(), "ouro.db"))
+
+
+class AgentV1:
     """A line to the agent's daemon on this KVM: one JSON object each way."""
     def __init__(self):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(15)
         s.connect(AGENT_SOCKET)
         self.sock, self.lines = s, s.makefile("rwb")
-        name = housesitter()
-        # The owner speaks as the person the agent already knows as this machine's own user, not as a stranger.
-        me = None
-        for path in glob.glob(os.path.join(AGENTS, "%s.ouro" % name, "friends", "*.json")):
-            with open(path) as f:
-                if {"provider": "local", "externalId": getpass.getuser()}.items() <= next(iter(json.load(f).get("externalIds") or []), {}).items():
-                    me = os.path.basename(path)[:-len(".json")]
-        self.who = {"agent": name, "friendId": me or getpass.getuser(), "sessionKey": TALK}
+        self.who = {"agent": housesitter(), "friendId": local_friend() or getpass.getuser(), "sessionKey": TALK}
 
     def __enter__(self):
         return self
@@ -711,6 +729,205 @@ class Agent:
 
     def __iter__(self):
         return (json.loads(x) for x in iter(self.lines.readline, b""))
+
+
+TALKED = threading.RLock()
+LISTENING = {}  # a turn under way on ouro-v2: what it did, for the page that started it
+
+
+class AgentV2:
+    """The same line to an agent on ouro-v2. That daemon answers over HTTP, keeps a turn going when its caller leaves, and never runs
+    a message's id twice. It keeps no times or ids of what was said, so those are written down here, in the events the old daemon keeps
+    itself."""
+    def __init__(self, state):
+        with open(os.path.join(state, "daemon.json")) as f:  # not there while it is stopped: an OSError, as when it can't be reached
+            at = json.load(f)
+        self.url, self.key, self.sock = "http://%s/v1/" % at["addr"], at["token"], self
+        self.http("health", wait=15)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def settimeout(self, _seconds):
+        pass
+
+    def http(self, path, body=None, wait=None):
+        ask = urllib.request.Request(self.url + path, data=None if body is None else json.dumps(body).encode("utf-8"),
+                                     headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(ask, timeout=wait) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise ValueError("ouro-v2 answered %d" % e.code)
+        except http.client.HTTPException as e:
+            raise OSError(str(e))
+
+    def leave(self):
+        """What the agent asks the owner's leave for in this conversation."""
+        return [a for a in self.http("approvals", wait=15)["approvals"] if a.get("session_id") == TALK]
+
+    def ask(self, method, **p):
+        return getattr(self, method.replace(".", "_"))(**p)
+
+    def session_subscribe(self):
+        pass
+
+    def session_load(self, limit, afterSequence=0):
+        events = [e for e in noted() if e["sequence"] > afterSequence]
+        return {"events": events[:limit], "lastSequence": events[-1]["sequence"] if events else 0,
+                "pendingPermissions": [] if limit == 1 else [{"requestId": a["id"], "title": a["title"]} for a in self.leave()]}
+
+    def turn_start(self, turnId, message, channel):
+        if not any(e["turnId"] == turnId for e in noted()):
+            note(turnId, "user_message", text=message)
+        self.turn, LISTENING[turnId] = turnId, queue.Queue()
+        threading.Thread(target=self.run, args=(turnId, message), daemon=True).start()
+
+    def turn_say(self, turnId, messageId, message):
+        self.http("turns/%s/steer" % TALK, {"text": message}, wait=15)
+        note(turnId, "said", asked=messageId, text=message)  # not read yet: `run` finds out once the turn has ended
+        return {"accepted": True}
+
+    def permission_resolve(self, requestId, optionId):
+        asked = next((a for a in self.leave() if a["id"] == requestId), None)
+        if not asked:
+            raise ValueError("nobody asks that any more")
+        if requestId in DECIDED:
+            return  # tapped twice
+        # The answer to this comes when the turn it lets go on has ended.
+        DECIDED[requestId] = queue.Queue()
+        threading.Thread(target=self.decide, args=(asked, optionId == "allow-once"), daemon=True).start()
+
+    def decide(self, asked, yes):
+        try:
+            r = self.http("approvals/%s/decide" % asked["id"], {"digest": asked["digest"], "approved": yes, "session": TALK})
+        except OSError:
+            r = None  # the daemon went down meanwhile: `go` asks it again how the turn went
+        except ValueError:
+            r = {"status": "failed"}
+        DECIDED[asked["id"]].put(r)
+
+    def decided(self, asked, look=5):
+        """How the turn went on after the owner's answer. One nobody answers ends after a quarter of an hour, and one answered
+        elsewhere isn't heard of here: then the turn is over for this page."""
+        while True:
+            open_still = any(a["id"] == asked for a in self.leave())
+            if asked in DECIDED:  # looked at second, since an answer takes it off that list
+                try:
+                    return DECIDED[asked].get()
+                finally:
+                    DECIDED.pop(asked, None)
+            if not open_still:
+                return {"status": "cancelled"}
+            time.sleep(look)
+
+    def run(self, turn, message):
+        """Whatever happens, the turn gets an end: the page holds the next message back until it has one."""
+        end = "turn_failed"
+        try:
+            end = self.go(turn, message)
+        except Exception as e:  # noqa: BLE001 - it ends as failed
+            print("talk: %s: %s" % (type(e).__name__, e), file=sys.stderr, flush=True)
+        note(turn, end)
+
+    def go(self, turn, message):
+        """Give the daemon the message and note how its turn went. After a restart of the daemon or of this page the same id goes on
+        with the same turn, or says it has ended."""
+        me = local_friend()
+        body = dict({"message": message, "inbound_key": turn, "trust": "family", "claimed_name": "the owner, in the app"}, **({"friend_id": me} if me else {}))
+        while True:
+            try:
+                r = self.http("conversations/%s/messages" % TALK, body)
+                while r and r.get("approval"):
+                    try:
+                        note(turn, "permission_requested")
+                    except OSError:
+                        pass  # no room to write it down; the phone hears of it all the same
+                    r = self.decided(r["approval"]["checkpoint_id"])
+                if r is None:
+                    raise OSError("it went down while it did what it got leave for")
+            except OSError:
+                time.sleep(3)
+                if not on_v2():
+                    return "turn_cancelled"  # way-back.sh put the old engine back
+                try:
+                    self.__init__(state_v2())
+                except (OSError, ValueError, KeyError):
+                    pass  # it is restarting
+                continue
+            except ValueError:
+                return "turn_failed"
+            if r.get("status") != "in_progress":
+                break
+            time.sleep(3)
+        said, answer = [], r.get("text") or ""
+        if r.get("status") == "duplicate" or any(e["turnId"] == turn and e["type"] == "said" for e in noted()):
+            try:
+                said = self.http("conversations/%s" % TALK, wait=15)["messages"]
+            except (OSError, ValueError, KeyError):
+                pass
+        if r.get("status") == "duplicate":  # it ended while nobody here was listening
+            answer = next((m["text"] for m in reversed(said) if m["role"] == "assistant" and m["text"].strip()), "")
+        read = [m["text"] for m in said if m["role"] == "user"]
+        for e in noted():
+            if e["turnId"] == turn and e["type"] == "said" and any(m and e["data"]["text"].startswith(m[:500]) for m in read):
+                note(turn, "user_message", messageId=e["data"]["asked"], text=e["data"]["text"])
+        if answer.strip() and not r.get("rest"):
+            note(turn, "assistant_delivery", text=answer)
+        return {"completed": "turn_completed", "duplicate": "turn_completed", "cancelled": "turn_cancelled"}.get(r.get("status"), "turn_failed")
+
+    def __iter__(self):
+        while True:
+            e = LISTENING[self.turn].get()
+            yield {"event": e["type"], "turnId": e["turnId"], "messageId": e["data"].get("messageId")}
+            if e["type"] in ENDS:
+                LISTENING.pop(self.turn, None)
+                return
+
+
+DECIDED = {}  # what the owner was asked leave for and has answered: how the turn went on
+
+
+def noted():
+    """What was said in the app and how each turn went, on ouro-v2, oldest first. A row cut off by a power cut is passed over."""
+    rows = []
+    try:
+        with open(os.path.join(HOME, "talked.jsonl"), errors="replace") as f:
+            for row in f:
+                try:
+                    e = json.loads(row)
+                    if all(k in e for k in ("sequence", "turnId", "type", "occurredAt", "data")):
+                        rows.append(e)
+                except (ValueError, TypeError):
+                    pass
+    except FileNotFoundError:
+        pass
+    return rows
+
+
+def note(turn, kind, **data):
+    e = {"sequence": 1, "turnId": turn, "type": kind, "occurredAt": stamp(), "data": data}
+    try:
+        with TALKED:
+            kept = noted()
+            if kept:
+                e["sequence"] = kept[-1]["sequence"] + 1
+            path = os.path.join(HOME, "talked.jsonl")
+            if len(kept) >= 1000:
+                with open(path + ".new", "w") as f:
+                    f.writelines(json.dumps(row) + "\n" for row in kept[-500:])
+                os.replace(path + ".new", path)
+            with open(path, "ab+") as f:
+                end = f.seek(0, os.SEEK_END)
+                f.seek(max(0, end - 1))
+                torn = end and f.read(1) != b"\n"
+                f.write((b"\n" if torn else b"") + json.dumps(e).encode("utf-8") + b"\n")
+    finally:
+        if turn in LISTENING:
+            LISTENING[turn].put(e)
 
 
 TALKING = set()  # the turns under way
@@ -973,7 +1190,20 @@ def next_up():
 
 
 def catch_up(wait=5):
-    """Start on what was waiting when this page last stopped, even if nobody opens the conversation."""
+    """Start on what was waiting when this page last stopped, even if nobody opens the conversation. On ouro-v2 a turn goes on
+    while this page is away, so first listen for the end of one that was under way."""
+    seen = noted() if on_v2() else []
+    ended = {e["turnId"] for e in seen if e["type"] in ENDS}
+    for e in seen:
+        if e["type"] == "user_message" and e["turnId"] not in ended and "messageId" not in e["data"]:
+            about, text = about_and_words(e["data"]["text"])
+            while on_v2():
+                try:
+                    with TELLING:
+                        begin(text, e["turnId"], about, lambda *_: False)
+                    break
+                except (OSError, ValueError, KeyError):
+                    time.sleep(wait)
     while waiting():
         next_up()
         time.sleep(wait)
@@ -1053,7 +1283,13 @@ def say(body):
 
 def recent(line, most=400):
     last = line.ask("session.load", limit=1)["lastSequence"]
-    return line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+    got = line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+    if isinstance(line, AgentV1):  # what was said while he was on ouro-v2, when way-back.sh has put him back
+        has = {e.get("turnId") for e in got["events"]}
+        more = [e for e in noted() if e["turnId"] not in has]
+        if more:
+            got = dict(got, events=sorted(got["events"] + more, key=lambda e: str(e.get("occurredAt"))))
+    return got
 
 
 def conversation():
