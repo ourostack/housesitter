@@ -1,5 +1,6 @@
 // housesitter restart-copilot --disk-prune: below 80% nothing happens; above it only safe classes are pruned, and a
 // worktree that a session uses, a process has open, or that changed in the last day is never removed, whatever its name.
+import './setup.mjs';
 import { sandbox } from './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
