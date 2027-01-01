@@ -1754,13 +1754,11 @@ function holdsProtected(dir, depth = 4) {
   return false;
 }
 
-// A Cargo target directory that stands on its own: a real folder with the CACHEDIR.TAG Cargo writes, no Cargo.toml at its root and no
-// .git inside. Other tools write that tag too (a Python environment, SwiftPM), so it must name Cargo, or Cargo's `.rustc_info.json` be there.
+// A Cargo target directory that stands on its own: a real folder with a CACHEDIR.TAG and the `.rustc_info.json` Cargo keeps in every
+// target, no Cargo.toml at its root and no .git inside. The tag alone proves nothing: a Python environment has one, and so has Cargo's
+// own store of downloaded crates, with the same words in it.
 function isStandaloneCargo(dir) {
-  const tag = fileStat(dir, TAG);
-  if (!tag || HELD.test(dir) || fs.existsSync(path.join(dir, 'Cargo.toml'))) return false;
-  try { if (!fileStat(dir, '.rustc_info.json') && !/created by cargo/i.test(fs.readFileSync(path.join(dir, TAG), 'utf8'))) return false; } catch { return false; }
-  return !holdsCheckout(dir);
+  return Boolean(fileStat(dir, TAG) && fileStat(dir, '.rustc_info.json')) && !HELD.test(dir) && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !holdsCheckout(dir);
 }
 // The ones directly under a folder (e.g. ~/code/tandem-*-target). `buildOutputsIn` finds them further down.
 export function standaloneCargoTargetsIn(codeDir) {
@@ -1800,7 +1798,7 @@ export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infin
       if (depth < maxDepth && !skip?.has(path.join(at, path.relative(root, p)))) walk(p, depth + 1, inCheckout);
     }
   };
-  walk(root, 1, false);
+  walk(root, 1, Boolean(standalone && checkoutOf(path.join(root, 'x'))));
   return found;
 }
 // The nearest git checkout that holds a path, or null.
@@ -2240,7 +2238,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     if (idx.dirty()) { try { writeJson(indexFile, idx.data()); } catch { /* the next pass walks again */ } }
   };
   const nothingNewer = (d, ms) => { const r = sh('/usr/bin/find', [d, '-mtime', `-${Math.ceil(ms / 86400000)}`, '-print', '-quit'], { timeout: 300000 }); return !r.error && !r.stdout.trim(); };
-  let protectedPaths = null;
+  let protectedPaths = null, jobs = null;
   const commons = new Map();
   const gitCommon = (d) => { if (!commons.has(d)) commons.set(d, gitCommonDir(d)); return commons.get(d); };
   // A fetch, PR lookup or session archive can outlast the earlier proof. Git's own check skips ignored files.
@@ -2311,6 +2309,15 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     }
     return out;
   };
+  // The text of every launchd job, for the folders one names a path inside, also in a shell command: a build it runs from.
+  const jobTexts = () => colimaJobDirs.flatMap((dir) => {
+    let names; try { names = fs.readdirSync(dir); } catch { return []; }
+    return names.filter((n) => n.endsWith('.plist')).map((n) => { try { return fs.readFileSync(path.join(dir, n), 'utf8'); } catch { return ''; } });
+  }).map((text) => {
+    const plain = text.replaceAll('&amp;', '&').replace(/(?:\$HOME|\$\{HOME\}|~)\//g, `${home}/`);
+    return [plain, ...[...plain.matchAll(/<string>(\/[^<]+)<\/string>/g)].map((m) => `${canon(m[1])}<`)].join('\n');
+  });
+  const jobNamesInside = (d) => { jobs ||= jobTexts(); return jobs.some((text) => text.includes(`${d}/`) || text.includes(`${d}<`)); };
   const load_protected = () => {
     if (protectedPaths) return;
     protectedPaths = [path.join(home, 'code', 'housesitter'), ...(extraProtected || [])];
@@ -2414,7 +2421,9 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
       const turned = from !== undefined, trees = worktreesOf(reposUnder(repoRoots, { late: () => Date.now() >= until })).map((w) => ({ dir: w.dir, tree: true })), skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
       const code = path.join(home, 'code'), roots = [wt, path.join(copilotHome, 'code'), code, laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir, standalone: dir === code ? alone : null })), own = new Set(roots.map((r) => canon(r.dir).toLowerCase())); // searched on their own terms
-      const others = agentFolders(home).filter((dir) => !own.has(canon(dir).toLowerCase())).map((dir) => ({ dir, standalone: alone, only: true }));
+      const agents = agentFolders(home).filter((dir) => !own.has(canon(dir).toLowerCase()));
+      if (!checkoutOf(path.join(home, 'x'))) alone.push(...agents.filter(isStandaloneCargo)); // the search looks only inside each
+      const others = agents.map((dir) => ({ dir, standalone: alone, only: true }));
       const all = [...trees, ...roots, ...others], places = turned ? inTurn(all, from, (p) => p.dir) : all;
       // The time ran out before every checkout was listed, so what comes after the place it has can't be known: it keeps that one.
       const listed = Date.now() < until;
@@ -2582,8 +2591,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const rd = canon(d);
       return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || (gitCommon(d) ? protectedPaths.find((p) => gitCommon(d) === gitCommon(p)) : null) || null;
     },
-    // Narrower than protectedBy: only the folder launchd or Housesitter runs from, not every worktree of its repository.
-    protectedDirect: (d) => { load_protected(); const rd = canon(d); return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || null; },
+    // Narrower than protectedBy: only the folder launchd or Housesitter runs from, or one that holds what a launchd job names, not every worktree of its repository.
+    protectedDirect: (d) => { load_protected(); const rd = canon(d); return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || (jobNamesInside(d) || jobNamesInside(rd) ? d : null); },
     // Why a session using this worktree must keep its folder: running, an automation (or owner of one), or a drain target.
     sessionPin: (d) => {
       if (!idleKnown || !appRows) return 'session state unknown';
@@ -3229,7 +3238,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     load: async () => {
       loaded = true;
-      openNow = null; protectedPaths = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
+      openNow = null; protectedPaths = null; jobs = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
       const w = await q('SELECT w.path AS p FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
       const pool = await q('SELECT path FROM reusable_worktree_pool');
       const s = await readSessionRows();

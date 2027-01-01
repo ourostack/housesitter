@@ -1473,6 +1473,7 @@ test('real oldSessions: excludes folders holding a git checkout, AgentBundles/va
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+// Cargo's tag, which its store of downloaded crates has too; only a target also has `.rustc_info.json`.
 const CARGO_TAG = 'Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n';
 test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no .git (24 h in safe mode, 2 h otherwise); .git, no tag, open, launchd or recent stay', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-cargo-')));
@@ -1480,7 +1481,7 @@ test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no 
     const code = path.join(root, 'code');
     const mk = (name, files, ageMs) => {
       const dir = path.join(code, name);
-      for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, f === 'CACHEDIR.TAG' ? CARGO_TAG : 'x'); }
+      for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); if (f === 'CACHEDIR.TAG') fs.writeFileSync(path.join(path.dirname(p), '.rustc_info.json'), '{}'); }
       const t = new Date(Date.now() - ageMs);
       const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); fs.utimesSync(p, t, t); } fs.utimesSync(d, t, t); };
       walk(dir);
@@ -1527,24 +1528,29 @@ test('standalone Cargo targets go wherever agents keep work, and nothing beside 
   const f = linkedBuilds();
   try {
     const at = (...p) => path.join(f.home, ...p);
-    const target = (...p) => { const dir = at(...p); f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(dir, 'debug', 'app')); f.age(dir); return dir; };
-    const idle = [target('scratch', 'top-target'), target('scratch', 'job', 'target'), target('scratch', 'job', 'target-main'), target('code', 'job', 'target'), target('.local', 'state', 'tool', 'work', 'target')];
+    const target = (...p) => { const dir = at(...p); f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(dir, '.rustc_info.json'), '{}'); f.put(path.join(dir, 'debug', 'app')); f.age(dir); return dir; };
+    const idle = [target('home-target'), target('scratch', 'top-target'), target('scratch', 'job', 'target'), target('scratch', 'job', 'target-main'), target('code', 'job', 'target'), target('.local', 'state', 'tool', 'work', 'target')];
     const beside = ['notes.md', 'run.sh', 'results/out.json'].map((n) => { const p = at('scratch', 'job', n); f.put(p); return p; });
     const recent = target('scratch', 'recent', 'target'); f.put(path.join(recent, 'debug', 'new'));
-    const open = target('scratch', 'open', 'target'), launchd = target('scratch', 'launchd', 'target');
+    const open = target('scratch', 'open', 'target'), launchd = target('scratch', 'launchd', 'target'), shell = target('scratch', 'shell', 'target');
+    const job = (name, ...args) => f.put(at('Library', 'LaunchAgents', `${name}.plist`), `<plist><dict><key>ProgramArguments</key><array>${args.map((a) => `<string>${a}</string>`).join('')}</array><key>StartInterval</key><integer>3600</integer></dict></plist>`);
+    job('direct', path.join(launchd, 'release', 'daemon')); job('shell', '/bin/sh', '-c', 'cd / &amp;&amp; exec $HOME/scratch/shell/target/release/daemon');
+    const crates = at('scratch', 'job', 'cargo-home', 'registry'); f.put(path.join(crates, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(crates, 'src', 'a.rs')); f.age(crates);
     const shared = target('scratch', 'shared-target'); f.put(at('.cargo', 'config.toml'), `[build]\ntarget-dir = "${shared}"\n`);
     const venv = at('scratch', 'job', 'venv'); f.put(path.join(venv, 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55'); f.put(path.join(venv, 'pyvenv.cfg')); f.age(venv);
     f.put(at('scratch', 'clone', '.git', 'HEAD'));
-    const stay = [recent, open, launchd, shared, venv, target('scratch', 'clone', 'target-main'), target('Documents', 'target'), target('scratch', 'AgentBundles', 'target'), ...beside];
+    const stay = [recent, open, launchd, shell, crates, shared, venv, target('scratch', 'clone', 'target-main'), target('Documents', 'target'), target('scratch', 'AgentBundles', 'target'), ...beside];
     const linked = target('scratch', 'linked-target'), checkout = at('scratch', 'holder'); f.put(path.join(checkout, '.git', 'HEAD')); f.put(path.join(checkout, 'Cargo.toml')); fs.symlinkSync(linked, path.join(checkout, 'target'));
-    const real = realDiskDeps({ home: f.home, state: at('st'), extraProtected: [launchd], laneRoots: [], sharedTmp: at('tmp') });
+    const real = realDiskDeps({ home: f.home, state: at('st'), laneRoots: [], sharedTmp: at('tmp') });
     const { sweepBuildOutput } = await import('../src/disk-prune.mjs'), kept = new Map();
     const r = sweepBuildOutput({ t: { ...DP, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null }, dry: false, out: () => {}, keep: (_, why, dir) => kept.set(dir, why), isOpen: (d) => d === open });
     assert.deepEqual(r.removed.map((x) => x.dir).sort(), idle.sort());
     for (const p of idle) assert.ok(!fs.existsSync(p), p);
     for (const p of [...stay, linked]) assert.ok(fs.existsSync(p), p);
-    assert.match(kept.get(recent), /changed within/); assert.match(kept.get(open), /has it open/); assert.match(kept.get(launchd), /launchd/);
+    assert.match(kept.get(recent), /changed within/); assert.match(kept.get(open), /has it open/); assert.match(kept.get(launchd), /launchd/); assert.match(kept.get(shell), /launchd/);
     assert.equal(kept.get(linked), 'git does not ignore it', 'judged as the build of the checkout that links to it');
+    target('scratch', 'again', 'target'); f.put(at('.git', 'HEAD'));
+    assert.deepEqual(real.buildOutputs().filter((x) => x.standalone), [], 'with home itself a checkout, each of them is inside one');
   } finally { f.done(); }
 });
 
@@ -3844,7 +3850,7 @@ test('a linked build stays while a command names the link, and one directly unde
   try {
     const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
     const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
-    f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.age(dir); f.link(loose, dir);
+    f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(dir, '.rustc_info.json'), '{}'); f.age(dir); f.link(loose, dir);
     f.newest();
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
@@ -3885,7 +3891,7 @@ test('when the search for links is cut short, every linked build stays; a checko
     assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
     const why = 'the search for other links to it ran out of time';
     assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
-    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'), CARGO_TAG);
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(loose, '.rustc_info.json'), '{}');
     for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;
