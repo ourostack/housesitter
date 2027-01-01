@@ -372,7 +372,7 @@ def of_asked(body):
                 parts.append(part)
             if not line(a["id"], 100) or not text(a["words"]) or not when(a["asked"]) or not when(a["changed"]) or type(a["waits"]) is not bool:
                 return None
-            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], "parts": parts})
+            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], **({"working": a["working"]} if a.get("working") in ("this", "several") else {}), "parts": parts})
         for w in body["leave"]:
             if not line(w["id"], 200) or not (w["tool"] is None or line(w["tool"], 200)) or type(w["until"]) is not int:
                 return None
@@ -460,10 +460,10 @@ def on_other_machines(told, at, now):
             continue
         has, asks = {(p["ask"], p["part"]): {"now": p["now"], "next": p["next"]} for p in o["parts"]}, []
         for a in (a for m in told if m["agent"] == agent and m is not own and (quiet or not m["quiet"]) for a in m["asks"]):
-            # What a part waits for is its keeper's to say. Repeated here, it would outlast the keeper's newer word on another KVM.
+            # What a part waits for, and whether a session has the card, is its keeper's to say. Repeated here, it would outlast the keeper's newer word on another KVM.
             parts = [dict({k: v for k, v in p.items() if k != "wait"}, who=None if p["done"] else has.get((a["id"], i))) for i, p in enumerate(a["parts"], 1)]
             if any(p["who"] for p in parts) and all(a["id"] != b["id"] for b in asks):
-                asks.append(dict(a, waits=False, parts=parts))
+                asks.append(dict({k: v for k, v in a.items() if k != "working"}, waits=False, parts=parts))
         if asks:
             out.append({"agent": agent, "asks": asks, "leave": [], "mac": own["mac"] if own else o["name"], "id": machine, "at": heard, "quiet": quiet})
     return out
