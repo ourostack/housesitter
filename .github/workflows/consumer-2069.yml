@@ -1,0 +1,72 @@
+name: Independent release comparison 2069
+on:
+  push:
+    branches: [lane/devbox-housesitter-2069-r093615aff1e0fdd7cc1274bd]
+    paths: [.github/workflows/consumer-2069.yml, scripts/consumer-2069.mjs, scripts/consumer-memory-2069.mjs]
+permissions:
+  contents: read
+jobs:
+  compare:
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [v0.6.314, v0.6.316, v0.6.317, v0.6.324]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: evaluator
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.release }}
+          path: release-source
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install the consumer release
+        env:
+          RELEASE: ${{ matrix.release }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/consumer-package"
+          npm install --prefix "$RUNNER_TEMP/consumer-package" --no-audit --no-fund "github:ourostack/housesitter#$RELEASE" > "$RUNNER_TEMP/install.log" 2>&1
+          git -C release-source rev-parse HEAD > "$RUNNER_TEMP/source-sha.txt"
+          node "$RUNNER_TEMP/consumer-package/node_modules/@ouro.bot/housesitter/bin/housesitter.mjs" --version | tee "$RUNNER_TEMP/version.txt"
+      - name: Observe fictional agents and disposable checkouts
+        if: always()
+        env:
+          RELEASE: ${{ matrix.release }}
+          PROOF_PACKAGE: ${{ runner.temp }}/consumer-package/node_modules/@ouro.bot/housesitter
+          PROOF_SOURCE: ${{ github.workspace }}/release-source
+        run: |
+          set -o pipefail
+          node evaluator/scripts/consumer-2069.mjs 2>&1 | tee "$RUNNER_TEMP/consumer.log"
+      - name: Observe the hosted Mac memory panel
+        if: always()
+        env:
+          RELEASE: ${{ matrix.release }}
+          PROOF_PACKAGE: ${{ runner.temp }}/consumer-package/node_modules/@ouro.bot/housesitter
+        run: |
+          set -o pipefail
+          node evaluator/scripts/consumer-memory-2069.mjs 2>&1 | tee "$RUNNER_TEMP/memory.log"
+      - name: Preserve observations independently of job colour
+        if: always()
+        run: |
+          {
+            echo "## ${{ matrix.release }}"
+            cat "$RUNNER_TEMP/version.txt" "$RUNNER_TEMP/source-sha.txt"
+            echo '```'
+            cat "$RUNNER_TEMP/consumer.log" "$RUNNER_TEMP/memory.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consumer-${{ matrix.release }}
+          path: |
+            ${{ runner.temp }}/install.log
+            ${{ runner.temp }}/version.txt
+            ${{ runner.temp }}/source-sha.txt
+            ${{ runner.temp }}/consumer.log
+            ${{ runner.temp }}/memory.log
