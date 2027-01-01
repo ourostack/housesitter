@@ -1,3 +1,5 @@
+import OuroFeel
+import OuroFeelCore
 import XCTest
 
 @MainActor extension XCTestCase {
@@ -807,6 +809,8 @@ private extension XCUIElementQuery {
                 tapVisible(details)
                 let explanation = see("The exact action and the location")
                 XCTAssertTrue(explanation.label.contains(id) && explanation.label.contains("can’t approve it here"), explanation.label)
+                let feel = OuroFeel(app)
+                feel.look().forEach { feel.expect($0) }
                 readRecord(explanation, named: "unavailable approval action \(id), \(name)")
                 let ask = app.buttons["Ask Housesitter for missing details"].firstMatch
                 tapVisible(ask)
