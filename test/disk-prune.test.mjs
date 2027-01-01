@@ -2795,7 +2795,7 @@ test('a du killed for an unknown reason or unable to start is not reported as a 
   assert.deepEqual(b.unmeasured, ['caches']);
 });
 
-test('a real breakdown distinguishes a locked cache, a skipped walk and a fully read cache', { skip: process.getuid?.() === 0 }, () => {
+test('a real breakdown distinguishes a locked cache, a skipped walk and a fully read cache', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-locked-'));
   const caches = path.join(home, 'Library', 'Caches'), locked = path.join(caches, 'locked');
   fs.mkdirSync(locked, { recursive: true });
