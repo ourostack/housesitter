@@ -154,6 +154,9 @@ import Observation
         get { store.dictionary(forKey: "held") as? [String: Date] ?? [:] }
         set { store.set(newValue.filter { -$0.value.timeIntervalSinceNow < 30 * 86_400 }, forKey: "held") }
     }
+    /// The KVM told to go ahead with each message that more than one may hold, and whether it said that it does.
+    private var released: [String: (kvm: URL, sure: Bool)] = [:]
+    private var settling: Set<String> = []
     /// How long another phone gets to send on what it took from a KVM.
     var holding: TimeInterval = 60
     /// The messages that went to another KVM, by the one that has yet to give them back.
@@ -423,14 +426,27 @@ import Observation
     /// Says what becomes of a message this KVM holds, once that is known: another has it, or none has and it goes ahead here.
     /// This phone sent it elsewhere, or knows nothing of it.
     private func settle(_ id: String, _ kvm: KVM) async throws {
-        let others = all.filter { $0 != kvm }
-        if others.contains(where: { records[$0.url]?.said.contains { $0.id == id && $0.held != true } ?? false }) {
+        guard settling.insert(id).inserted else { return } // the next look sees what came of it
+        defer { settling.remove(id) }
+        let others = all.filter { $0 != kvm }, other = released[id].flatMap { $0.kvm == kvm.url ? nil : $0 }
+        if other?.sure == true || others.contains(where: { records[$0.url]?.said.contains { $0.id == id && $0.held != true } ?? false }) {
             _ = try await kvm.ask("/api/talk", ["cancel": id, "moved": true], as: Settled.self)
-        } else if foreign(id, kvm.url) {
+        } else if other == nil, foreign(id, kvm.url) {
             // Another phone may have taken it from here and not sent it on yet.
             let since = heldSince[id] ?? .now
             if heldSince[id] == nil { heldSince[id] = since }
-            if others.allSatisfy(answers), -since.timeIntervalSinceNow >= holding { _ = try await kvm.ask("/api/talk", ["go": id], as: Nothing.self) }
+            if others.allSatisfy(answers), -since.timeIntervalSinceNow >= holding {
+                released[id] = (kvm.url, false) // if its reply is lost, it may have begun, so the others go on holding theirs
+                let has = try await kvm.ask("/api/talk", ["go": id], as: Has.self).has == true
+                released[id] = has ? (kvm.url, true) : nil
+            }
+        }
+    }
+
+    /// What the others hold may have waited only for this one to answer, and the chat may be closed before they are read again.
+    private func settleOthers(_ kvm: KVM) async {
+        for other in all where other != kvm {
+            for row in records[other.url]?.said ?? [] where row.held == true && answers(other) { if let id = row.id { try? await settle(id, other) } }
         }
     }
 
@@ -651,7 +667,9 @@ import Observation
 
     private func follow(_ kvm: KVM) async {
         while !Task.isCancelled {
+            let back = !answers(kvm)
             await read(kvm)
+            if back, answers(kvm) { Task { await settleOthers(kvm) } } // by itself: another that goes silent now holds up nothing here
             let soon = working || silent[kvm.url] != nil && trouble == nil && !gone(kvm) || outgoing.map { $0.state != .failed } ?? false
             let slept = Date.now
             try? await Task.sleep(for: .seconds(soon ? 1.5 : 8))
