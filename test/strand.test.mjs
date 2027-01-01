@@ -82,7 +82,7 @@ case "$1" in
   --version) echo "ouro-v2 $(cat ${data}/version)" ;;
   up) mkdir -p ${proc}/77; echo ouro-v2 >${proc}/77/cmdline; echo '{"addr": "x", "pid": 77}' >${bundle}/state/daemon.json ;;
   down) rm -rf ${proc}/77 ${bundle}/state/daemon.json ;;
-  status) echo '{"data":{"active_turns":['$(cat ${data}/turns 2>/dev/null)'],"can_answer":true}}' ;;
+  status) echo '{"data":{"active_turns":['$(cat ${data}/turns 2>/dev/null)'],"ready":true,"can_answer":null}}' ;;
   update) [ "$2" != --check ] || { echo "{\\"latest_version\\":\\"$(cat ${data}/next)\\"}"; exit; }; [ ! -f ${data}/next ] || mv ${data}/next ${data}/version ;;
   rollback) echo v2-2.0.1 >${data}/version; rm -f ${data}/broken ;;
   doctor) cat ${data}/copies 2>/dev/null ;;
