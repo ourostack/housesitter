@@ -280,6 +280,23 @@ test('reclaimed bytes are before minus after; a history Shepherd refuses is not 
   assert.equal(r.reclaimed.histories, 4 * GIB - Math.round(4 * GIB / 5));
 });
 
+test('an archived session with no uncompressed history is not handed to Shepherd', async () => {
+  const hist = [{ id: 'arch-1', file: '/s/arch-1/events.jsonl', size: 4 * GIB, mtime: NOW }];
+  const { d } = fake({ freeGib: 600, hist, archived: ['arch-1', 'arch-gone', 'arch-gz'] });
+  const asked = [], { compress } = d;
+  d.historyToCompress = (id) => id === 'arch-1';
+  d.compress = async (id, o) => { asked.push(id); return compress(id, o); };
+  await pass({}, d);
+  assert.deepEqual(asked, ['arch-1']);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')), ss = path.join(home, '.copilot', 'session-state');
+  for (const [id, files] of [['plain', ['events.jsonl']], ['done', ['events.jsonl.gz']], ['both', ['events.jsonl', 'events.jsonl.gz']], ['empty', []]]) {
+    fs.mkdirSync(path.join(ss, id), { recursive: true });
+    for (const f of files) fs.writeFileSync(path.join(ss, id, f), 'x');
+  }
+  const real = realDiskDeps({ home });
+  assert.deepEqual(['plain', 'done', 'both', 'empty', 'absent'].filter(real.historyToCompress), ['plain']);
+});
+
 test('what it reclaimed is said once; when nothing is safe it says so at most once a day', async () => {
   const { d, log } = fake({ wts: { '/w/r/a': { ageMs: 2 * DAY } } });
   await pass({}, d);

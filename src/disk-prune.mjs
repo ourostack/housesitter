@@ -681,6 +681,8 @@ export async function pass(opts, deps, say = () => {}) {
       for (const id of rows?.archived || []) {
         if (late()) break;
         if (rows.live.has(id)) continue;
+        // Most archived ids have no history left to compress; asking Shepherd costs a sqlite3 process each.
+        if (deps.historyToCompress && !deps.historyToCompress(id)) continue;
         const r = await deps.compress(id, { dryRun: Boolean(opts.dry_run) });
         if (!r.ok) continue;
         const saved = opts.dry_run ? r.before : r.before - r.after;
@@ -3197,6 +3199,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         }
       } catch { /* none */ }
       return out.sort((a, b) => b.size - a.size);
+    },
+    // An events.jsonl with no .gz beside it: the only history compressHistory would take.
+    historyToCompress: (id) => {
+      const file = path.join(sessions, id, 'events.jsonl');
+      return fs.existsSync(file) && !fs.existsSync(`${file}.gz`);
     },
     // Shepherd's compressHistory: the one compress path, and the one ledger row (in this same disk-ledger.jsonl).
     compress: (id, o) => compressHistory(shepherd, id, o),
