@@ -8,7 +8,9 @@ import XCTest
             XCTFail("no visible scrolling record: \(name)")
             return
         }
-        let viewport = scroll.frame.intersection(app.frame)
+        let screen = app.windows.firstMatch
+        let bounds = screen.frame
+        let viewport = scroll.frame.intersection(bounds)
         let navigation = app.navigationBars.firstMatch
         let top = max(viewport.minY, navigation.exists ? navigation.frame.maxY : viewport.minY)
         let bottom = min(viewport.maxY, controls?.frame.minY ?? viewport.maxY)
@@ -16,7 +18,7 @@ import XCTest
         XCTAssertGreaterThan(span, 100, name)
         func drag(up: Bool, distance: CGFloat) {
             let y = up ? bottom - 20 : top + 20
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12, dy: y))
+            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12 - bounds.minX, dy: y - bounds.minY))
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -distance : distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         for _ in 0..<30 {
@@ -836,7 +838,7 @@ private extension XCUIElementQuery {
             readRecord(see("The exact action and the location"), named: "complete unavailable request, \(name)")
             readRecord(see("Housesitter isn’t reachable"), named: "request without chat, \(name)")
             XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
-            app.navigationBars.buttons.firstMatch.tap()
+            tapTheMiddle(of: app.navigationBars.buttons.firstMatch, in: app)
             let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
             tapVisible(garden)
             let wait = see("Waiting: a review of the invitation wording")
@@ -855,7 +857,7 @@ private extension XCUIElementQuery {
             readRecord(see("The exact action and the location"), named: "complete request with retained sitter down, \(name)")
             readRecord(unavailable, named: "retained but unreachable sitter, \(name)")
             XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
-            app.navigationBars.buttons.firstMatch.tap()
+            tapTheMiddle(of: app.navigationBars.buttons.firstMatch, in: app)
             tapVisible(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch)
             let reported = see("Waiting: a review of the invitation wording")
             XCTAssertTrue(reported.label.contains("isn’t reachable to ask"), reported.label)
@@ -867,7 +869,9 @@ private extension XCUIElementQuery {
     private func tapVisible(_ button: XCUIElement) {
         XCTAssertTrue(button.waitForExistence(timeout: 20))
         let scroll = app.scrollViews.allElementsBoundByIndex.first(where: { $0.isHittable })
-        let viewport = (scroll?.frame ?? app.frame).intersection(app.frame)
+        let screen = app.windows.firstMatch
+        let bounds = screen.frame
+        let viewport = (scroll?.frame ?? bounds).intersection(bounds)
         let navigation = app.navigationBars.firstMatch
         let top = max(viewport.minY, navigation.exists ? navigation.frame.maxY : viewport.minY)
         let bottom = viewport.maxY
@@ -879,13 +883,13 @@ private extension XCUIElementQuery {
                 XCTFail("the button is outside the visible surface: \(button.label)")
                 return
             }
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12, dy: y))
+            let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12 - bounds.minX, dy: y - bounds.minY))
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * (bottom - top) * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         XCTAssertTrue(button.isHittable)
         XCTAssertGreaterThanOrEqual(button.frame.minY, top)
         XCTAssertLessThanOrEqual(button.frame.maxY, bottom)
-        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tapTheMiddle(of: button, in: app)
     }
 
     func testOldDeskNotesDoNotInventAMachineOrWhichFilesWereRemoved() async throws {

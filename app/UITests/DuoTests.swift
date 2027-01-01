@@ -163,7 +163,7 @@ import XCTest
     /// The drag is measured from the app's window: an open Duo counts as turned, and one from the app's own corner moves nothing there.
     func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         scrollAboveTheBox(window, in: app)
-        window.tap()
+        tapTheMiddle(of: window, in: app)
     }
 
     /// Taps something's middle, as a finger does. `tap()` lets XCTest choose the point, and just after a restart its picture of the screen can still be the app it ended:
