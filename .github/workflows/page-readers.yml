@@ -10,8 +10,8 @@ permissions:
   contents: read
 jobs:
   phone:
-    runs-on: macos-26
-    timeout-minutes: 60
+    runs-on: macos-latest
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v5
         with: { ref: "${{ inputs.sha }}" }
