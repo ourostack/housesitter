@@ -4,13 +4,19 @@ import XCTest
     /// Read overlapping portions of a record, including one taller than the viewport.
     func readWholeRecord(_ entry: XCUIElement, in app: XCUIApplication, above controls: XCUIElement? = nil, named name: String) {
         XCTAssertTrue(entry.waitForExistence(timeout: 20), name)
-        let top = app.navigationBars.firstMatch.frame.maxY + 12
-        let bottom = (controls?.frame.minY ?? app.frame.maxY - 40) - 12
+        guard let scroll = app.scrollViews.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
+            XCTFail("no visible scrolling record: \(name)")
+            return
+        }
+        let viewport = scroll.frame.intersection(app.frame)
+        let navigation = app.navigationBars.firstMatch
+        let top = max(viewport.minY, navigation.exists ? navigation.frame.maxY : viewport.minY)
+        let bottom = min(viewport.maxY, controls?.frame.minY ?? viewport.maxY)
         let span = bottom - top
         XCTAssertGreaterThan(span, 100, name)
         func drag(up: Bool, distance: CGFloat) {
             let y = up ? bottom - 20 : top + 20
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12, dy: y))
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -distance : distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         for _ in 0..<30 {
@@ -24,13 +30,15 @@ import XCTest
         for index in 0..<30 {
             let frame = entry.frame
             let from = max(0, top - frame.minY), through = min(frame.height, bottom - frame.minY)
-            XCTAssertLessThanOrEqual(from, covered + 1, "no unread gap: \(name)")
-            XCTAssertGreaterThan(through, covered, "reading progresses: \(name)")
-            covered = through
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             (shot.name, shot.lifetime) = ("\(name), portion \(index), full phone", .keepAlways)
             add(shot)
-            if frame.maxY <= bottom {
+            guard from <= covered + 1, through > covered else {
+                XCTFail("reading stopped before the final line: \(name); frame \(frame), viewport \(viewport), top \(top), bottom \(bottom), covered \(covered), from \(from), through \(through)")
+                return
+            }
+            covered = through
+            if frame.maxY <= bottom + 1 {
                 XCTAssertEqual(covered, frame.height, accuracy: 1, "the final line was read: \(name)")
                 return
             }
@@ -858,18 +866,26 @@ private extension XCUIElementQuery {
 
     private func tapVisible(_ button: XCUIElement) {
         XCTAssertTrue(button.waitForExistence(timeout: 20))
-        let top = app.navigationBars.firstMatch.frame.maxY + 12, bottom = app.frame.maxY - 40
+        let scroll = app.scrollViews.allElementsBoundByIndex.first(where: { $0.isHittable })
+        let viewport = (scroll?.frame ?? app.frame).intersection(app.frame)
+        let navigation = app.navigationBars.firstMatch
+        let top = max(viewport.minY, navigation.exists ? navigation.frame.maxY : viewport.minY)
+        let bottom = viewport.maxY
         for _ in 0..<30 {
-            if button.frame.minY >= top && button.frame.maxY <= bottom { break }
+            if button.frame.minY >= top && button.frame.maxY <= bottom && button.isHittable { break }
             let up = button.frame.minY >= top
             let y = up ? bottom - 20 : top + 20
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
+            guard scroll != nil else {
+                XCTFail("the button is outside the visible surface: \(button.label)")
+                return
+            }
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: viewport.minX + 12, dy: y))
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * (bottom - top) * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         XCTAssertTrue(button.isHittable)
         XCTAssertGreaterThanOrEqual(button.frame.minY, top)
         XCTAssertLessThanOrEqual(button.frame.maxY, bottom)
-        button.tap()
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     func testOldDeskNotesDoNotInventAMachineOrWhichFilesWereRemoved() async throws {
