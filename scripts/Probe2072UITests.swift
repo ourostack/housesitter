@@ -157,6 +157,7 @@ import XCTest
         XCTAssertFalse(interrupted, "The first answer must not be covered by the system notification question")
         let answer = text("Studio froze at 9:16", timeout: 20)
         XCTAssertTrue(answer.isHittable)
+        capture("2072-visible-first-answer-full-window")
         app.buttons["Close"].firstMatch.tap()
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         for _ in 0..<8 where !offer.isHittable { app.swipeUp() }

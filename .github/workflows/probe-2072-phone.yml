@@ -1,4 +1,4 @@
-name: Independent released phone sources 2072
+name: Independent released first answer capture 2072
 on:
   push:
     branches: ["probe/independent-release-phone-2072"]
@@ -6,15 +6,13 @@ permissions:
   contents: read
 jobs:
   simulator:
-    name: Released build ${{ matrix.build }} simulator
+    name: Released build ${{ matrix.build }} first answer capture
     runs-on: macos-26-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - build: 32
-            commit: e1d715f7d9f0848d889568c5f17af60451bf709c
           - build: 33
             commit: e164445666ded08f2befa829fbed670f1784aa93
     steps:
@@ -86,9 +84,7 @@ jobs:
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter \
             -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/2072-derived" \
             -resultBundlePath "$RUNNER_TEMP/2072-phone/walk.xcresult" \
-            -only-testing:HousesitterUITests/Probe2072UITests/testEmptyHouseCountsOnlyMacs \
-            -only-testing:HousesitterUITests/Probe2072UITests/testFirstStatusIsNotBehindAsk \
-            -only-testing:HousesitterUITests/Probe2072UITests/testLargestTextCanReadStatusAboveAsk \
+            -only-testing:HousesitterUITests/Probe2072UITests/testFirstAnswerIsNotInterruptedByNotifications \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/2072-phone/walk.log"
       - name: Preserve real full-window screenshots and accessibility records
         if: always()
@@ -99,6 +95,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: released-phone-build-${{ matrix.build }}
+          name: released-first-answer-build-${{ matrix.build }}
           path: ${{ runner.temp }}/2072-phone
           retention-days: 14
