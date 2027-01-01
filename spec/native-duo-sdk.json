@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "originalRun": 53109688256,
+  "exportRun": 53147384136,
+  "executed": false,
+  "cases": [
+    {
+      "method": "DuoTests/testAMacFollowsTheFold()",
+      "result": "passed",
+      "seconds": 213.4650160074234,
+      "activitySha256": "339c5accbd267de6c6adadad8b306fc9b51251a569adbddaef4da8f714549813",
+      "gestures": [
+        "Press Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) -> (0.0, -469.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Tap \"Full screen\" Button",
+        "Tap \"The screen of Studio, frozen\" Image",
+        "Tap \"Close full screen\" Button",
+        "Tap \"Ask Housesitter\" Button",
+        "Tap \"Close\" Button",
+        "Tap \"arrow.up.left.and.arrow.down.right\" Button",
+        "Tap \"The screen of Studio, frozen\" Image",
+        "Tap \"Close full screen\" Button",
+        "Tap \"Control Studio\" Button",
+        "Tap \"Keyboard\" Button",
+        "Tap \"Continue\" Button",
+        "Tap \"Keyboard\" Button",
+        "Tap \"Stop controlling\" Button",
+        "Tap \"Control Studio\" Button",
+        "Tap \"Stop controlling\" Button"
+      ],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
+      "result": "passed",
+      "seconds": 129.10322201251984,
+      "activitySha256": "756a6b020af60aff327f7f74e9c2987e65e110ee96ddc79732e3e4642546abf8",
+      "gestures": [
+        "Press Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) -> (0.0, -469.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Tap \"BackButton\" Button",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Press Target Application 'bot.ouro.housesitter'[0.01, 0.50] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.90, 0.50] with velocity of 500.00 pixels per second, and then hold for 0.0 seconds ",
+        "Press Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) -> (0.0, -469.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Tap \"BackButton\" Button",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Press Target Application 'bot.ouro.housesitter'[0.01, 0.50] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.90, 0.50] with velocity of 500.00 pixels per second, and then hold for 0.0 seconds "
+      ],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testBackWhileFoldingOnAMac()",
+      "result": "passed",
+      "seconds": 84.48616707324982,
+      "activitySha256": "8c0c8c76cf8502016b19aa977db05ad8ea1c7f33cbded5acffda695a13ecc7c9",
+      "gestures": [
+        "Press Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) -> (0.0, -469.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button"
+      ],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testFireworksOnTheShutPhone()",
+      "result": "passed",
+      "seconds": 96.27003300189972,
+      "activitySha256": "3a0b0924563094a270c1f9425a8fc5ce0cd754d039d5b477bb234f694391de86",
+      "gestures": [],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testHousesOnTheFoldingPhone()",
+      "result": "passed",
+      "seconds": 347.5858609676361,
+      "activitySha256": "71dfb6e05743e56ae990a24ec6f54b906ae3667a26822009df2d04a6a8c852c2",
+      "gestures": [],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
+      "result": "passed",
+      "seconds": 67.24910295009613,
+      "activitySha256": "e2d899269fff72a1f894b47dd6addc87468f4078dd62b553a0ff5547312f4304",
+      "gestures": [
+        "Press Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) -> (0.0, -469.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Tap \"Control Studio\" Button",
+        "Tap \"Stop controlling\" Button",
+        "Tap \"Full screen\" Button",
+        "Tap Any (First Match)",
+        "Tap \"xmark\" Button"
+      ],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testTheChatOnTheOpenPhone()",
+      "result": "passed",
+      "seconds": 88.0784319639206,
+      "activitySha256": "411d540595aa1870f5889ae54a9c39cde6e4448189aee295e16bb774edd0a6b8",
+      "gestures": [
+        "Tap \"Ask Housesitter\" Button",
+        "Tap Any (First Match)",
+        "Tap \"Close\" Button",
+        "Press Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) for 0.1 seconds, then drag to Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) -> (0.0, -499.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Press Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) for 0.1 seconds, then drag to Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) -> (0.0, -376.8) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Housesitter is working on, Making room for my own records, One more thing is on hold\" Button",
+        "Tap \"Close\" Button",
+        "Tap \"Ask Housesitter\" Button",
+        "Tap Any (First Match)",
+        "Tap \"Close\" Button",
+        "Press Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) for 0.1 seconds, then drag to Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) -> (0.0, -499.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Press Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) for 0.1 seconds, then drag to Window at {{0.0, -0.0}, {951.0, 669.0}}[0.00, 0.00] -> (225.8, 559.0) -> (0.0, -377.5) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Housesitter is working on, Making room for my own records, One more thing is on hold\" Button",
+        "Tap \"Close\" Button"
+      ],
+      "attachments": [],
+      "exports": []
+    },
+    {
+      "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+      "result": "passed",
+      "seconds": 53.083303928375244,
+      "activitySha256": "b213bf933fa9ba2414b68b100c43502a30d9db479258140721ecf4ec66f56244",
+      "gestures": [
+        "Press Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {466.0, 678.0}}[0.00, 0.00] -> (191.0, 568.0) -> (0.0, -469.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds ",
+        "Tap \"Studio, Frozen since 8:13\u202fAM, Ada\u2019s agent\u2019s Mac\" Button",
+        "Tap \"Garage mini, Frozen since 7:58\u202fAM, Ada\u2019s agent\u2019s Mac\" Button"
+      ],
+      "attachments": [
+        {"name": "ouro-feel-one-picture-moves-on-to-the-next_0_892AD3A4-5FB0-4F77-9135-77A0A9CCAECA.txt", "type": null, "uuid": "655E56A4-0145-4798-B12C-CC3379823080"},
+        {"name": "ouro-feel-one-picture-moves-on-to-the-next_1_892AD3A4-5FB0-4F77-9135-77A0A9CCAECA.json", "type": null, "uuid": "BA0FDE88-74BA-4B43-8A80-CCBE0A3133DD"}
+      ],
+      "exports": [
+        {
+          "bytes": 368,
+          "sha256": "d90fcc7ba7e4f850049d0d8f57fdb8e8e8f1c0b309e2a98b71dd3ebd37059dc7",
+          "name": "ouro-feel-one-picture-moves-on-to-the-next.txt",
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "group": "892AD3A4-5FB0-4F77-9135-77A0A9CCAECA",
+          "textContent": "PASS one picture moves on to the next: every picture that changed moved or faded into the next\n  measured: pictures=65, takes=1, too slow to tell=0, typical gap=0.052, widest gap=0.151\n  on simulator (ouro-duo-tour, iOS 27.1), start not labelled, so treat as warm (not run by ouro-feel-cold.sh); timed by the app's display (an in-app sample every frame, CADisplayLink)"
+        },
+        {
+          "bytes": 520,
+          "sha256": "eeb1a718b09c798155b4e7fe3995091f8db367427e07125a636e8ba468d22387",
+          "name": "ouro-feel-one-picture-moves-on-to-the-next.json",
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "group": "892AD3A4-5FB0-4F77-9135-77A0A9CCAECA",
+          "textContent": "{\n  \"check\" : \"one picture moves on to the next\",\n  \"environment\" : {\n    \"clock\" : \"the app's display (an in-app sample every frame, CADisplayLink)\",\n    \"model\" : \"ouro-duo-tour\",\n    \"os\" : \"iOS 27.1\",\n    \"start\" : \"unlabelled\",\n    \"target\" : \"simulator\"\n  },\n  \"findings\" : [\n\n  ],\n  \"measures\" : {\n    \"pictures\" : 65,\n    \"takes\" : 1,\n    \"too slow to tell\" : 0,\n    \"typical gap\" : 0.052,\n    \"widest gap\" : 0.151\n  },\n  \"passed\" : true,\n  \"summary\" : \"every picture that changed moved or faded into the next\"\n}",
+          "jsonContent": {
+            "check": "one picture moves on to the next",
+            "environment": {"clock": "the app's display (an in-app sample every frame, CADisplayLink)", "model": "ouro-duo-tour", "os": "iOS 27.1", "start": "unlabelled", "target": "simulator"},
+            "findings": [],
+            "measures": {"pictures": 65, "takes": 1, "too slow to tell": 0, "typical gap": 0.052, "widest gap": 0.151},
+            "passed": true,
+            "summary": "every picture that changed moved or faded into the next"
+          }
+        }
+      ]
+    }
+  ]
+}
