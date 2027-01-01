@@ -11,17 +11,456 @@
       "id": "app-1",
       "family": "app",
       "selectors": [
+        "HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessage",
+        "HousesitterUITests/AppUITests/testTheKeyboardCanAlwaysBePutAway",
+        "HousesitterUITests/DuoTests/testAMacFollowsTheFold",
+        "HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone",
+        "HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac",
+        "HousesitterUITests/DuoTests/testFireworksOnTheShutPhone",
+        "HousesitterUITests/DuoTests/testHousesOnTheFoldingPhone",
+        "HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone",
+        "HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone",
         "HousesitterUITests/DuoTests/testTheMacBesideTheHouseMovesOnToTheNext",
+        "HousesitterUITests/HouseTests/testFireworksAtMidnightWithEveryMacWell",
+        "HousesitterUITests/PagesTests/testSaveThePages"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "Title-dark-false.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Title, dark false"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "Title, dark false",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "typing-upright-usual.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "typing upright usual"
+            },
+            {
+              "name": "typing-sideways-usual.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "typing sideways usual"
+            },
+            {
+              "name": "sideways-usual.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "sideways usual"
+            },
+            {
+              "name": "not-typing-usual.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "not typing usual"
+            },
+            {
+              "name": "typing-upright-largest.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "typing upright largest"
+            },
+            {
+              "name": "typing-sideways-largest.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "typing sideways largest"
+            },
+            {
+              "name": "sideways-largest.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "sideways largest"
+            },
+            {
+              "name": "not-typing-largest.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "not typing largest"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "typing upright usual",
+              "type": "public.png"
+            },
+            {
+              "name": "typing sideways usual",
+              "type": "public.png"
+            },
+            {
+              "name": "sideways usual",
+              "type": "public.png"
+            },
+            {
+              "name": "not typing usual",
+              "type": "public.png"
+            },
+            {
+              "name": "typing upright largest",
+              "type": "public.png"
+            },
+            {
+              "name": "typing sideways largest",
+              "type": "public.png"
+            },
+            {
+              "name": "sideways largest",
+              "type": "public.png"
+            },
+            {
+              "name": "not typing largest",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testAMacFollowsTheFold()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testBackWhileFoldingOnAMac()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testFireworksOnTheShutPhone()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testHousesOnTheFoldingPhone()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testTheChatOnTheOpenPhone()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "two-at-midnight-on-new-year-s-eve.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "two at midnight on new year's eve"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "two at midnight on new year's eve",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "PagesTests/testSaveThePages()",
+          "result": "skipped",
+          "shots": [],
+          "attachments": [],
+          "attachmentEvidence": "database-and-exported-png"
+        }
+      ],
+      "checks": [
+        {
+          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
+          "titles": []
+        },
+        {
+          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testAMacFollowsTheFold()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testBackWhileFoldingOnAMac()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testFireworksOnTheShutPhone()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testHousesOnTheFoldingPhone()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testTheChatOnTheOpenPhone()",
+          "titles": []
+        },
+        {
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "titles": []
+        },
+        {
+          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
+          "titles": []
+        },
+        {
+          "method": "PagesTests/testSaveThePages()",
+          "titles": []
+        }
+      ],
+      "gestures": [
+        {
+          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
+          "signatures": [
+            "Tap Any (Element at index 0)",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds"
+          ]
+        },
+        {
+          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
+          "signatures": [
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -550.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap \"Control Studio\" Button",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Keyboard\" Button",
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -704.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -704.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap \"Control Studio\" Button",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Keyboard\" Button"
+          ]
+        },
+        {
+          "method": "DuoTests/testAMacFollowsTheFold()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testBackWhileFoldingOnAMac()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testFireworksOnTheShutPhone()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testHousesOnTheFoldingPhone()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testTheChatOnTheOpenPhone()",
+          "signatures": []
+        },
+        {
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "signatures": []
+        },
+        {
+          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
+          "signatures": []
+        },
+        {
+          "method": "PagesTests/testSaveThePages()",
+          "signatures": []
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 179.303,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 80
+      },
+      "estimatedSeconds": 570.303,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-1"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": {
+        "name": "midnight-every-mac-well.mp4",
+        "minimumSeconds": 12,
+        "minimumBytes": 1,
+        "minimumDecodedFps": 24,
+        "minimumDistinctRatio": 0.9,
+        "width": 1206,
+        "height": 2622,
+        "recorderContext": {
+          "fixture": "midnight-every-mac-well",
+          "hour": "0"
+        }
+      },
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
+      "parallelTesting": false,
+      "optionalRawDiagnostics": [
+        "test-load.txt",
+        "first-look-<seconds>.txt",
+        "second-look-<seconds>.txt"
+      ]
+    },
+    {
+      "id": "app-2",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat",
         "HousesitterUITests/HouseTests/testEveryMacHasTheSameWindow",
         "HousesitterUITests/HouseTests/testNoFireworksWhileAPlugIsOff"
       ],
       "scenario": {},
       "expected": [
         {
-          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
+          "method": "AppUITests/testReadingTheLatestAnswerInALongChat()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "Latest-of-8-messages.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Latest of 8 messages"
+            },
+            {
+              "name": "Latest-of-264-messages.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Latest of 264 messages"
+            },
+            {
+              "name": "At-the-start-of-the-recent-messages.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "At the start of the recent messages"
+            },
+            {
+              "name": "Reading-an-earlier-answer.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Reading an earlier answer"
+            },
+            {
+              "name": "Back-at-the-latest-answer-typing.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Back at the latest answer, typing"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "Latest of 8 messages",
+              "type": "public.png"
+            },
+            {
+              "name": "Latest of 264 messages",
+              "type": "public.png"
+            },
+            {
+              "name": "At the start of the recent messages",
+              "type": "public.png"
+            },
+            {
+              "name": "Reading an earlier answer",
+              "type": "public.png"
+            },
+            {
+              "name": "Back at the latest answer, typing",
+              "type": "public.png"
+            }
+          ],
           "attachmentEvidence": "database-and-exported-png"
         },
         {
@@ -195,7 +634,7 @@
       ],
       "checks": [
         {
-          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "method": "AppUITests/testReadingTheLatestAnswerInALongChat()",
           "titles": []
         },
         {
@@ -208,888 +647,6 @@
         }
       ],
       "gestures": [
-        {
-          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
-          "signatures": []
-        },
-        {
-          "method": "HouseTests/testEveryMacHasTheSameWindow()",
-          "signatures": [
-            "Swipe up Target Application 'bot.ouro.housesitter'",
-            "Swipe up Target Application 'bot.ouro.housesitter'",
-            "Swipe up Target Application 'bot.ouro.housesitter'",
-            "Swipe up Target Application 'bot.ouro.housesitter'",
-            "Swipe up Target Application 'bot.ouro.housesitter'",
-            "Swipe up Target Application 'bot.ouro.housesitter'"
-          ]
-        },
-        {
-          "method": "HouseTests/testNoFireworksWhileAPlugIsOff()",
-          "signatures": []
-        }
-      ],
-      "scenes": [],
-      "caseSeconds": 179.998,
-      "reserve": {
-        "boot": 171,
-        "native": 80,
-        "install": 25,
-        "upload": 35,
-        "movie": 80
-      },
-      "estimatedSeconds": 570.998,
-      "environment": {
-        "HOUSESITTER_NATIVE_JOB": "app-1"
-      },
-      "producer": [
-        "scripts/page-sample.py",
-        "scripts/off-network-sample.mjs"
-      ],
-      "movie": {
-        "name": "midnight-every-mac-well.mp4",
-        "minimumSeconds": 12,
-        "minimumBytes": 1
-      },
-      "runner": "macos-26",
-      "build": "released-tested-products",
-      "parallelTesting": false,
-      "optionalRawDiagnostics": [
-        "test-load.txt",
-        "first-look-<seconds>.txt",
-        "second-look-<seconds>.txt"
-      ]
-    },
-    {
-      "id": "app-2",
-      "family": "app",
-      "selectors": [
-        "HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessage",
-        "HousesitterUITests/AppUITests/testTheKeyboardCanAlwaysBePutAway",
-        "HousesitterUITests/AppUITests/testUsesALongConversationAfterDark",
-        "HousesitterUITests/DuoTests/testAMacFollowsTheFold",
-        "HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone",
-        "HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac",
-        "HousesitterUITests/DuoTests/testFireworksOnTheShutPhone",
-        "HousesitterUITests/DuoTests/testHousesOnTheFoldingPhone",
-        "HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone",
-        "HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone",
-        "HousesitterUITests/PagesTests/testSaveThePages"
-      ],
-      "scenario": {},
-      "expected": [
-        {
-          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "Title-dark-false.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "Title, dark false"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "Title, dark false",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "typing-upright-usual.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "typing upright usual"
-            },
-            {
-              "name": "typing-sideways-usual.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "typing sideways usual"
-            },
-            {
-              "name": "sideways-usual.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "sideways usual"
-            },
-            {
-              "name": "not-typing-usual.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "not typing usual"
-            },
-            {
-              "name": "typing-upright-largest.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "typing upright largest"
-            },
-            {
-              "name": "typing-sideways-largest.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "typing sideways largest"
-            },
-            {
-              "name": "sideways-largest.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "sideways largest"
-            },
-            {
-              "name": "not-typing-largest.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "not typing largest"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "typing upright usual",
-              "type": "public.png"
-            },
-            {
-              "name": "typing sideways usual",
-              "type": "public.png"
-            },
-            {
-              "name": "sideways usual",
-              "type": "public.png"
-            },
-            {
-              "name": "not typing usual",
-              "type": "public.png"
-            },
-            {
-              "name": "typing upright largest",
-              "type": "public.png"
-            },
-            {
-              "name": "typing sideways largest",
-              "type": "public.png"
-            },
-            {
-              "name": "sideways largest",
-              "type": "public.png"
-            },
-            {
-              "name": "not typing largest",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "AppUITests/testUsesALongConversationAfterDark()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "chat-1-opened.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 1 opened"
-            },
-            {
-              "name": "chat-1b-first-tap.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 1b first tap"
-            },
-            {
-              "name": "chat-2-keyboard-up.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 2 keyboard up"
-            },
-            {
-              "name": "chat-3-typed.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 3 typed"
-            },
-            {
-              "name": "chat-4-pulled-down.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 4 pulled down"
-            },
-            {
-              "name": "chat-5-sent-keyboard-up.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 5 sent, keyboard up"
-            },
-            {
-              "name": "chat-5b-answered-keyboard-up.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 5b answered, keyboard up"
-            },
-            {
-              "name": "chat-6-back.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 6 back"
-            },
-            {
-              "name": "chat-7-back-a-moment-later.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 7 back, a moment later"
-            },
-            {
-              "name": "chat-8-opening-again.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 8 opening again"
-            },
-            {
-              "name": "chat-9-open-again.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 9 open again"
-            },
-            {
-              "name": "chat-a-your-own-words.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat a your own words"
-            },
-            {
-              "name": "chat-b-a-table.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat b a table"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "chat 1 opened",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 1b first tap",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 2 keyboard up",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 3 typed",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 4 pulled down",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 5 sent, keyboard up",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 5b answered, keyboard up",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 6 back",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 7 back, a moment later",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 8 opening again",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 9 open again",
-              "type": "public.png"
-            },
-            {
-              "name": "chat a your own words",
-              "type": "public.png"
-            },
-            {
-              "name": "chat b a table",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testAMacFollowsTheFold()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testBackWhileFoldingOnAMac()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testFireworksOnTheShutPhone()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testHousesOnTheFoldingPhone()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "DuoTests/testTheChatOnTheOpenPhone()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "PagesTests/testSaveThePages()",
-          "result": "skipped",
-          "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "database-and-exported-png"
-        }
-      ],
-      "checks": [
-        {
-          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
-          "titles": []
-        },
-        {
-          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
-          "titles": []
-        },
-        {
-          "method": "AppUITests/testUsesALongConversationAfterDark()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testAMacFollowsTheFold()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testBackWhileFoldingOnAMac()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testFireworksOnTheShutPhone()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testHousesOnTheFoldingPhone()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
-          "titles": []
-        },
-        {
-          "method": "DuoTests/testTheChatOnTheOpenPhone()",
-          "titles": []
-        },
-        {
-          "method": "PagesTests/testSaveThePages()",
-          "titles": []
-        }
-      ],
-      "gestures": [
-        {
-          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
-          "signatures": [
-            "Tap Any (Element at index 0)",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Target Application 'bot.ouro.housesitter'[0.50, 0.40] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.50, 0.40] -> (0.0, 70.0) with velocity of 250.00 pixels per second, and then hold for 0.3 seconds"
-          ]
-        },
-        {
-          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
-          "signatures": [
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -550.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap \"Control Studio\" Button",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Keyboard\" Button",
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -704.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -704.0) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap \"Control Studio\" Button",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Keyboard\" Button"
-          ]
-        },
-        {
-          "method": "AppUITests/testUsesALongConversationAfterDark()",
-          "signatures": [
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Tap \"Hide keyboard\" Button",
-            "Tap Any (First Match)",
-            "Type 'ok thanks. two lin...' into Any (First Match)",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Tap \"Close\" Button",
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -496.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Type 'tell me in full wh...' into Any (First Match)",
-            "Tap \"Send\" Button",
-            "Tap \"Close\" Button",
-            "Tap Any (Element at index 0)",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'"
-          ]
-        },
-        {
-          "method": "DuoTests/testAMacFollowsTheFold()",
-          "signatures": []
-        },
-        {
-          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
-          "signatures": []
-        },
-        {
-          "method": "DuoTests/testBackWhileFoldingOnAMac()",
-          "signatures": []
-        },
-        {
-          "method": "DuoTests/testFireworksOnTheShutPhone()",
-          "signatures": []
-        },
-        {
-          "method": "DuoTests/testHousesOnTheFoldingPhone()",
-          "signatures": []
-        },
-        {
-          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
-          "signatures": []
-        },
-        {
-          "method": "DuoTests/testTheChatOnTheOpenPhone()",
-          "signatures": []
-        },
-        {
-          "method": "PagesTests/testSaveThePages()",
-          "signatures": []
-        }
-      ],
-      "scenes": [],
-      "caseSeconds": 257.541,
-      "reserve": {
-        "boot": 171,
-        "native": 80,
-        "install": 25,
-        "upload": 35,
-        "movie": 0
-      },
-      "estimatedSeconds": 568.541,
-      "environment": {
-        "HOUSESITTER_NATIVE_JOB": "app-2"
-      },
-      "producer": [
-        "scripts/page-sample.py",
-        "scripts/off-network-sample.mjs"
-      ],
-      "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
-      "parallelTesting": false,
-      "optionalRawDiagnostics": [
-        "test-load.txt",
-        "first-look-<seconds>.txt",
-        "second-look-<seconds>.txt"
-      ]
-    },
-    {
-      "id": "app-3",
-      "family": "app",
-      "selectors": [
-        "HousesitterUITests/AppUITests/testHousesitterAnswers",
-        "HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat",
-        "HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart",
-        "HousesitterUITests/AppUITests/testUsesALongConversationWithTheKeyboardUp"
-      ],
-      "scenario": {},
-      "expected": [
-        {
-          "method": "AppUITests/testHousesitterAnswers()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "asking-about-one.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "asking about one"
-            },
-            {
-              "name": "answered.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "answered"
-            },
-            {
-              "name": "answered-about-another-Mac.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "answered about another Mac"
-            },
-            {
-              "name": "slow.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "slow"
-            },
-            {
-              "name": "said-no.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "said no"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "asking about one",
-              "type": "public.png"
-            },
-            {
-              "name": "answered",
-              "type": "public.png"
-            },
-            {
-              "name": "answered about another Mac",
-              "type": "public.png"
-            },
-            {
-              "name": "slow",
-              "type": "public.png"
-            },
-            {
-              "name": "said no",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "AppUITests/testReadingTheLatestAnswerInALongChat()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "Latest-of-8-messages.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "Latest of 8 messages"
-            },
-            {
-              "name": "Latest-of-264-messages.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "Latest of 264 messages"
-            },
-            {
-              "name": "At-the-start-of-the-recent-messages.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "At the start of the recent messages"
-            },
-            {
-              "name": "Reading-an-earlier-answer.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "Reading an earlier answer"
-            },
-            {
-              "name": "Back-at-the-latest-answer-typing.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "Back at the latest answer, typing"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "Latest of 8 messages",
-              "type": "public.png"
-            },
-            {
-              "name": "Latest of 264 messages",
-              "type": "public.png"
-            },
-            {
-              "name": "At the start of the recent messages",
-              "type": "public.png"
-            },
-            {
-              "name": "Reading an earlier answer",
-              "type": "public.png"
-            },
-            {
-              "name": "Back at the latest answer, typing",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "recorded-waits-and-a-completed-dependency-full-phone.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "recorded waits and a completed dependency, full phone"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "recorded waits and a completed dependency, full phone",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "chat-1-opened.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 1 opened"
-            },
-            {
-              "name": "chat-1b-first-tap.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 1b first tap"
-            },
-            {
-              "name": "chat-2-keyboard-up.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 2 keyboard up"
-            },
-            {
-              "name": "chat-3-typed.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 3 typed"
-            },
-            {
-              "name": "chat-4-pulled-down.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 4 pulled down"
-            },
-            {
-              "name": "chat-5-sent-keyboard-up.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 5 sent, keyboard up"
-            },
-            {
-              "name": "chat-5b-answered-keyboard-up.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 5b answered, keyboard up"
-            },
-            {
-              "name": "chat-6-back.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 6 back"
-            },
-            {
-              "name": "chat-7-back-a-moment-later.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 7 back, a moment later"
-            },
-            {
-              "name": "chat-8-opening-again.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 8 opening again"
-            },
-            {
-              "name": "chat-9-open-again.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat 9 open again"
-            },
-            {
-              "name": "chat-a-your-own-words.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat a your own words"
-            },
-            {
-              "name": "chat-b-a-table.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "chat b a table"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "chat 1 opened",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 1b first tap",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 2 keyboard up",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 3 typed",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 4 pulled down",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 5 sent, keyboard up",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 5b answered, keyboard up",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 6 back",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 7 back, a moment later",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 8 opening again",
-              "type": "public.png"
-            },
-            {
-              "name": "chat 9 open again",
-              "type": "public.png"
-            },
-            {
-              "name": "chat a your own words",
-              "type": "public.png"
-            },
-            {
-              "name": "chat b a table",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        }
-      ],
-      "checks": [
-        {
-          "method": "AppUITests/testHousesitterAnswers()",
-          "titles": []
-        },
-        {
-          "method": "AppUITests/testReadingTheLatestAnswerInALongChat()",
-          "titles": []
-        },
-        {
-          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
-          "titles": []
-        },
-        {
-          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
-          "titles": []
-        }
-      ],
-      "gestures": [
-        {
-          "method": "AppUITests/testHousesitterAnswers()",
-          "signatures": [
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -550.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Type 'How is it?' into Any (First Match)",
-            "Tap \"Send\" Button",
-            "Tap \"Don’t ask about Studio\" Button",
-            "Tap \"Close\" Button",
-            "Tap Button (First Match)",
-            "Tap \"Get told when a Mac needs you\" Button",
-            "Tap \"Don’t Allow\" Button",
-            "Tap \"Kitchen iMac with a rather long name, Needs a look, Disk 3 GB free, below 20 GB.\" Button",
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Type 'Tidy it up' into Any (First Match)",
-            "Tap \"Send\" Button",
-            "Tap \"Close\" Button",
-            "Tap Button (First Match)",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -496.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap Any (Element at index 0)",
-            "Tap \"Close\" Button",
-            "Tap Button (First Match)",
-            "Swipe up Target Application 'bot.ouro.housesitter'"
-          ]
-        },
         {
           "method": "AppUITests/testReadingTheLatestAnswerInALongChat()",
           "signatures": [
@@ -1119,38 +676,23 @@
           ]
         },
         {
-          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
+          "method": "HouseTests/testEveryMacHasTheSameWindow()",
           "signatures": [
-            "Tap \"What you asked for, 2 things need you, Build agent needs your OK before <sample-clock>\" Button",
-            "Tap \"Prepare a garden open day, Ada’s agent continues at <sample-clock>, on Studio, 1 of 5 done, the latest at <sample-clock> or before\" Button"
+            "Swipe up Target Application 'bot.ouro.housesitter'",
+            "Swipe up Target Application 'bot.ouro.housesitter'",
+            "Swipe up Target Application 'bot.ouro.housesitter'",
+            "Swipe up Target Application 'bot.ouro.housesitter'",
+            "Swipe up Target Application 'bot.ouro.housesitter'",
+            "Swipe up Target Application 'bot.ouro.housesitter'"
           ]
         },
         {
-          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
-          "signatures": [
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Tap \"Hide keyboard\" Button",
-            "Tap Any (First Match)",
-            "Type 'ok thanks. two lin...' into Any (First Match)",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Tap \"Close\" Button",
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -496.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Type 'tell me in full wh...' into Any (First Match)",
-            "Tap \"Send\" Button",
-            "Tap \"Close\" Button",
-            "Tap Any (Element at index 0)",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'"
-          ]
+          "method": "HouseTests/testNoFireworksWhileAPlugIsOff()",
+          "signatures": []
         }
       ],
       "scenes": [],
-      "caseSeconds": 258.688,
+      "caseSeconds": 257.911,
       "reserve": {
         "boot": 171,
         "native": 80,
@@ -1158,17 +700,22 @@
         "upload": 35,
         "movie": 0
       },
-      "estimatedSeconds": 569.688,
+      "estimatedSeconds": 568.911,
       "environment": {
-        "HOUSESITTER_NATIVE_JOB": "app-3"
+        "HOUSESITTER_NATIVE_JOB": "app-2"
       },
       "producer": [
         "scripts/page-sample.py",
         "scripts/off-network-sample.mjs"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -1177,14 +724,13 @@
       ]
     },
     {
-      "id": "app-4",
+      "id": "app-3",
       "family": "app",
       "selectors": [
         "HousesitterUITests/AppUITests/testANewPhoneFindsYourMacs",
-        "HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading",
-        "HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessageAfterDark",
-        "HousesitterUITests/AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing",
-        "HousesitterUITests/HouseTests/testAMacNotHeardFromYetIsOnlyConnecting"
+        "HousesitterUITests/AppUITests/testUsesALongConversationAfterDark",
+        "HousesitterUITests/AppUITests/testUsesALongConversationWithTheKeyboardUp",
+        "HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment"
       ],
       "scenario": {},
       "expected": [
@@ -1248,29 +794,505 @@
           "attachmentEvidence": "database-and-exported-png"
         },
         {
-          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
+          "method": "AppUITests/testUsesALongConversationAfterDark()",
           "result": "passed",
           "shots": [
             {
-              "name": "Reading-before-20-arrive.png",
+              "name": "chat-1-opened.png",
               "width": 1206,
               "height": 2622,
-              "label": "Reading, before 20 arrive"
+              "label": "chat 1 opened"
             },
             {
-              "name": "Reading-after-20-arrived.png",
+              "name": "chat-1b-first-tap.png",
               "width": 1206,
               "height": 2622,
-              "label": "Reading, after 20 arrived"
+              "label": "chat 1b first tap"
+            },
+            {
+              "name": "chat-2-keyboard-up.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 2 keyboard up"
+            },
+            {
+              "name": "chat-3-typed.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 3 typed"
+            },
+            {
+              "name": "chat-4-pulled-down.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 4 pulled down"
+            },
+            {
+              "name": "chat-5-sent-keyboard-up.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 5 sent, keyboard up"
+            },
+            {
+              "name": "chat-5b-answered-keyboard-up.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 5b answered, keyboard up"
+            },
+            {
+              "name": "chat-6-back.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 6 back"
+            },
+            {
+              "name": "chat-7-back-a-moment-later.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 7 back, a moment later"
+            },
+            {
+              "name": "chat-8-opening-again.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 8 opening again"
+            },
+            {
+              "name": "chat-9-open-again.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 9 open again"
+            },
+            {
+              "name": "chat-a-your-own-words.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat a your own words"
+            },
+            {
+              "name": "chat-b-a-table.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat b a table"
             }
           ],
           "attachments": [
             {
-              "name": "Reading, before 20 arrive",
+              "name": "chat 1 opened",
               "type": "public.png"
             },
             {
-              "name": "Reading, after 20 arrived",
+              "name": "chat 1b first tap",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 2 keyboard up",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 3 typed",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 4 pulled down",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 5 sent, keyboard up",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 5b answered, keyboard up",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 6 back",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 7 back, a moment later",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 8 opening again",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 9 open again",
+              "type": "public.png"
+            },
+            {
+              "name": "chat a your own words",
+              "type": "public.png"
+            },
+            {
+              "name": "chat b a table",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "chat-1-opened.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 1 opened"
+            },
+            {
+              "name": "chat-1b-first-tap.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 1b first tap"
+            },
+            {
+              "name": "chat-2-keyboard-up.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 2 keyboard up"
+            },
+            {
+              "name": "chat-3-typed.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 3 typed"
+            },
+            {
+              "name": "chat-4-pulled-down.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 4 pulled down"
+            },
+            {
+              "name": "chat-5-sent-keyboard-up.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 5 sent, keyboard up"
+            },
+            {
+              "name": "chat-5b-answered-keyboard-up.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 5b answered, keyboard up"
+            },
+            {
+              "name": "chat-6-back.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 6 back"
+            },
+            {
+              "name": "chat-7-back-a-moment-later.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 7 back, a moment later"
+            },
+            {
+              "name": "chat-8-opening-again.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 8 opening again"
+            },
+            {
+              "name": "chat-9-open-again.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat 9 open again"
+            },
+            {
+              "name": "chat-a-your-own-words.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat a your own words"
+            },
+            {
+              "name": "chat-b-a-table.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "chat b a table"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "chat 1 opened",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 1b first tap",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 2 keyboard up",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 3 typed",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 4 pulled down",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 5 sent, keyboard up",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 5b answered, keyboard up",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 6 back",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 7 back, a moment later",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 8 opening again",
+              "type": "public.png"
+            },
+            {
+              "name": "chat 9 open again",
+              "type": "public.png"
+            },
+            {
+              "name": "chat a your own words",
+              "type": "public.png"
+            },
+            {
+              "name": "chat b a table",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "non-owner-gets-no-decrypted-assignment.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "non-owner gets no decrypted assignment"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "non-owner gets no decrypted assignment",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        }
+      ],
+      "checks": [
+        {
+          "method": "AppUITests/testANewPhoneFindsYourMacs()",
+          "titles": []
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationAfterDark()",
+          "titles": []
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
+          "titles": []
+        },
+        {
+          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
+          "titles": []
+        }
+      ],
+      "gestures": [
+        {
+          "method": "AppUITests/testANewPhoneFindsYourMacs()",
+          "signatures": []
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationAfterDark()",
+          "signatures": [
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Tap \"Hide keyboard\" Button",
+            "Tap Any (First Match)",
+            "Type 'ok thanks. two lin...' into Any (First Match)",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Tap \"Close\" Button",
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -496.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Type 'tell me in full wh...' into Any (First Match)",
+            "Tap \"Send\" Button",
+            "Tap \"Close\" Button",
+            "Tap Any (Element at index 0)",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'"
+          ]
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
+          "signatures": [
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Tap \"Hide keyboard\" Button",
+            "Tap Any (First Match)",
+            "Type 'ok thanks. two lin...' into Any (First Match)",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Tap \"Close\" Button",
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -496.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Type 'tell me in full wh...' into Any (First Match)",
+            "Tap \"Send\" Button",
+            "Tap \"Close\" Button",
+            "Tap Any (Element at index 0)",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'"
+          ]
+        },
+        {
+          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
+          "signatures": []
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 257.279,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 568.279,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-3"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
+      "parallelTesting": false,
+      "optionalRawDiagnostics": [
+        "test-load.txt",
+        "first-look-<seconds>.txt",
+        "second-look-<seconds>.txt"
+      ]
+    },
+    {
+      "id": "app-4",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading",
+        "HousesitterUITests/AppUITests/testHousesitterAnswers",
+        "HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessageAfterDark",
+        "HousesitterUITests/AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing",
+        "HousesitterUITests/HouseTests/testAMacNotHeardFromYetIsOnlyConnecting"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "Reading-before-1-arrive.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Reading, before 1 arrive"
+            },
+            {
+              "name": "Reading-after-1-arrived.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Reading, after 1 arrived"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "Reading, before 1 arrive",
+              "type": "public.png"
+            },
+            {
+              "name": "Reading, after 1 arrived",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testHousesitterAnswers()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "asking-about-one.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "asking about one"
+            },
+            {
+              "name": "answered.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "answered"
+            },
+            {
+              "name": "answered-about-another-Mac.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "answered about another Mac"
+            },
+            {
+              "name": "slow.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "slow"
+            },
+            {
+              "name": "said-no.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "said no"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "asking about one",
+              "type": "public.png"
+            },
+            {
+              "name": "answered",
+              "type": "public.png"
+            },
+            {
+              "name": "answered about another Mac",
+              "type": "public.png"
+            },
+            {
+              "name": "slow",
+              "type": "public.png"
+            },
+            {
+              "name": "said no",
               "type": "public.png"
             }
           ],
@@ -1472,11 +1494,11 @@
       ],
       "checks": [
         {
-          "method": "AppUITests/testANewPhoneFindsYourMacs()",
+          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
           "titles": []
         },
         {
-          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
+          "method": "AppUITests/testHousesitterAnswers()",
           "titles": []
         },
         {
@@ -1501,17 +1523,43 @@
       ],
       "gestures": [
         {
-          "method": "AppUITests/testANewPhoneFindsYourMacs()",
-          "signatures": []
-        },
-        {
-          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
+          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
           "signatures": [
             "Tap Any (Element at index 0)",
             "Swipe down Target Application 'bot.ouro.housesitter'",
             "Swipe down Target Application 'bot.ouro.housesitter'",
             "Swipe down Target Application 'bot.ouro.housesitter'",
             "Tap \"Jump to latest\" Button"
+          ]
+        },
+        {
+          "method": "AppUITests/testHousesitterAnswers()",
+          "signatures": [
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -550.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Type 'How is it?' into Any (First Match)",
+            "Tap \"Send\" Button",
+            "Tap \"Don’t ask about Studio\" Button",
+            "Tap \"Close\" Button",
+            "Tap Button (First Match)",
+            "Tap \"Get told when a Mac needs you\" Button",
+            "Tap \"Don’t Allow\" Button",
+            "Tap \"Kitchen iMac with a rather long name, Needs a look, Disk 3 GB free, below 20 GB.\" Button",
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Type 'Tidy it up' into Any (First Match)",
+            "Tap \"Send\" Button",
+            "Tap \"Close\" Button",
+            "Tap Button (First Match)",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -496.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap Any (Element at index 0)",
+            "Tap \"Close\" Button",
+            "Tap Button (First Match)",
+            "Swipe up Target Application 'bot.ouro.housesitter'"
           ]
         },
         {
@@ -1560,7 +1608,7 @@
         }
       ],
       "scenes": [],
-      "caseSeconds": 258.18,
+      "caseSeconds": 259.617,
       "reserve": {
         "boot": 171,
         "native": 80,
@@ -1568,7 +1616,7 @@
         "upload": 35,
         "movie": 0
       },
-      "estimatedSeconds": 569.18,
+      "estimatedSeconds": 570.617,
       "environment": {
         "HOUSESITTER_NATIVE_JOB": "app-4"
       },
@@ -1577,8 +1625,13 @@
         "scripts/off-network-sample.mjs"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -1590,95 +1643,46 @@
       "id": "app-5",
       "family": "app",
       "selectors": [
-        "HousesitterUITests/AppUITests/testHearsYouWhileItWorks",
-        "HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked",
         "HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages",
+        "HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading",
         "HousesitterUITests/AppUITests/testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose",
         "HousesitterUITests/AppUITests/testSaysWhenAKVMCannotCheckWhoYouAre",
-        "HousesitterUITests/AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart"
+        "HousesitterUITests/AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart",
+        "HousesitterUITests/HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold"
       ],
       "scenario": {},
       "expected": [
         {
-          "method": "AppUITests/testHearsYouWhileItWorks()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "not-read-yet.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "not read yet"
-            },
-            {
-              "name": "stopped.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "stopped"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "not read yet",
-              "type": "public.png"
-            },
-            {
-              "name": "stopped",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "looking.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "looking"
-            },
-            {
-              "name": "controlling.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "controlling"
-            },
-            {
-              "name": "typing.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "typing"
-            },
-            {
-              "name": "sideways.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "sideways"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "looking",
-              "type": "public.png"
-            },
-            {
-              "name": "controlling",
-              "type": "public.png"
-            },
-            {
-              "name": "typing",
-              "type": "public.png"
-            },
-            {
-              "name": "sideways",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
           "method": "AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "Reading-before-20-arrive.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Reading, before 20 arrive"
+            },
+            {
+              "name": "Reading-after-20-arrived.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "Reading, after 20 arrived"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "Reading, before 20 arrive",
+              "type": "public.png"
+            },
+            {
+              "name": "Reading, after 20 arrived",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
           "result": "passed",
           "shots": [
             {
@@ -1850,19 +1854,44 @@
             }
           ],
           "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "first-look-at-a-mixed-house.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "first look at a mixed house"
+            },
+            {
+              "name": "a-Mac-without-a-window.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "a Mac without a window"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "first look at a mixed house",
+              "type": "public.png"
+            },
+            {
+              "name": "a Mac without a window",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
         }
       ],
       "checks": [
         {
-          "method": "AppUITests/testHearsYouWhileItWorks()",
-          "titles": []
-        },
-        {
-          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
-          "titles": []
-        },
-        {
           "method": "AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages()",
+          "titles": []
+        },
+        {
+          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
           "titles": []
         },
         {
@@ -1876,36 +1905,13 @@
         {
           "method": "AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart()",
           "titles": []
+        },
+        {
+          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
+          "titles": []
         }
       ],
       "gestures": [
-        {
-          "method": "AppUITests/testHearsYouWhileItWorks()",
-          "signatures": [
-            "Tap Any (Element at index 0)",
-            "Tap Any (First Match)",
-            "Type 'Look at them one b...' into Any (First Match)",
-            "Tap \"Send\" Button",
-            "Tap Any (First Match)",
-            "Type 'Stop' into Any (First Match)",
-            "Tap \"arrow.up\" Button"
-          ]
-        },
-        {
-          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
-          "signatures": [
-            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -550.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
-            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Press Target Application 'bot.ouro.housesitter'[0.25, 0.25] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.95, 0.25] with velocity of 500.00 pixels per second, and then hold for 0.0 seconds",
-            "Tap \"Control Studio\" Button",
-            "Tap Any (Element at index 0)",
-            "Tap \"Command\" Button",
-            "Tap \"Keyboard\" Button",
-            "Type 'a' into Target Application 'bot.ouro.housesitter'",
-            "Tap \"Keyboard\" Button",
-            "Tap \"Stop controlling\" Button"
-          ]
-        },
         {
           "method": "AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages()",
           "signatures": [
@@ -1914,6 +1920,16 @@
             "Swipe down Target Application 'bot.ouro.housesitter'",
             "Swipe down Target Application 'bot.ouro.housesitter'",
             "Tap \"Show earlier messages\" Button",
+            "Tap \"Jump to latest\" Button"
+          ]
+        },
+        {
+          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
+          "signatures": [
+            "Tap Any (Element at index 0)",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
+            "Swipe down Target Application 'bot.ouro.housesitter'",
             "Tap \"Jump to latest\" Button"
           ]
         },
@@ -1948,10 +1964,16 @@
             "Type 'How far is it, in ...' into Any (First Match)",
             "Tap \"Send\" Button"
           ]
+        },
+        {
+          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
+          "signatures": [
+            "Tap \"Ada’s old MacBook, Needs a look, Disk 3 GB free, below 20 GB.\" Button"
+          ]
         }
       ],
       "scenes": [],
-      "caseSeconds": 256.898,
+      "caseSeconds": 257.988,
       "reserve": {
         "boot": 171,
         "native": 80,
@@ -1959,7 +1981,7 @@
         "upload": 35,
         "movie": 0
       },
-      "estimatedSeconds": 567.898,
+      "estimatedSeconds": 568.988,
       "environment": {
         "HOUSESITTER_NATIVE_JOB": "app-5"
       },
@@ -1968,8 +1990,13 @@
         "scripts/off-network-sample.mjs"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -1982,14 +2009,14 @@
       "family": "app",
       "selectors": [
         "HousesitterUITests/AppUITests/testAConversationThatIsSlowToLoad",
-        "HousesitterUITests/AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading",
+        "HousesitterUITests/AppUITests/testAFrozenMacAsksBeforeItRestarts",
         "HousesitterUITests/AppUITests/testFireworksOnNewYearsEve",
+        "HousesitterUITests/AppUITests/testHearsYouWhileItWorks",
+        "HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked",
         "HousesitterUITests/AppUITests/testNoFireworksOnAnOrdinaryDay",
         "HousesitterUITests/AppUITests/testNothingStaysRaisedAfterTyping",
         "HousesitterUITests/AppUITests/testShowsWhatHousesitterIsWorkingOn",
-        "HousesitterUITests/HouseTests/testAMacsStateStaysAboveAskWithTheLargestText",
-        "HousesitterUITests/HouseTests/testFireworksAtMidnightWithEveryMacWell",
-        "HousesitterUITests/HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold"
+        "HousesitterUITests/HouseTests/testAMacsStateStaysAboveAskWithTheLargestText"
       ],
       "scenario": {},
       "expected": [
@@ -2001,29 +2028,29 @@
           "attachmentEvidence": "database-and-exported-png"
         },
         {
-          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
+          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
           "result": "passed",
           "shots": [
             {
-              "name": "Reading-before-1-arrive.png",
+              "name": "mac.png",
               "width": 1206,
               "height": 2622,
-              "label": "Reading, before 1 arrive"
+              "label": "mac"
             },
             {
-              "name": "Reading-after-1-arrived.png",
+              "name": "restart.png",
               "width": 1206,
               "height": 2622,
-              "label": "Reading, after 1 arrived"
+              "label": "restart"
             }
           ],
           "attachments": [
             {
-              "name": "Reading, before 1 arrive",
+              "name": "mac",
               "type": "public.png"
             },
             {
-              "name": "Reading, after 1 arrived",
+              "name": "restart",
               "type": "public.png"
             }
           ],
@@ -2063,6 +2090,84 @@
             },
             {
               "name": "new year 3 the morning after",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testHearsYouWhileItWorks()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "not-read-yet.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "not read yet"
+            },
+            {
+              "name": "stopped.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "stopped"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "not read yet",
+              "type": "public.png"
+            },
+            {
+              "name": "stopped",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "looking.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "looking"
+            },
+            {
+              "name": "controlling.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "controlling"
+            },
+            {
+              "name": "typing.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "typing"
+            },
+            {
+              "name": "sideways.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "sideways"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "looking",
+              "type": "public.png"
+            },
+            {
+              "name": "controlling",
+              "type": "public.png"
+            },
+            {
+              "name": "typing",
+              "type": "public.png"
+            },
+            {
+              "name": "sideways",
               "type": "public.png"
             }
           ],
@@ -2193,54 +2298,6 @@
             }
           ],
           "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "two-at-midnight-on-new-year-s-eve.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "two at midnight on new year's eve"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "two at midnight on new year's eve",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
-          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "first-look-at-a-mixed-house.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "first look at a mixed house"
-            },
-            {
-              "name": "a-Mac-without-a-window.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "a Mac without a window"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "first look at a mixed house",
-              "type": "public.png"
-            },
-            {
-              "name": "a Mac without a window",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
         }
       ],
       "checks": [
@@ -2249,11 +2306,19 @@
           "titles": []
         },
         {
-          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
+          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
           "titles": []
         },
         {
           "method": "AppUITests/testFireworksOnNewYearsEve()",
+          "titles": []
+        },
+        {
+          "method": "AppUITests/testHearsYouWhileItWorks()",
+          "titles": []
+        },
+        {
+          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
           "titles": []
         },
         {
@@ -2271,14 +2336,6 @@
         {
           "method": "HouseTests/testAMacsStateStaysAboveAskWithTheLargestText()",
           "titles": []
-        },
-        {
-          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
-          "titles": []
-        },
-        {
-          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
-          "titles": []
         }
       ],
       "gestures": [
@@ -2289,18 +2346,43 @@
           ]
         },
         {
-          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
+          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
           "signatures": [
-            "Tap Any (Element at index 0)",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Swipe down Target Application 'bot.ouro.housesitter'",
-            "Tap \"Jump to latest\" Button"
+            "Tap \"Garage mini, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Tap \"Restart Garage mini\" Button",
+            "Tap \"Cancel\" Button"
           ]
         },
         {
           "method": "AppUITests/testFireworksOnNewYearsEve()",
           "signatures": []
+        },
+        {
+          "method": "AppUITests/testHearsYouWhileItWorks()",
+          "signatures": [
+            "Tap Any (Element at index 0)",
+            "Tap Any (First Match)",
+            "Type 'Look at them one b...' into Any (First Match)",
+            "Tap \"Send\" Button",
+            "Tap Any (First Match)",
+            "Type 'Stop' into Any (First Match)",
+            "Tap \"arrow.up\" Button"
+          ]
+        },
+        {
+          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
+          "signatures": [
+            "Press Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) for 0.1 seconds, then drag to Window at {{0.0, 0.0}, {402.0, 874.0}}[0.00, 0.00] -> (201.0, 764.0) -> (0.0, -550.7) with velocity of 500.00 pixels per second, and then hold for 0.3 seconds",
+            "Tap \"Studio, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
+            "Press Target Application 'bot.ouro.housesitter'[0.25, 0.25] for 0.1 seconds, then drag to Target Application 'bot.ouro.housesitter'[0.95, 0.25] with velocity of 500.00 pixels per second, and then hold for 0.0 seconds",
+            "Tap \"Control Studio\" Button",
+            "Tap Any (Element at index 0)",
+            "Tap \"Command\" Button",
+            "Tap \"Keyboard\" Button",
+            "Type 'a' into Target Application 'bot.ouro.housesitter'",
+            "Tap \"Keyboard\" Button",
+            "Tap \"Stop controlling\" Button"
+          ]
         },
         {
           "method": "AppUITests/testNoFireworksOnAnOrdinaryDay()",
@@ -2330,20 +2412,10 @@
           "signatures": [
             "Swipe up Target Application 'bot.ouro.housesitter'"
           ]
-        },
-        {
-          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
-          "signatures": []
-        },
-        {
-          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
-          "signatures": [
-            "Tap \"Ada’s old MacBook, Needs a look, Disk 3 GB free, below 20 GB.\" Button"
-          ]
         }
       ],
       "scenes": [],
-      "caseSeconds": 258.78,
+      "caseSeconds": 259.909,
       "reserve": {
         "boot": 171,
         "native": 80,
@@ -2351,7 +2423,7 @@
         "upload": 35,
         "movie": 0
       },
-      "estimatedSeconds": 569.78,
+      "estimatedSeconds": 570.909,
       "environment": {
         "HOUSESITTER_NATIVE_JOB": "app-6"
       },
@@ -2360,8 +2432,13 @@
         "scripts/off-network-sample.mjs"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -2373,47 +2450,17 @@
       "id": "app-7",
       "family": "app",
       "selectors": [
-        "HousesitterUITests/AppUITests/testAFrozenMacAsksBeforeItRestarts",
         "HousesitterUITests/AppUITests/testNoFireworksWhileAMacNeedsYou",
+        "HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart",
         "HousesitterUITests/AppUITests/testShowsEarlierShortMessages",
         "HousesitterUITests/AppUITests/testWhatYouAskedForAfterDarkInLargeType",
         "HousesitterUITests/HouseTests/testADarkPhoneByDay",
         "HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook",
         "HousesitterUITests/HouseTests/testExistingMacsHaveOneRecognizableCaptionEach",
-        "HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment",
         "HousesitterUITests/OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews"
       ],
       "scenario": {},
       "expected": [
-        {
-          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "mac.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "mac"
-            },
-            {
-              "name": "restart.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "restart"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "mac",
-              "type": "public.png"
-            },
-            {
-              "name": "restart",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
         {
           "method": "AppUITests/testNoFireworksWhileAMacNeedsYou()",
           "result": "passed",
@@ -2428,6 +2475,25 @@
           "attachments": [
             {
               "name": "new year 5 a Mac needs you",
+              "type": "public.png"
+            }
+          ],
+          "attachmentEvidence": "database-and-exported-png"
+        },
+        {
+          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
+          "result": "passed",
+          "shots": [
+            {
+              "name": "recorded-waits-and-a-completed-dependency-full-phone.png",
+              "width": 1206,
+              "height": 2622,
+              "label": "recorded waits and a completed dependency, full phone"
+            }
+          ],
+          "attachments": [
+            {
+              "name": "recorded waits and a completed dependency, full phone",
               "type": "public.png"
             }
           ],
@@ -2517,25 +2583,6 @@
           "attachmentEvidence": "database-and-exported-png"
         },
         {
-          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
-          "result": "passed",
-          "shots": [
-            {
-              "name": "non-owner-gets-no-decrypted-assignment.png",
-              "width": 1206,
-              "height": 2622,
-              "label": "non-owner gets no decrypted assignment"
-            }
-          ],
-          "attachments": [
-            {
-              "name": "non-owner gets no decrypted assignment",
-              "type": "public.png"
-            }
-          ],
-          "attachmentEvidence": "database-and-exported-png"
-        },
-        {
           "method": "OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews()",
           "result": "passed",
           "shots": [
@@ -2597,11 +2644,11 @@
       ],
       "checks": [
         {
-          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
+          "method": "AppUITests/testNoFireworksWhileAMacNeedsYou()",
           "titles": []
         },
         {
-          "method": "AppUITests/testNoFireworksWhileAMacNeedsYou()",
+          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
           "titles": []
         },
         {
@@ -2625,26 +2672,21 @@
           "titles": []
         },
         {
-          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
-          "titles": []
-        },
-        {
           "method": "OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews()",
           "titles": []
         }
       ],
       "gestures": [
         {
-          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
-          "signatures": [
-            "Tap \"Garage mini, Frozen since <sample-clock>, Ada’s agent’s Mac\" Button",
-            "Tap \"Restart Garage mini\" Button",
-            "Tap \"Cancel\" Button"
-          ]
-        },
-        {
           "method": "AppUITests/testNoFireworksWhileAMacNeedsYou()",
           "signatures": []
+        },
+        {
+          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
+          "signatures": [
+            "Tap \"What you asked for, 2 things need you, Build agent needs your OK before <sample-clock>\" Button",
+            "Tap \"Prepare a garden open day, Ada’s agent continues at <sample-clock>, on Studio, 1 of 5 done, the latest at <sample-clock> or before\" Button"
+          ]
         },
         {
           "method": "AppUITests/testShowsEarlierShortMessages()",
@@ -2677,10 +2719,6 @@
           ]
         },
         {
-          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
-          "signatures": []
-        },
-        {
           "method": "OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews()",
           "signatures": [
             "Tap Any (First Match)",
@@ -2691,7 +2729,7 @@
         }
       ],
       "scenes": [],
-      "caseSeconds": 110.811,
+      "caseSeconds": 108.889,
       "reserve": {
         "boot": 171,
         "native": 80,
@@ -2699,7 +2737,7 @@
         "upload": 35,
         "movie": 0
       },
-      "estimatedSeconds": 421.811,
+      "estimatedSeconds": 419.889,
       "environment": {
         "HOUSESITTER_NATIVE_JOB": "app-7"
       },
@@ -2708,8 +2746,13 @@
         "scripts/off-network-sample.mjs"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -2796,7 +2839,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -2846,8 +2889,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -2890,7 +2943,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "DuoTests/testBackWhileFoldingOnAMac()",
@@ -2903,7 +2956,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -2957,8 +3010,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3007,7 +3070,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
@@ -3025,14 +3088,23 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
           "result": "passed",
           "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-one-picture-moves-on-to-the-next.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-one-picture-moves-on-to-the-next.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3094,8 +3166,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3147,7 +3229,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3194,8 +3276,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3259,7 +3351,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3291,8 +3383,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3356,7 +3458,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3388,8 +3490,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3453,8 +3565,305 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3554,8 +3963,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3597,8 +4016,201 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3676,8 +4288,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3741,8 +4363,305 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3841,8 +4760,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -3884,8 +4813,201 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3963,8 +5085,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -4028,8 +5160,305 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -4129,8 +5558,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -4172,8 +5611,201 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -4251,8 +5883,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -4316,8 +5958,305 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -4417,8 +6356,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -4460,8 +6409,201 @@
               "height": 768
             }
           ],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-stays-filled.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-whole.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-content-keeps-clear-of-the-chrome.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-are-for-people.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-words-keep-a-margin-from-the-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-list-reaches-both-sides.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-a-page-opens-on-whole-lines.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-nothing-opens-unasked.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-keyboard-has-a-way-down.json",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-the-clock-stays-readable.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -4539,8 +6681,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -4573,7 +6725,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "FeelTests/testTheChatKeepsItsLastMessageBesideAMac()",
@@ -4591,7 +6743,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -4637,8 +6789,18 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "duo-fold",
+        "observed": {
+          "sdk": "27.1",
+          "sdkBuild": "24A94232",
+          "xcodeBuild": "27A9275",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -5368,8 +7530,22 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": {
+        "required": true,
+        "started": "Native fixture started: ",
+        "stopped": "Native fixture: "
+      },
+      "nativeProfile": {
+        "key": "feel-phone",
+        "observed": {
+          "sdk": "27.3",
+          "sdkBuild": "24C60",
+          "xcodeBuild": "27C47",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -6099,8 +8275,22 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": {
+        "required": true,
+        "started": "Native fixture started: ",
+        "stopped": "Native fixture: "
+      },
+      "nativeProfile": {
+        "key": "feel-phone",
+        "observed": {
+          "sdk": "27.3",
+          "sdkBuild": "24C60",
+          "xcodeBuild": "27C47",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -6373,8 +8563,22 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": {
+        "required": true,
+        "started": "Native fixture started: ",
+        "stopped": "Native fixture: "
+      },
+      "nativeProfile": {
+        "key": "feel-phone",
+        "observed": {
+          "sdk": "27.3",
+          "sdkBuild": "24C60",
+          "xcodeBuild": "27C47",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -6622,8 +8826,22 @@
         "scripts/page-sample.py"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": {
+        "required": true,
+        "started": "Native fixture started: ",
+        "stopped": "Native fixture: "
+      },
+      "nativeProfile": {
+        "key": "feel-phone",
+        "observed": {
+          "sdk": "27.3",
+          "sdkBuild": "24C60",
+          "xcodeBuild": "27C47",
+          "source": "9b5199d"
+        }
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
@@ -6755,8 +8973,13 @@
         "scripts/off-network-sample.mjs"
       ],
       "movie": null,
-      "runner": "macos-26",
-      "build": "released-tested-products",
+      "fixtureLifetime": null,
+      "nativeProfile": {
+        "key": "app-off-network",
+        "observed": null
+      },
+      "runner": null,
+      "build": "released-profile-matched-tested-products",
       "parallelTesting": false,
       "optionalRawDiagnostics": [
         "test-load.txt",
