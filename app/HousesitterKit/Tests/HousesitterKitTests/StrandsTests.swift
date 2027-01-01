@@ -521,6 +521,8 @@ import Testing
         #expect(rows([old, me, cut], [me, answer]) == ["before", "hi", "hello"])
         #expect(rows([old, me, .init(from: .agent, text: "later", at: at(9), id: "x")], [me, answer]) == ["before", "hi", "hello"])
         #expect(Talk.merge([(a, [me, cut])]).count == 2, "one KVM's record is left as it is")
+        let more = Talk.Said(from: .me, text: "and this", at: at(2), id: "y", state: "read")
+        #expect(rows([me, more, cut], [me, answer]).filter { $0 != "before" } == ["hi", "and this", cut.text, "hello"], "what the other never had is still without an answer")
     }
 
     @Test func onlyTheSameHousesitterIsAStrand() {

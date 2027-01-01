@@ -602,7 +602,12 @@ import Observation
                 at = max(at, said.date ?? at)
                 rows.append((Row(said: said, kvm: kvm), at))
             }
-            let mine = said.filter { row in row.id.map { best[$0]?.kvm == kvm } ?? true }
+            let mine = said.enumerated().compactMap { i, row -> Said? in
+                guard let id = row.id, best[id]?.kvm != kvm else { return row }
+                // Another answered this one, but not what it read before it was stopped.
+                guard row.from == .app, i > 0, said[i - 1].from == .me, let read = said[i - 1].id, read != id, best[read]?.kvm == kvm else { return nil }
+                return Said(from: .app, text: row.text, at: row.at, id: read)
+            }
             let open = silent.contains(kvm) ? mine.lastIndex { !$0.waiting }.flatMap { mine[$0].from == .me ? $0 : nil } : nil
             for (i, row) in mine.enumerated() {
                 add(row)
