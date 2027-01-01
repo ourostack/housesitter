@@ -166,11 +166,11 @@ import XCTest
         window.tap()
     }
 
-    /// Taps something's middle, as a finger does. `tap()` lets XCTest choose the point, and just after a restart it can still be going by the app it ended:
-    /// with the keyboard up there, it tapped the corner of "Ask Housesitter", outside its round end, and nothing opened (#2104).
+    /// Taps something's middle, as a finger does. `tap()` lets XCTest choose the point, and just after a restart its picture of the screen can still be the app it ended:
+    /// with the keyboard up in that one, it tapped the corner of "Ask Housesitter", outside its round end, and nothing opened (#2104).
     func tapTheMiddle(of element: XCUIElement, in app: XCUIApplication) {
         let screen = app.windows.firstMatch, place = element.frame, all = screen.frame
-        XCTAssertTrue(all.contains(CGPoint(x: place.midX, y: place.midY)), "the middle of \(element) is on the screen: \(place) in \(all)")
+        guard !place.isEmpty, all.contains(CGPoint(x: place.midX, y: place.midY)) else { return XCTFail("the middle of \(element) is on the screen: \(place) in \(all)") }
         screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX - all.minX, dy: place.midY - all.minY)).tap()
     }
 
