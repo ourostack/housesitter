@@ -9,7 +9,9 @@ import importlib.util
 import itertools
 import json
 import os
+from pathlib import Path
 import re
+import signal
 import socketserver
 import struct
 import subprocess
@@ -17,8 +19,95 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+native_results = os.environ.get("HOUSESITTER_FIXTURE_RESULTS")
+fixture_owner = os.environ.get("HOUSESITTER_FIXTURE_OWNER") or native_results
+if fixture_owner:
+    fields = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+    fixture_context = {field: os.environ.get(field, "") for field in fields}
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not all(fixture_context.values()):
+        raise ValueError("Fixture ownership requires a complete GitHub-hosted job identity.")
+    fixture_owner = Path(fixture_owner).resolve()
+    fixture_owner.relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+    owner_file = fixture_owner / "page-sample-owner.log"
+    if os.environ.get("HOUSESITTER_FIXTURE_FINISH") == "1":
+        if not owner_file.exists():
+            if (fixture_owner / "page-sample.log").exists() and (fixture_owner / "page-sample.log").stat().st_size:
+                raise RuntimeError("The fixture failed before recording its process identity; retain page-sample.log.")
+            print("No fixture was started; no process was signalled.")
+            sys.exit()
+        owned = json.loads(owner_file.read_text())
+        if owned.get("context") != fixture_context or type(owned.get("pid")) is not int or owned["pid"] <= 0 or not isinstance(owned.get("identity"), str) or not owned["identity"]:
+            raise ValueError("This fixture record does not belong to the current native job.")
+        pid = owned["pid"]
+        def observe():
+            result = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=", "-o", "command="], text=True, capture_output=True, timeout=5)
+            if result.returncode:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                raise RuntimeError("The fixture PID still exists, but its identity could not be observed.")
+            if result.stdout.strip() != owned["identity"]:
+                raise RuntimeError("The fixture PID was reused or belongs to another process.")
+            return True
+        signals = []
+        try:
+            indexes = sorted(fixture_owner.glob("**/native-metadata/index.json"))
+            if native_results and indexes:
+                records = [(path, json.loads(path.read_text())) for path in indexes]
+                if any(not isinstance(value, dict) or not isinstance(value.get("bundle"), str) or not isinstance(value.get("cases"), list) for _, value in records):
+                    raise ValueError("The completed native export has a malformed SDK index.")
+                latest = max(records, key=lambda value: value[0].stat().st_mtime_ns)[0]
+                (fixture_owner / "native-exports-complete.log").write_text(json.dumps({"metadata": str(latest)}))
+                until = time.monotonic() + 5
+                while observe() and time.monotonic() < until:
+                    time.sleep(0.1)
+                if observe():
+                    raise TimeoutError("The fixture did not retire after all native exports completed.")
+            elif native_results:
+                raise RuntimeError("The native test phase produced no exported SDK index.")
+        finally:
+            for name, sig in (("TERM", signal.SIGTERM), ("KILL", signal.SIGKILL)):
+                if not observe():
+                    break
+                os.kill(pid, sig)
+                signals.append(name)
+                until = time.monotonic() + 4
+                while observe() and time.monotonic() < until:
+                    time.sleep(0.1)
+            absent = not observe()
+            print("Fixture cleanup: " + json.dumps({"context": fixture_context, "pid": pid,
+                "identity": owned["identity"], "signals": signals, "absent": absent}), flush=True)
+            if not absent:
+                raise RuntimeError("The owned fixture is still running after bounded cleanup.")
+        sys.exit()
+    fixture_owner.mkdir(parents=True, exist_ok=True)
+    if owner_file.exists():
+        raise RuntimeError("This native job already has a fixture process record; do not replace its ownership.")
+    identity = subprocess.check_output(["ps", "-p", str(os.getpid()), "-o", "lstart=", "-o", "command="], text=True, timeout=5).strip()
+    if not identity:
+        raise RuntimeError("The fixture could not record its actual process start identity.")
+    owner_file.write_text(json.dumps({"context": fixture_context, "pid": os.getpid(), "identity": identity}))
+native_context = None
+if native_results:
+    fields = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+    native_context = {field: os.environ.get(field, "") for field in fields}
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not all(native_context.values()):
+        raise ValueError("Native fixture lifetime requires a complete GitHub-hosted job identity.")
+    native_results = Path(native_results).resolve()
+    native_results.relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+    native_uid = str(uuid.UUID(os.environ["UDID"]))
+    native_limit = int(os.environ["HOUSESITTER_FIXTURE_SECONDS"])
+    if native_limit <= 0:
+        raise ValueError("Native fixture lifetime must have a positive deadline.")
+    native_began, native_clock = time.time(), time.monotonic()
+    print("Native fixture started: " + json.dumps({
+        "context": native_context, "udid": native_uid, "pid": os.getpid(),
+        "started_at": native_began, "deadline": native_began + native_limit,
+    }), file=sys.stderr, flush=True)
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
@@ -31,7 +120,10 @@ page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
-wait_sample = json.loads(subprocess.check_output(["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True))
+wait_sample = json.loads(subprocess.check_output(
+    ["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True,
+    timeout=max(0.01, native_limit - time.monotonic() + native_clock) if native_context else None,
+))
 ago = lambda minutes: now - minutes * 60000
 for name, value in {
     "state.json": {"plug_feeds": "studio-plug", "ledger": [
@@ -281,7 +373,10 @@ def existing_macs():
     """The windows a pair of already-installed Macs get, not names chosen by the test."""
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
-    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")], timeout=50)  # inside the minute Ouro check waits, so the log names it
+    records = subprocess.check_output(
+        ["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")],
+        timeout=min(50, max(0.01, native_limit - time.monotonic() + native_clock)) if native_context else 50,
+    )
     for line in records.splitlines():
         body = json.loads(line)
         sample.HOME = tempfile.mkdtemp(prefix="existing-mac-")
@@ -409,4 +504,36 @@ page.Handler.do_GET = get
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
-server.serve_forever()
+native_finished = {}
+if native_context:
+    def finish_native_fixture():
+        try:
+            while time.monotonic() - native_clock < native_limit:
+                complete = native_results / "native-exports-complete.log"
+                if complete.exists():
+                    index_path = Path(json.loads(complete.read_text())["metadata"])
+                    index_path.resolve().relative_to(native_results)
+                    index = json.loads(index_path.read_text())
+                    if not isinstance(index, dict) or not isinstance(index.get("bundle"), str) or not index["bundle"] or not isinstance(index.get("cases"), list):
+                        raise ValueError("Native fixture received a malformed native result index.")
+                    native_finished.update(status="stopped", metadata=str(index_path), reason="native tests exported")
+                    return
+                time.sleep(0.2)
+            raise TimeoutError("Native fixture reached its deadline without exported test results.")
+        except (OSError, ValueError, TimeoutError) as error:
+            native_finished.update(status="failed", error=str(error))
+        finally:
+            server.shutdown()
+
+    threading.Thread(target=finish_native_fixture, daemon=True).start()
+try:
+    server.serve_forever()
+finally:
+    server.server_close()
+if native_context:
+    print("Native fixture: " + json.dumps({
+        **native_finished, "context": native_context, "udid": native_uid, "pid": os.getpid(),
+        "started_at": native_began, "completed_at": time.time(),
+    }), file=sys.stderr, flush=True)
+    if native_finished["status"] != "stopped":
+        raise RuntimeError(native_finished["error"])
