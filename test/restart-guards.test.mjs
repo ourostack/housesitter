@@ -87,13 +87,16 @@ for (const [waiting, words] of [
     "QA signed off, but we're still blocked by Design.", 'The release check will run tomorrow.',
     'Back to the remaining fixes for the app layout when the build finishes.',
     'The build is still going.', 'The release is still in progress.', 'Parked until Apple answers.', 'This is parked until the vendor replies.', 'Alarm set for 07:30.', 'Set an alarm for 07:30.',
-    'Nothing more to do here until the certificate arrives.', "There's nothing left for me to do until you approve it.", 'Waiting for CI: passed on one Mac so far.']],
+    'Nothing more to do here until the certificate arrives.', "There's nothing left for me to do until you approve it.", 'Waiting for CI: passed on one Mac so far.',
+    'The alarm is set for 22:15.', 'The timer is set for 6pm.', 'Waiting for review: approved and not merged.', 'Waiting for review: approved and merged on one branch so far.']],
   [false, ['Everything is blocked by design now.', 'Back to the old layout when the window is small.',
     "It can't crash before login any more.", 'Waiting for review: done.', 'CI is no longer running.',
     'No reminder set for 9am.', 'The job is not on hold until Friday.', 'No check will run tomorrow.',
     "It can't crash before login any more, even offline.", 'Returning to the old layout when the window is small.',
     'Back to the old layout when the app window is small.',
-    'Waiting for CI: passed.', 'Waiting for approval: approved.', 'No builds are still going.', 'No alarm set for 07:30.', 'Nothing happens until you click Save.', 'Nothing more to do.']],
+    'Waiting for CI: passed.', 'Waiting for approval: approved.', 'No builds are still going.', 'No alarm set for 07:30.', 'Nothing happens until you click Save.', 'Nothing more to do.',
+    'Waiting for review: approved and merged.', 'Waiting for review: approved and merged and released.',
+    'No alarm is set for 22:15.', 'The alarm is not set for 22:15.', 'The alarm is set for retries.', 'The label says "The alarm is set for 22:15."']],
 ]) {
   for (const content of words) test(`promiseOf: ${waiting ? 'keep' : 'finished'}: ${content}`, () => {
     const expected = waiting ? content : null;

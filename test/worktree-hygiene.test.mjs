@@ -1027,8 +1027,38 @@ test('readTailGz: returns complete tail lines from gzipped JSONL and rejects cor
 const SAID = [
   [true, 'The build is still going.'], [true, 'Parked until Apple answers.'], [true, 'Alarm set for 07:30.'], [true, 'Nothing more to do here until the certificate arrives.'],
   [false, 'Waiting for CI: passed.'], [true, 'Waiting for the release.', 'Merged the docs fix.'], [false, 'Waiting for the release.', 'The release is out.'],
+  [true, 'The alarm is set for 22:15.'], [false, 'Waiting for review: approved and merged.'],
 ];
-const saidEvents = (said) => said.flatMap((content) => [['user.message', { content: 'Go on.' }], ['assistant.message', { content }], ['assistant.turn_end', {}]]).map(([type, data]) => JSON.stringify({ type, data }));
+const saidEvents = (said, summary = false) => said.flatMap((content) => [['user.message', { content: 'Go on.' }], summary ? ['session.task_complete', { summary: content }] : ['assistant.message', { content }], ['assistant.turn_end', {}]]).map(([type, data]) => JSON.stringify({ type, data }));
+
+test('both cleanup routes keep a set alarm and finish an approved and merged review', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-wording-'));
+  try {
+    for (const [waits, content] of SAID.slice(-2)) for (const gz of [false, true]) for (const summary of [false, true]) {
+      const id = `said-${waits}-${gz}-${summary}`, dir = path.join(root, 'session-state', id);
+      fs.mkdirSync(dir, { recursive: true });
+      const text = `${saidEvents([content], summary).join('\n')}\n`;
+      const file = path.join(dir, gz ? 'events.jsonl.gz' : 'events.jsonl');
+      fs.writeFileSync(file, gz ? zlib.gzipSync(text) : text);
+      const now = Date.now(), old = new Date(now - 10 * H);
+      fs.utimesSync(file, old, old);
+      const reader = realHygieneDeps({
+        home: root, copilotHome: root, state: path.join(root, 'state'), drains: () => new Set(),
+        q: async (sql) => sql.includes('LEFT JOIN worktrees') ? [{ id, loc: 'local', updated: old.toISOString(), dir: root }] : [],
+      });
+      const sessions = await reader.sessions(HYGIENE, now);
+      const { d, log } = fakeDeps({ sessions, wts: [], branches: [] });
+      sessions[0].tips = (await fakeDeps().d.sessions())[0].tips;
+      const output = [];
+      const result = await hygiene(HYGIENE, d, { now, out: (line) => output.push(line) });
+      assert.deepEqual(log.archived, waits ? [] : [id], `${content} / ${gz} / ${summary}`);
+      assert.deepEqual(result.promised.map((s) => s.said), waits ? [content] : []);
+      if (waits) assert.ok(output.some((line) => line.includes(content)));
+      const why = await sessionWaits(dir);
+      if (waits) assert.match(why, /still to come/); else assert.equal(why, null);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
 
 test('sessionWaits: an answer, a shell after task_complete, a promise or an unreadable history; nothing for a finished or absent one', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hyg-waits-'));
@@ -1040,8 +1070,8 @@ test('sessionWaits: an answer, a shell after task_complete, a promise or an unre
     assert.match(await sessionWaits(put('shell', [...shell, e('session.task_complete')])), /background/);
     assert.match(await sessionWaits(put('words', [e('assistant.message', { content: "I'll look at 9am" })], true)), /still to come: "I'll look at 9am"/);
     assert.equal(await sessionWaits(put('done', [e('assistant.message', { content: 'Released.' }), e('session.task_complete')])), null);
-    for (const [i, [waits, ...said]] of SAID.entries()) for (const gz of [false, true]) {
-      const why = await sessionWaits(put(`said-${i}-${gz}`, saidEvents(said), gz));
+    for (const [i, [waits, ...said]] of SAID.entries()) for (const gz of [false, true]) for (const summary of [false, true]) {
+      const why = await sessionWaits(put(`said-${i}-${gz}-${summary}`, saidEvents(said, summary), gz));
       if (waits) assert.match(why, /still to come/, said.join(' / ')); else assert.equal(why, null, said.join(' / '));
     }
     assert.equal(await sessionWaits(path.join(root, 'none')), null);
