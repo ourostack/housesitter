@@ -145,6 +145,8 @@ import Observation
             }
         }
         if !answers.isEmpty { unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } } } // while none does, one still being looked for is no less there
+        // One the tailnet named once and not since isn't asked again, so it would never have its second try and hold up "Can't reach home".
+        (silent, tries) = (silent.filter { kvm, _ in asked.contains { $0.url == kvm } }, tries.filter { kvm, _ in asked.contains { $0.url == kvm } })
         settle(asked, answers, over: true)
         if offNetwork != nil, -askedWanted.timeIntervalSinceNow > 30 {
             askedWanted = .now
