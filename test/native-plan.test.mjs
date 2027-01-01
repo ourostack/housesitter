@@ -26,8 +26,8 @@ function recordings() {
           name: attachment.type === 'public.png' ? `${attachment.name}.png` : attachment.name,
           method: expected.method, bytes: 10, ...(shot ? { width: shot.width, height: shot.height } : {}),
           group: `${expected.method}:${stem}:${occurrence}`,
-          ...(attachment.type === 'public.json' ? { jsonContent: { check, passed: true, summary: 'synthetic verifier fixture' } } : {}),
-          ...(attachment.type === 'public.plain-text' ? { textContent: `PASS ${check}: synthetic verifier fixture` } : {}),
+          ...(attachment.name.endsWith('.json') ? { jsonContent: { check, passed: true, summary: 'synthetic verifier fixture' } } : {}),
+          ...(attachment.name.endsWith('.txt') ? { textContent: `PASS ${check}: synthetic verifier fixture` } : {}),
         });
       }
       if (['fold', 'duo'].includes(job.family)) {
@@ -149,6 +149,35 @@ test('structural movie metadata, stale decode proofs and static frame cards cann
 test('the production gate cannot claim complete legacy evidence before the original native export is provided', () => {
   assert.equal(verifyRecordings(recordings()).legacyComplete, false);
   assert.throws(() => verifyNativeRecordings(recordings()), /complete original Duo\/fold native attachment exports/);
+});
+
+test('available original Duo SDK attachments are required without replacing the approved middle-tap gestures', () => {
+  const duo = reference.cases.filter(({ family }) => family === 'duo');
+  assert.equal(duo.length, 8);
+  assert.ok(duo.every(({ sdkOriginal, attachmentEvidence }) => sdkOriginal.result === 'passed' &&
+    attachmentEvidence === 'sdk-and-exported-png'));
+  const chat = duo.find(({ method }) => method === 'DuoTests/testTheChatOnTheOpenPhone()');
+  assert.ok(chat.sdkOriginal.gestures.includes('Tap "Ask Housesitter" Button'));
+  assert.ok(chat.gestures.some((title) => title.startsWith('Tap Window')));
+  const result = verifyRecordings(recordings());
+  assert.equal(result.originalRecords, 65);
+  assert.equal(result.legacyComplete, false);
+  assert.equal(createPlan().jobs.filter(({ family }) => family === 'duo').flatMap(({ expected }) => expected)
+    .flatMap(({ attachments }) => attachments).length, 2);
+  reject((proof) => {
+    const attempt = proof.find(({ attempts }) => attempts[0].cases.some(({ method }) =>
+      method === 'DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()')).attempts[0];
+    attempt.artifacts = attempt.artifacts.filter(({ name }) => name !== 'ouro-feel-one-picture-moves-on-to-the-next.json');
+  }, /Feel capture needs one distinct JSON and text|exported attachments/);
+  reject((proof) => {
+    const actual = proof.flatMap(({ attempts }) => attempts[0].cases).find(({ method }) =>
+      method === 'DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()');
+    actual.attachments = [];
+  }, /exported attachments|attachment records/);
+  for (const record of duo) for (const artifact of record.sdkOriginal.exports) {
+    assert.equal(createHash('sha256').update(artifact.textContent).digest('hex'), artifact.sha256);
+    assert.equal(Buffer.byteLength(artifact.textContent), artifact.bytes);
+  }
 });
 
 test('all non-PNG exports need a real existing non-skipped owner or an explicit raw diagnostic obligation', () => {
@@ -344,7 +373,7 @@ INSERT INTO Activities VALUES (2,NULL,'HOUSESITTER_NATIVE_CONTEXT {"job":"feel-s
 INSERT INTO Activities VALUES (NULL,2,'second raw record',3);
 INSERT INTO Attachments VALUES (2,'actual.json','public.json','uuid',1);
 """)
-with patch.object(Path,'rglob',return_value=iter([Path('result.xcresult/database.sqlite3')])), patch.object(Path,'is_file',return_value=False), patch.object(sqlite3,'connect',return_value=connection):
+with patch.object(Path,'rglob',lambda self,pattern: iter([Path('result.xcresult/database.sqlite3')] if pattern=='database.sqlite3' else [])), patch.object(Path,'is_file',return_value=False), patch.object(sqlite3,'connect',return_value=connection):
     cases=m['read_cases'](Path('.'))
 assert len(cases)==2 and cases[0]['contexts'][0]['job']=='feel-screens-13'
 assert cases[0]['attachments'][0]['name']=='actual.json'
