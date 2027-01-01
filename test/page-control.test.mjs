@@ -107,6 +107,16 @@ test('the sample houses and the other KVM answer the app', async (t) => {
   const garage = main.macs.find((m) => m.name === 'Garage mini');
   const seen = await read(new URL('/api/macs', garage.page));
   assert.equal(seen.macs[0].name, 'Garage mini');
+  await read(`${url}/sample/history/cases`);
+  const passwords = (await read(`${url}/api/work`)).past.filter((e) => e.text === 'Typed a password for it');
+  assert.deepEqual(passwords.map((e) => [e.by, e.why]), [
+    ['builder', 'Allow the screen recorder in Privacy & Security.'],
+    ['Build agent', 'Allow the screen recorder in Privacy & Security'],
+    [null, null],
+  ]);
+  await read(`${url}/sample/history/original`);
+  const original = (await read(`${url}/api/work`)).past.filter((e) => e.text === 'Typed a password for it');
+  assert.deepEqual(original.map((e) => [e.by, e.why]), [['builder', 'Allow the screen recorder in Privacy & Security']]);
 });
 
 test('looking at a Mac sends it nothing', async (t) => {

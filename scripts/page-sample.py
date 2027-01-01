@@ -46,7 +46,7 @@ for name, value in {
         json.dump(value, f)
 if config:
     os.environ["HOUSESITTER_HOME"] = page.HOME
-BASE_LEDGER = page.load("state.json")["ledger"]
+BASE_LEDGER = page.load("state.json", {})["ledger"]
 page.JOURNAL = os.path.join(page.HOME, "action-journal.jsonl")
 with open(page.JOURNAL, "w") as f:
     for minutes, why in ((95, "Closing the update window it left open"), (1, "Checking whether the pointer still moves")):
@@ -371,7 +371,7 @@ def get(self):
         tell_asked(int(time.time() * 1000))
         return self.answer(200, {"ok": True})
     if self.path in ("/sample/history/cases", "/sample/history/original"):
-        state = page.load("state.json")
+        state = page.load("state.json", {})
         state["ledger"] = BASE_LEDGER if self.path.endswith("original") else [
             {"at": ago(3 * 1440 + i), "kind": "type_secret", "by": by, "prompt": reason, "result": "typed mac and Return"}
             for i, (by, reason) in enumerate((

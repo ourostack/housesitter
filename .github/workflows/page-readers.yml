@@ -26,6 +26,7 @@ jobs:
       - name: Check the producer and native models
         run: |
           node --test test/asked.test.mjs test/page-reader-results.test.mjs
+          node --test --test-name-pattern="the sample houses and the other KVM answer the app" test/page-control.test.mjs
           python3 -c "import ast,pathlib; ast.parse(pathlib.Path('scripts/page-sample.py').read_text())"
           swift test --package-path app/HousesitterKit
       - name: Install XcodeGen
@@ -39,8 +40,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/page-readers"
           python3 scripts/page-sample.py 4173 > "$RUNNER_TEMP/page-readers/sample.log" 2>&1 & sample=$!
           trap 'kill "$sample" 2>/dev/null || true; wait "$sample" 2>/dev/null || true' EXIT
-          for _ in $(seq 30); do curl -fsS http://127.0.0.1:4173/api/asked > /dev/null && break; sleep 1; done
-          curl -fsS http://127.0.0.1:4173/api/asked > "$RUNNER_TEMP/page-readers/producer.json"
+          for _ in $(seq 30); do
+            curl -fsS http://127.0.0.1:4173/api/asked > /dev/null && break
+            kill -0 "$sample" || { cat "$RUNNER_TEMP/page-readers/sample.log"; exit 1; }
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/api/asked > "$RUNNER_TEMP/page-readers/producer.json" || { cat "$RUNNER_TEMP/page-readers/sample.log"; exit 1; }
           cd app
           xcodegen -q
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name == "iPhone 17")][0].udid // empty')
