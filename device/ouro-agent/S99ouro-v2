@@ -32,10 +32,19 @@ skills() {
   [ -n "$new" ] && [ "$new" != "$had" ] && [ "$(printf '%s\n%s\n' "$had" "$new" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$new" ] || return 0
   mkdir -p "$B/skills" && cp -r "$P"/skills/* "$B/skills/" && echo "$new" >"$B/skills/housesitter/.release"
 }
+# ouro-v2 goes on with a turn a power cut broke off. Where the owner may have had it done on another KVM, the page stops it (running.json
+# in page.py), so the page has to be there first. It touches that file every 3 seconds.
+page_first() {
+  R=${HOUSESITTER_HOME:-/etc/kvmd/user/housesitter}/running.json
+  grep -q : "$R" 2>/dev/null || return 0
+  : >"$D/samples/ouro-v2-starting"
+  n=0; while [ ! "$R" -nt "$D/samples/ouro-v2-starting" ] && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+}
 begin() { # 1: not now. 2: it would not start
   [ ! -f "$STOPPED" ] || return 1
   skills
   [ "$(free_kb)" -ge "$MIN_KB" ] || { say "not started: $(free_kb) kB available, and it waits for $MIN_KB"; return 1; }
+  page_first
   nice -n 5 ouro-v2 up --bundle "$B" >/dev/null 2>"$D/samples/ouro-v2-start.err" 9>&- || { say "did not start: $(tail -c 300 "$D/samples/ouro-v2-start.err")"; return 2; }
   say "started"
 }

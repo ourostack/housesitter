@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { kit, strand } from '../src/strand.mjs';
 
@@ -87,7 +87,7 @@ case "$1" in
   migrate-arc) : >${bundle}/state/ouro.db; [ ! -f ${data}/stuck ] || exit 1 ;;
 esac
 `, { mode: 0o755 });
-  const sh = (file, ...args) => spawnSync('sh', [path.join(SCRIPTS, file), ...args], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_DATA: data, HOUSESITTER_PROC: proc, HOUSESITTER_INIT: init } });
+  const sh = (file, ...args) => spawnSync('sh', [path.join(SCRIPTS, file), ...args], { encoding: 'utf8', env: { ...process.env, HOUSESITTER_DATA: data, HOUSESITTER_HOME: data, HOUSESITTER_PROC: proc, HOUSESITTER_INIT: init } });
   const asked = () => { try { return fs.readFileSync(path.join(data, 'asked'), 'utf8').trim().split('\n'); } catch { return []; } };
   return { data, ouro, bundle, init, proc, release, memory, sh, asked, engine: (...a) => sh('S99ouro-v2', ...a), put: (f, text) => fs.writeFileSync(path.join(data, f), text), die: () => fs.rmSync(path.join(proc, '77'), { recursive: true }) };
 }
@@ -107,6 +107,17 @@ test('every minute it starts what has ended, and leaves alone what was stopped o
   assert.equal(m.engine('status').status, 3);
   m.engine('start');
   assert.equal(m.engine('status').status, 0);
+});
+
+test('after a power cut he starts once the page is there to stop what another KVM may have done', () => {
+  const m = machine(), running = path.join(m.data, 'running.json');
+  fs.writeFileSync(running, '{"a": true}');
+  fs.utimesSync(running, 1, 1);
+  const page = spawn('sh', ['-c', `sleep 2; cp ${m.data}/asked ${m.data}/before 2>/dev/null; touch ${running}`]);
+  assert.match(m.engine('start').stdout, /started/);
+  page.kill();
+  assert.ok(fs.statSync(running).mtimeMs > 1000, 'he waited for the page');
+  assert.equal(fs.existsSync(path.join(m.data, 'before')) && fs.readFileSync(path.join(m.data, 'before'), 'utf8').includes('up'), false);
 });
 
 test('the sitter comes first: with little memory left it does not start', () => {

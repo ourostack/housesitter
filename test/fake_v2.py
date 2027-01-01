@@ -51,6 +51,13 @@ class FakeV2:
                             return self.reply(409, {"code": "not_steerable"})
                         me.said.append({"role": "user", "text": body["text"]})
                     return self.reply(202, {"ok": True, "state": "queued"})
+                if self.path.endswith("/cancel"):
+                    with me.lock:
+                        under_way = [t for t in me.turns.values() if not t["over"].is_set()]
+                        for t in under_way:
+                            t["report"] = {"status": "cancelled", "text": ""}
+                            t["over"].set()
+                    return self.reply(200, {"ok": True, "cancelled": bool(under_way)})
                 if self.path.endswith("/decide"):
                     me.decided.append((self.path.split("/")[3], body["digest"], body["approved"]))
                     me.approvals = []

@@ -1756,6 +1756,78 @@ class TalkOnV2(PageCase):
         self.until(lambda: self.told)
         self.assertEqual((self.rows(), list(self.v2.turns)), ([("me", "Is it awake?", None), ("agent", "It is.", None)], ["a" * 32]))
 
+    def cut_off(self, gone, moves=True):
+        """A turn under way when this KVM's page stopped, `gone` seconds ago. The daemon goes on with it by itself."""
+        self.v2.turns["a" * 32] = {"over": threading.Event(), "report": {}}
+        page.note("a" * 32, "user_message", text=page.asked("Restart the Mac", None))
+        if moves:
+            self.put("running.json", {"a" * 32: False})
+            os.utime(os.path.join(page.HOME, "running.json"), (time.time() - gone,) * 2)
+        page.hold_left()
+        page.catch_up(wait=0.05)
+
+    def test_a_message_its_phone_may_have_moved_is_noted_until_its_turn_ends(self):
+        page.say({"text": "Restart the Mac", "id": "a" * 32, "moves": True})
+        self.assertEqual(page.running(), {"a" * 32: False})
+        self.v2.finish("a" * 32, "Done.")
+        self.until(lambda: self.told)
+        self.assertEqual(page.running(), {})
+        page.say({"text": "Is it awake?", "id": "b" * 32})
+        self.assertEqual(page.running(), {}, "no other KVM can have this one")
+        self.until(lambda: "b" * 32 in self.v2.turns)
+        page.say({"text": "And restart it", "id": "c" * 32, "moves": True})
+        self.assertEqual(page.running(), {"b" * 32: False}, "but what it reads meanwhile can be elsewhere too")
+
+    def test_after_a_power_cut_what_the_other_kvm_may_have_done_is_stopped(self):
+        self.cut_off(3600)
+        self.until(lambda: self.told)
+        self.assertEqual(self.rows(), [("me", "Restart the Mac", None), ("app", page.ENDS["turn_cancelled"], None)])
+        self.assertEqual((self.v2.turns["a" * 32]["report"]["status"], page.running(), self.back("a" * 32)), ("cancelled", {}, True))
+
+    def test_a_short_restart_or_a_home_with_one_kvm_goes_on_with_the_turn(self):
+        for gone, moves in ((2, True), (3600, False)):
+            with self.subTest(gone=gone, moves=moves):
+                self.told.clear()
+                self.v2.turns.clear()
+                if os.path.exists(os.path.join(page.HOME, "talked.jsonl")):
+                    os.remove(os.path.join(page.HOME, "talked.jsonl"))
+                self.cut_off(gone, moves)
+                self.v2.finish("a" * 32, "Done.")
+                self.until(lambda: self.told and not page.TALKING)
+                self.assertEqual(self.rows()[-1][:2], ("agent", "Done."))
+                self.assertFalse([path for path, _ in self.v2.asked if path.endswith("/cancel")])
+
+    def test_what_was_answered_before_a_power_cut_keeps_its_answer(self):
+        self.v2.said.append({"role": "assistant", "text": "Restarted."})
+        with patch.object(page, "catch_up", lambda **_: None):
+            self.cut_off(3600)
+        self.v2.turns["a" * 32]["over"].set()
+        page.catch_up(wait=0.05)
+        self.until(lambda: self.told)
+        self.assertEqual(self.rows()[-1][:2], ("agent", "Restarted."))
+
+    def test_leave_asked_before_a_power_cut_is_declined(self):
+        self.v2.approvals = [{"id": "p1", "session_id": page.TALK, "digest": "d1", "title": "Approve `shell`"}]
+        with patch.object(page, "catch_up", lambda **_: None):
+            self.cut_off(3600)
+        with patch.object(page.AgentV2, "stop", lambda *_: None), patch.object(page.AgentV2, "http", autospec=True, side_effect=self.waits_for_leave(page.AgentV2.http)):
+            page.catch_up(wait=0.05)
+            self.until(lambda: self.told)
+        self.assertEqual((self.v2.decided, self.told, self.rows()[-1][:2]), ([("p1", "d1", False)], [("answer", "a" * 32)], ("app", page.ENDS["turn_cancelled"])))
+        self.v2.turns.clear()
+
+    def waits_for_leave(self, http):
+        return lambda line, path, *a, **k: {"status": "awaiting_approval", "text": "", "approval": {"checkpoint_id": "p1"}} if path.endswith("/messages") else http(line, path, *a, **k)
+
+    def test_what_a_turn_was_told_stays_with_it_before_the_page_has_picked_it_up_again(self):
+        page.note("a" * 32, "user_message", text="Is it awake?")
+        page.note("a" * 32, "said", asked="b" * 32, text="And the other one?")
+        page.claim("b" * 32)
+        page.waiting(lambda _: [{"id": "b" * 32, "text": "And the other one?", "about": None, "moves": True, "held": True, "given": "a" * 32, "told": []}])
+        self.assertTrue(self.back("b" * 32), "the turn may be reading it")
+        page.note("a" * 32, "turn_completed")
+        self.assertFalse(self.back("b" * 32), "it ended without")
+
     def test_what_was_said_on_another_kvm_goes_along_once_also_through_a_restart_of_the_page(self):
         page.say({"before": [{"from": "me", "id": "e" * 32, "text": "Call it Otto"}, {"from": "agent", "id": "e" * 32, "text": "Otto it is."}]})
         page.say({"text": "What is it called?", "id": "a" * 32})

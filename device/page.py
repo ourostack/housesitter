@@ -843,22 +843,48 @@ class AgentV2:
 
     def run(self, turn, message):
         """Whatever happens, the turn gets an end: the page holds the next message back until it has one."""
-        end = "turn_failed"
+        end, over, stopped = "turn_failed", threading.Event(), [] if running().get(turn) else None
+        stopper = threading.Thread(target=self.stop, args=(over, stopped), daemon=True)
         try:
-            end = self.go(turn, message)
+            if stopped is not None:
+                stopper.start()
+            end = self.go(turn, message, stopped)
         except Exception as e:  # noqa: BLE001 - it ends as failed
             print("talk: %s: %s" % (type(e).__name__, e), file=sys.stderr, flush=True)
+        over.set()
+        if stopper.ident:
+            stopper.join()  # so that it can't stop the next turn
         note(turn, end)
 
-    def go(self, turn, message):
+    def stop(self, over, stopped):
+        """Stop the turn that runs here until it is `over`. The daemon goes on by itself with one a power cut broke off, but asks its
+        model first, so one stopped this soon does nothing more."""
+        while True:
+            try:
+                if self.http("turns/%s/cancel" % TALK, {}, wait=5).get("cancelled"):
+                    stopped.append(True)
+            except (OSError, ValueError, KeyError):
+                try:
+                    self.__init__(state_v2())
+                except (OSError, ValueError, KeyError):
+                    pass  # it is restarting
+            if over.wait(0.25):
+                return
+
+    def go(self, turn, message, stopped=None):
         """Give the daemon the message and note how its turn went. After a restart of the daemon or of this page the same id goes on
-        with the same turn, or says it has ended."""
+        with the same turn, or says it has ended. `stopped` is a list for a turn that `stop` ends, and not empty once it did."""
         me = local_friend()
         body = dict({"message": message, "inbound_key": turn, "trust": "family", "claimed_name": "the owner, in the app"}, **({"friend_id": me} if me else {}))
         while True:
             try:
                 r = self.http("conversations/%s/messages" % TALK, body)
                 while r and r.get("approval"):
+                    if stopped is not None:  # the owner may have had it done elsewhere, so nobody is asked
+                        stopped.append(True)
+                        self.permission_resolve(r["approval"]["checkpoint_id"], "no")
+                        r = dict(self.decided(r["approval"]["checkpoint_id"]) or {}, status="cancelled", text="", approval=None)
+                        break
                     try:
                         note(turn, "permission_requested")
                     except OSError:
@@ -876,7 +902,9 @@ class AgentV2:
                     pass  # it is restarting
                 continue
             except ValueError:
-                return "turn_failed"
+                return "turn_cancelled" if stopped else "turn_failed"
+            if stopped and r.get("status") == "duplicate":
+                r = {"status": "cancelled"}  # by `stop`
             if r.get("status") != "in_progress":
                 break
             time.sleep(3)
@@ -1061,6 +1089,17 @@ def waiting(change=None):
         return kept
 
 
+def running(change=None):
+    """The turns under way on ouro-v2 whose message its phone may also have sent to another KVM, and whether each was cut off for so
+    long that it may have: {turn: cut off}. Kept on disk, because that daemon goes on with a turn after a power cut."""
+    with BOOKS:
+        kept = load("running.json", {})
+        if change is not None and change(kept) != kept:
+            kept = change(kept)
+            save("running.json", kept, sure=True)
+        return kept
+
+
 def refuse(turn):
     """This message never starts here, however late it comes."""
     with BOOKS:
@@ -1157,10 +1196,11 @@ AWAY = 10  # seconds this page can be gone before a phone may have sent its mess
 
 
 def here_still(wait=3):
-    """While something waits, note that this page runs, so the next one can tell how long none did."""
+    """While something waits or is under way, note that this page runs, so the next one can tell how long none did."""
     while True:
-        if waiting():
-            os.utime(os.path.join(HOME, "waiting.json"))
+        for name, kept in (("waiting.json", waiting), ("running.json", running)):
+            if kept():
+                os.utime(os.path.join(HOME, name))
         time.sleep(wait)
 
 
@@ -1171,13 +1211,18 @@ def held(kept):
 
 def hold_left():
     """As the page starts: after a long absence, a phone may have sent what waited here to Housesitter on another KVM. A short
-    restart holds nothing. A clock that went back counts as long."""
-    try:
-        gone = time.time() - os.path.getmtime(os.path.join(HOME, "waiting.json"))
-    except OSError:
-        return
-    if not 0 <= gone < AWAY and any(w.get("moves") for w in waiting()):
+    restart holds nothing. A clock that went back counts as long. What was under way then is stopped, not gone on with: the owner
+    may have had it done by the other."""
+    def long(name):
+        try:
+            return not 0 <= time.time() - os.path.getmtime(os.path.join(HOME, name)) < AWAY
+        except OSError:
+            return False
+    if long("waiting.json") and any(w.get("moves") for w in waiting()):
         waiting(held)
+    if long("running.json"):
+        ended = {e["turnId"] for e in noted() if e["type"] in ENDS}
+        running(lambda kept: {turn: True for turn in kept if turn not in ended})
 
 
 def wake():
@@ -1200,10 +1245,16 @@ def go(turn):
     """This message is for this KVM alone to answer: the phone that sent it won't send it elsewhere, or none did. Returns whether
     it waits here, and then no phone can take it back."""
     with BOOKS:
-        waiting(lambda kept: [{k: v for k, v in w.items() if k not in ("held", "moves")} if w["id"] == turn else w for w in kept])
+        waiting(lambda kept: [dict({k: v for k, v in w.items() if k not in ("held", "moves")}, left=True) if w["id"] == turn else w for w in kept])
         has = any(w["id"] == turn for w in waiting())
     next_up()
     return has
+
+
+def goes_on(turn):
+    """Whether the daemon may still be at a turn this page hasn't picked up again since it started."""
+    kinds = {e["type"] for e in noted() if e["turnId"] == turn} if turn and on_v2() else ()
+    return "user_message" in kinds and not any(kind in ENDS for kind in kinds)
 
 
 def take_back(turn):
@@ -1212,7 +1263,7 @@ def take_back(turn):
     once, so an agent that has frozen holds up nothing it doesn't have."""
     def ours():
         w = next((w for w in waiting() if w["id"] == turn), None)
-        return w, turn in TALKING or bool(w) and (w.get("given") in TALKING or not w.get("moves"))
+        return w, turn in TALKING or bool(w) and (w.get("given") in TALKING or not w.get("moves") or goes_on(w.get("given")))
     with BOOKS:
         if turn in load("cancelled.json", []):
             return False  # it said so before, to a phone that had stopped listening
@@ -1347,7 +1398,7 @@ def tell(text, turn, about=None, moves=False, left=lambda: False):
         if moves and (left() or time.monotonic() - came > AWAY):
             raise Untaken("the phone has stopped waiting, and may have sent it elsewhere")
         if not TALKING and all(w.get("held") for w in waiting()):
-            return begin(text, turn, about) is not False
+            return begin(text, turn, about, moves=moves) is not False
         with Agent() as line:
             if not told(line, turn):
                 w = dict({"id": turn, "text": text, "about": about, "at": stamp()}, **({"moves": True} if moves else {}))
@@ -1369,6 +1420,8 @@ def add(line, w):
         return
     # Before it is told: if its reply is lost, it may have it all the same.
     waiting(lambda kept: [dict(k, given=turn, told=[key(row) for row in rows]) if k["id"] == w["id"] else k for k in kept])
+    if (w.get("moves") or w.get("left")) and on_v2():
+        running(lambda kept: dict({turn: False}, **kept))
     try:
         took = line.ask("turn.say", turnId=turn, messageId=w["id"], message=asked(w["text"], w["about"], rows, more)).get("accepted")
     except Refused:
@@ -1391,7 +1444,7 @@ def next_up():
             return
         first, *rest = ready
         try:
-            while begin(first["text"], first["id"], first["about"], answered) is False and rest:  # given back just now
+            while begin(first["text"], first["id"], first["about"], answered, moves=first.get("moves") or first.get("left")) is False and rest:  # given back just now
                 first, *rest = rest
             waiting(lambda kept: [w for w in kept if w["id"] != first["id"]])
             if rest and TALKING:
@@ -1416,15 +1469,16 @@ def catch_up(wait=5):
                         begin(text, e["turnId"], about, lambda *_: False, e["data"]["text"])
                     break
                 except (OSError, ValueError, KeyError):
-                    time.sleep(wait)
+                    time.sleep(min(wait, 0.25) if running().get(e["turnId"]) else wait)  # one to stop can't wait
     while waiting():
         next_up()
         time.sleep(wait)
 
 
-def begin(text, turn, about, had=told, whole=None):
+def begin(text, turn, about, had=told, whole=None, moves=False):
     """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
-    whoever is still looking. Returns False for a message that was given back. `whole` is what the agent was told, for a turn that goes on."""
+    whoever is still looking. Returns False for a message that was given back. `whole` is what the agent was told, for a turn that goes on.
+    One that `moves` is one its phone may send to another KVM when this one falls silent."""
     line = Agent()
     try:
         if had(line, turn):
@@ -1436,6 +1490,8 @@ def begin(text, turn, about, had=told, whole=None):
         if not claim(turn):
             line.__exit__()
             return False
+        if moves and on_v2():
+            running(lambda kept: dict(kept, **{turn: False}))
         try:
             line.ask("turn.start", turnId=turn, channel="cli", message=whole or asked(text, about, rows, more))
         except Refused:
@@ -1463,6 +1519,7 @@ def begin(text, turn, about, had=told, whole=None):
                         break
         except (OSError, ValueError):
             pass
+        running(lambda kept: {t: cut for t, cut in kept.items() if t != turn})
         TALKING.discard(turn)
         w = load("desktop_wanted.json", {})
         if w.get("by") == "ssh:housesitter" and w["at"] >= began:  # it asked for the desktop, and its job is over

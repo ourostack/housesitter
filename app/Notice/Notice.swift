@@ -56,7 +56,7 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
         guard let url = URL(string: "/api/talk?notice", relativeTo: kvm) else { return nil }
         let until = Date.now + 20
         while Date.now < until, !Task.isCancelled {
-            if let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)), let record = try? JSONDecoder().decode(Record.self, from: data) {
+            if let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: max(1, min(8, until.timeIntervalSinceNow)))), let record = try? JSONDecoder().decode(Record.self, from: data) {
                 if kind == "leave" {
                     // One that says it is about another message is never shown for this one. An older page doesn't say.
                     let ask = record.asks.first { turn == nil || $0.turn == turn } ?? record.asks.first { $0.turn == nil }

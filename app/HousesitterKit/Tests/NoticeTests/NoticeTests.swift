@@ -31,7 +31,7 @@ private struct Answer {
 }
 
 private final class Answers: URLProtocol {
-    nonisolated(unsafe) static var silent = false
+    nonisolated(unsafe) static var silent = false, older = false
     override class func canInit(with request: URLRequest) -> Bool { request.url?.scheme == "notice-test" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -39,7 +39,8 @@ private final class Answers: URLProtocol {
         let other = request.url?.host() == "other"
         let said = Answer.cases.map { ["from": other ? "app" : "agent", "id": $0.id, "text": other ? "It was stopped before it finished." : $0.markdown] }
         let stopped = [["from": "app", "id": "stopped", "text": "It was stopped before it finished."]]
-        let asks = [["id": "1", "text": other ? "Open the garage" : "Restart the Mac", "turn": other ? "b" : "a"]]
+        var asks = [["id": "1", "text": other ? "Open the garage" : "Restart the Mac", "turn": other ? "b" : "a"]]
+        if Self.older { asks[0]["turn"] = nil }
         if !other, Self.silent { return }
         if !other { Thread.sleep(forTimeInterval: 0.05) }
         let data = try! JSONSerialization.data(withJSONObject: ["said": said + stopped, "asks": asks])
@@ -65,11 +66,23 @@ private final class Answers: URLProtocol {
             notice.didReceive(request) { continuation.resume(returning: $0.body) }
         }
         // What the other KVM asks leave for is about another message, so the plain words stay.
-        #expect(body == expected && -began.timeIntervalSinceNow < (kind == "leave" && silent ? 25 : 15), "\(turn)")
+        #expect(body == expected && -began.timeIntervalSinceNow < (kind == "leave" && silent ? 23 : 15), "\(turn)")
     }
     Answers.silent = false
     let both = Told.kvms
     defer { Told.kvms = both }
+    for older in [false, true] {
+        (Told.kvms, Answers.older) = ([both[1]], older)
+        let content = UNMutableNotificationContent()
+        content.body = "Answered you."
+        content.userInfo = ["kind": "leave", "turn": "a"]
+        let notice = Notice()
+        let body: String = await withCheckedContinuation { continuation in
+            notice.didReceive(UNNotificationRequest(identifier: "a", content: content, trigger: nil)) { continuation.resume(returning: $0.body) }
+        }
+        #expect(body == (older ? "Open the garage" : "Answered you."), "only an older page leaves open which message it asks about")
+    }
+    Answers.older = false
     for kvms in [both, [both[0]]] {
         Told.kvms = kvms
         let began = Date.now, content = UNMutableNotificationContent()
