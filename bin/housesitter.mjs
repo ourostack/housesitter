@@ -1084,7 +1084,7 @@ async function main() {
       return 0;
     }
     ScreenClear.recordAction(os.hostname(), 'close-prompt', { id: name, why: opt.why, ...(r.ok ? {} : { failed: r.why }) });
-    if (!r.ok) throw new Refusal('action-failed', `${r.unsure ? 'the prompt may still be open' : 'the prompt was not closed'}: ${r.why}`);
+    if (!r.ok) throw new Refusal('action-failed', `${r.unsure ? 'the prompt may still be open' : 'the prompt was not closed'}: ${r.why}. To see what is on the screen now: housesitter restart-copilot --status --json`);
     if (json) emit(r); else say('closed: it is gone from the screen');
     return 0;
   }
