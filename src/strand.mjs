@@ -33,7 +33,7 @@ export async function strand({ name, host, ssh, from = null, dryRun = false, pac
   const what = lives ? (engine === 'v2' ? 'look over his strand there' : 'move him from the old engine to ouro-v2 there, keeping the old one installed') : `bring him there from ${from.name}'s KVM`;
   if (dryRun) return { ok: true, engine, text: `would ${what}. The sitter is not touched` };
   if (!lives) {
-    const facts = await from.ssh(`${FACTS} && cd ${HOME} && tar cf - strand.env ${OWN.join(' ')} | base64; rm -f ${HOME}/strand.env`);
+    const facts = await from.ssh(`${FACTS} && cd ${HOME} && { tar cf - strand.env ${OWN.join(' ')}; echo $? > strand.rc; } | base64; rc=$(cat ${HOME}/strand.rc); rm -f ${HOME}/strand.env ${HOME}/strand.rc; [ "$rc" = 0 ]`);
     if (facts.status !== 0 || !facts.stdout.trim()) return { ok: false, text: `${from.name}'s KVM: ${said(facts)}. Nothing was changed on ${name}'s` };
     say(`· his memory's address, sign-ins and git, from ${from.name}'s KVM`);
     const put = await ssh(`umask 077; mkdir -p ${HOME} && cd ${HOME} && base64 -d | tar xf -`, facts.stdout);

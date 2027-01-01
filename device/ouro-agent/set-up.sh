@@ -8,6 +8,8 @@ MAC=$1
 D=${HOUSESITTER_DATA:-/userdata}/ouro
 KIT=$(cd "$(dirname "$0")" && pwd)
 INIT=${HOUSESITTER_INIT:-/etc/init.d}
+ETC=${HOUSESITTER_ETC:-/etc}
+CAME=$D/records-on-v2 # his records from the old engine are all in the new one. ouro.db can't tell: it is there before they are
 [ -n "$MAC" ] || { echo "usage: set-up.sh <the Mac's hostname>"; exit 2; }
 step() { echo "· $*"; }
 stop() { echo "✗ $*"; exit 1; }
@@ -15,6 +17,13 @@ free_kb() { awk '/^MemAvailable:/{print $2}' "${HOUSESITTER_PROC:-/proc}/meminfo
 disk_kb() { df -k "$D" | awk 'NR==2{print $4}'; }
 mkdir -p "$D/bin" "$D/samples" "$D/housesitter" "$D/secrets" "$D/tmp"
 
+WEB=${HOUSESITTER_HOME:-$ETC/kvmd/user/housesitter}
+if [ -f "$WEB/page.py" ]; then
+  grep -q AgentV2 "$WEB/page.py" || stop "the page on this KVM can't talk to ouro-v2 yet: run housesitter update-kvm first. Nothing was changed"
+fi
+if [ -f "$D/home/.ouro-cli/plugins/housesitter/watch.py" ]; then
+  grep -q on_v2 "$D/home/.ouro-cli/plugins/housesitter/watch.py" || stop "the plugin on this KVM can't talk to ouro-v2 yet: run housesitter update-kvm first. Nothing was changed"
+fi
 [ "$(free_kb)" -ge 256000 ] || stop "only $(free_kb) kB of memory is available, and the sitter needs its share. Nothing was changed; run it again later"
 [ -x "$D/home/.local/bin/ouro-v2" ] || [ "$(disk_kb)" -ge 204800 ] || stop "only $(disk_kb) kB is free on the KVM, and this needs 200 MB. Nothing was changed"
 
@@ -27,7 +36,8 @@ put HOME "$D/home"
 put OURO_VAULT_UNLOCK_STORE plaintext-file
 put TMPDIR "$D/tmp"
 put HOUSESITTER_MAC "$MAC"
-put HOUSESITTER_FLEET_GIST "${FLEET_GIST:-none}"
+# One strand watches the KVMs' heartbeats: the one that did before. Where he is new he leaves that alone.
+ls -d "$D"/home/AgentBundles/*.ouro >/dev/null 2>&1 || put HOUSESITTER_FLEET_GIST none
 put HOUSESITTER_PEER_NAME "housesitter@$MAC-kvm"
 put HOUSESITTER_AGENT_STATE "$D/home/AgentBundles/${AGENT:-Housesitter}.ouro/state"
 [ -z "$PEER_IN" ] || put HOUSESITTER_PEER_IN "$PEER_IN"
@@ -47,7 +57,7 @@ fi
 step "$(git --version)"
 
 # 3. Something to tell this machine from the others by. A KVM's own hostname is the same on every one.
-[ -s /etc/machine-id ] || tr -d - </proc/sys/kernel/random/uuid >/etc/machine-id
+[ -s "$ETC/machine-id" ] || tr -d - </proc/sys/kernel/random/uuid >"$ETC/machine-id"
 ID=$HOME/.ouro-cli/machine.json
 mkdir -p "$HOME/.ouro-cli"
 [ -s "$ID" ] && grep -q "\"$MAC-kvm\"" "$ID" || python3 - "$ID" "$MAC-kvm" <<'P'
@@ -79,7 +89,9 @@ step "plugin $(sed -n 's/.*"version": *"\([0-9.]*\)".*/\1/p' "$P/.claude-plugin/
 B=$HOME/AgentBundles/${AGENT:-Housesitter}.ouro
 if [ ! -d "$B" ]; then
   [ -n "$BUNDLE_REMOTE" ] || stop "nothing says where his memory is kept: run housesitter strand with --from a KVM he already lives on"
-  git clone -q "$BUNDLE_REMOTE" "$B"
+  rm -rf "$B.coming"; mkdir -p "$HOME/AgentBundles"
+  git clone -q "$BUNDLE_REMOTE" "$B.coming" # a clone that was cut off is never taken for him
+  mv "$B.coming" "$B"
 fi
 step "his memory, at $(git -C "$B" rev-parse --short HEAD)"
 
@@ -88,16 +100,20 @@ ouro-v2 models --test --bundle "$B" --json >"$D/samples/models-test.json" 2>/dev
 step "his model answers"
 
 # 8. Off the old engine, if he is on it here. It stays installed.
-if [ -x "$INIT/S99ouro" ] && [ ! -f "$B/state/ouro.db" ]; then
-  python3 "$KIT/keep-talk.py" "$B" || step "what was said in the app stays on the old engine"
+if [ -x "$INIT/S99ouro" ] && { [ ! -f "$CAME" ] || pgrep -f daemon-entry.js >/dev/null; }; then
+  if pgrep -f daemon-entry.js >/dev/null; then python3 "$KIT/keep-talk.py" "$B" || step "what was said in the app stays on the old engine"; fi
+  # His watcher would start the old engine again to hand it a message. However this ends, the watcher goes on.
+  trap '"$INIT/S99housesitter-watch" start >/dev/null 2>&1' EXIT
+  "$INIT/S99housesitter-watch" stop >/dev/null 2>&1 || :
   "$INIT/S99ouro" stop >/dev/null 2>&1 || :
   n=0; while pgrep -f daemon-entry.js >/dev/null && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
   ! pgrep -f daemon-entry.js >/dev/null || stop "the old engine won't stop, so the new one isn't started beside it. Look at $INIT/S99ouro status"
-  cp "$B/agent.json" "$D/agent.json.before-v2"
+  [ -f "$D/agent.json.before-v2" ] || { cp "$B/agent.json" "$D/agent.json.before-v2.new" && mv "$D/agent.json.before-v2.new" "$D/agent.json.before-v2"; }
   step "the old engine has stopped"
 fi
 python3 "$KIT/agent-json-v2.py" "$B/agent.json" "$D/env.sh" "$P/mcp/server.py"
-[ -f "$B/state/ouro.db" ] || ouro-v2 migrate-arc --bundle "$B" --json >"$D/samples/migrate-arc.json" || stop "his records didn't come over: see $D/samples/migrate-arc.json"
+[ -f "$CAME" ] || ouro-v2 migrate-arc --bundle "$B" --json >"$D/samples/migrate-arc.json" || stop "his records didn't come over: see $D/samples/migrate-arc.json. Run this again, or put the old engine back: sh $KIT/way-back.sh"
+: >"$CAME"
 step "his settings and records are ready for ouro-v2"
 
 # 9. What starts him, wakes him and keeps count of the memory.

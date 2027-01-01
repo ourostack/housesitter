@@ -1482,12 +1482,55 @@ class TalkOnV2(PageCase):
         self.until(lambda: self.v2.turns)
         self.assertEqual({k: self.v2.asked[0][1].get(k) for k in ("friend_id", "trust")}, {"friend_id": "f1", "trust": "family"})
         self.v2.approvals = [{"id": "p1", "session_id": page.TALK, "digest": "d1", "title": "Approve `shell`"}, {"id": "p2", "session_id": "another", "digest": "d2", "title": "no"}]
-        self.v2.finish("a" * 32, "", approval={"id": "p1"})
+        self.v2.finish("a" * 32, "", approval={"checkpoint_id": "p1"})
         self.until(lambda: self.told)
         self.assertEqual((self.told, page.conversation()["asks"]), ([("leave", "a" * 32)], [{"id": "p1", "text": "Approve `shell`"}]))
         self.assertEqual(page.say({"ask": "p1", "allow": True})[0], 200)
         self.until(lambda: len(self.told) == 2)
         self.assertEqual((self.v2.decided, self.rows()[-1][:2]), ([("p1", "d1", True)], ("agent", "Done, as you said.")))
+
+    def test_leave_nobody_gave_in_time_ends_the_turn_and_the_next_one_starts(self):
+        page.say({"text": "Restart it", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        self.v2.finish("a" * 32, "", approval={"checkpoint_id": "p1"})  # it ran out before anybody looked: the list is empty
+        self.until(lambda: not page.TALKING)
+        self.assertEqual(self.rows()[-1][:2], ("app", page.ENDS["turn_cancelled"]))
+        page.say({"text": "Is it awake?", "id": "b" * 32})
+        self.until(lambda: "b" * 32 in self.v2.turns)
+
+    def test_a_row_a_power_cut_tore_costs_only_itself(self):
+        page.note("a" * 32, "user_message", text="Hello")
+        with open(os.path.join(page.HOME, "talked.jsonl"), "a") as f:
+            f.write('{"sequence": 2, "turn')
+        page.note("a" * 32, "turn_completed")
+        self.assertEqual([e["type"] for e in page.noted()], ["user_message", "turn_completed"])
+
+    def test_a_turn_that_breaks_on_this_side_still_ends(self):
+        with patch.object(page, "local_friend", side_effect=RuntimeError("odd")), patch.object(page.sys, "stderr", io.StringIO()):
+            page.say({"text": "Hello", "id": "a" * 32})
+            self.until(lambda: self.told)
+        self.assertEqual(self.rows()[-1][:2], ("app", page.ENDS["turn_failed"]))
+
+    def test_back_on_the_old_engine_its_turn_ends_nothing_is_sent_again_and_the_words_stay(self):
+        page.say({"text": "Unlock it", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        with patch.object(page.time, "sleep", lambda _s, real=time.sleep: real(0.02)):
+            os.remove(os.path.join(self.v2.state, "ouro.db"))
+            self.v2.stop()
+            self.v2.turns["a" * 32]["over"].set()
+            self.until(lambda: not page.TALKING)
+        self.assertEqual(page.noted()[-1]["type"], "turn_cancelled")
+        page.note("b" * 32, "user_message", text="Cut off by the move")
+        with patch.object(page, "begin", side_effect=AssertionError("sent again")):
+            page.catch_up(wait=0.01)
+
+        class Old(page.AgentV1):
+            def __init__(self):
+                pass
+
+            def ask(self, method, **_):
+                return {"lastSequence": 1, "events": [{"turnId": "c", "type": "user_message", "occurredAt": "2020-01-01T00:00:00Z", "data": {"text": "Earlier"}}]}
+        self.assertEqual([e["turnId"][0] for e in page.recent(Old())["events"]], ["c", "a", "a", "b"])
 
     def test_while_the_agent_is_down_the_app_hears_so(self):
         self.v2.stop()

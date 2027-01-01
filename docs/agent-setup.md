@@ -18,23 +18,25 @@ It was first done on 2026-11-10 on a GL.iNet Comet RM1 (RM1PE firmware V1.7.1, B
 There is one Housesitter, however many Macs it looks after. Each KVM runs a strand of it, so Housesitter can still see and help a Mac when another KVM is down. Ari chose this on 2026-12-23; before that, this guide gave each KVM an agent of its own. Don't hatch a second agent. From a controller that has both KVMs' keys, once `housesitter adopt attic` is done:
 
 ```sh
-housesitter strand attic --from mini     # bring him to attic's KVM from mini's
-housesitter strand mini                  # move him from the old engine to ouro-v2 where he already lives
+housesitter strand mini                  # first move him from the old engine to ouro-v2 where he already lives
+housesitter strand attic --from mini     # then bring him to attic's KVM from mini's
 ```
 
 Run it again after a stop, and it finishes. `--dry-run` says what it would do. It never touches the sitter, and stops before changing anything when the KVM is short of memory or room, or his model doesn't answer.
 
 **One memory.** Every strand works from the same private repository, and the copies tell each other what they did in small encrypted notes there ([One agent on several machines](https://github.com/ourostack/ouroboros/blob/main/engine/README.md#one-agent-on-several-machines-ouro-v2)). The KVMs never talk to each other directly, so a tailnet policy that keeps them apart can stay.
 
-**One answer.** All strands read the same peer gist. A message goes to the strand on the KVM of the Mac it came from, whose hands reach that Mac. When that KVM has been silent for three minutes, the first of the others takes it. An answer that comes after another strand's is not sent. What the sitter or a Mac's heartbeat says is only ever that KVM's own strand's to see to.
+**One answer.** All strands read the same peer gist. A message goes to the strand on the KVM of the Mac it came from, whose hands reach that Mac. When that KVM has been silent for three minutes, the first of the others takes it, and the strand that was away leaves what was answered meanwhile alone. An answer that comes after another strand's is not sent. What the sitter or a Mac's heartbeat says is only ever that KVM's own strand's to see to.
 
 **What it needs**, measured on a GL-RM1PE on 2026-12-31 with v2-2.0.344 and Opus 5.5: 22 to 27 MB while idle and 35 MB at most during a turn, plus 25 MB for the plugin's tools once they are used, against about 200 MB for the engine before it. On disk, 60 MB for each of two versions, and 20 MB for git. No Node: Desk's own server would take 187 MB, so the cards the app shows come from the plugin's `house_card`.
 
-**What keeps it going.** This firmware has no systemd, so `boot-start.sh`, from root's crontab every minute, starts the agent when it isn't running, has `ouro-v2 mind` restart one that has frozen, and once a day installs the newest release. It restarts him between turns, and goes back a version if the new one won't start. `/etc/init.d/S99ouro-v2 stop` keeps him off until `start`.
+**What keeps it going.** This firmware has no systemd, so `boot-start.sh`, from root's crontab every minute, starts the agent when it isn't running, has `ouro-v2 mind` restart one that has frozen, and once a day installs the newest release. It restarts him between turns, and goes back a version if the new one won't start; that version isn't tried again. `/etc/init.d/S99ouro-v2 stop` keeps him off until `start`.
 
 ### The way back
 
-`sh /userdata/ouro/kit/way-back.sh` on the KVM. Where he was on the old engine, that starts again with the settings it had; it stays installed until somebody removes it. On a KVM he was new on, he is taken off. His memory is kept either way.
+`sh /userdata/ouro/kit/way-back.sh` on the KVM. Where he was on the old engine, that starts again with the settings it had; it stays installed until somebody removes it. On a KVM he was new on, he is taken off. His memory is kept either way, and the app goes on showing what was said.
+
+The old engine doesn't know about other strands, so it would answer what they answer. The script therefore asks for him to be taken off the other KVMs first; `--anyway` goes back at once. For the same reason, move the KVM he lives on before you bring him to a second one.
 
 ### Setting up the pair
 

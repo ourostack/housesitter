@@ -330,9 +330,9 @@ async function addStrand() {
   const reach = (n) => {
     const mac = macConfig(n), address = kvmHost(mac);
     if (!address || !fs.existsSync(sshKeyPath(mac.name))) throw new Refusal('action-failed', `this Mac has no root key or address for ${n}'s KVM. Run this on a Mac that has them, or give this one them: housesitter controller add ${n} <this Mac>`);
-    return { name: mac.name, ssh: sshRunner(mac.name, address, { check: true, run: (c, a, o) => spawnSync(c, a, { ...o, timeout: 15 * 60000 }) }) };
+    return { name: mac.name, host: mac.watch?.by ?? mac.name, ssh: sshRunner(mac.name, address, { check: true, run: (c, a, o) => spawnSync(c, a, { ...o, timeout: 15 * 60000 }) }) };
   };
-  const r = await strand({ ...reach(name), host: name, from: opt.from ? reach(opt.from) : null, dryRun: !!opt['dry-run'], say: json ? undefined : say });
+  const r = await strand({ ...reach(name), from: opt.from ? reach(opt.from) : null, dryRun: !!opt['dry-run'], say: json ? undefined : say });
   if (json) emit(r); else say(`${r.ok ? '✓' : '✗'} ${r.text}`);
   return r.ok ? 0 : 1;
 }

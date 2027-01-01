@@ -366,7 +366,7 @@ class OnV2(PluginCase):
     def doctor(self, cmd, **_):
         self.assertEqual(cmd[:2], ["ouro-v2", "doctor"])  # the old engine is never asked for anything
         copies = [{"name": n, "here": here, "alive": True, "stopped": False} for n, here in self.up.items()]
-        return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"copies": copies}}).encode())
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"copies": copies}}).encode() if self.up else b"")
 
     def message(self, mid, host="aris-mac-mini", age=0):
         self.put_message(IN, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.now - age)) + "-%s.json" % mid,
@@ -421,6 +421,24 @@ class OnV2(PluginCase):
         self.now += 61
         self.w.tick()
         self.assertEqual(self.turns(), [])
+
+    def test_a_kvm_that_comes_back_leaves_alone_what_another_answered_for_it(self):
+        self.message("0000aa07")
+        self.put_message(OUT, "20261231T100000Z-0000bb07.json", {"v": 1, "id": "0000bb07", "at": peer.iso(self.now), "from": "housesitter@studio-kvm", "text": "Fine.", "re": "0000aa07"})
+        self.w.tick()
+        self.assertEqual(self.turns(), [])
+
+    def test_while_it_cannot_tell_who_is_up_a_message_is_kept_not_dropped(self):
+        up, self.up = self.up, {}
+        self.message("0000aa08", host="studio", age=watch.LEFT_SEC + 5)
+        self.w.tick()
+        self.now += 61
+        self.w.tick()
+        self.assertEqual(self.turns(), [])
+        self.up = {"aris-mac-mini-kvm": True}
+        self.now += 61
+        self.w.tick()
+        self.assertEqual(self.turns(), ["peer-0000aa08"])
 
     def test_exactly_one_strand_takes_a_message_from_a_mac_with_no_kvm(self):
         took = []

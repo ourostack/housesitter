@@ -58,7 +58,7 @@ def strands(run=subprocess.run):
     it can't be told, as on the old engine, which runs on one KVM only."""
     try:
         r = run(["ouro-v2", "doctor", "--bundle", os.path.dirname(agent_state().rstrip("/")), "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
-        return {c["name"]: c["here"] for c in json.loads(r.stdout)["data"]["copies"] if c["alive"] and not c["stopped"]}
+        return {c["name"]: c["here"] for c in json.loads(r.stdout)["data"]["copies"] if c.get("alive") and not c.get("stopped")}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
@@ -228,15 +228,19 @@ class Watcher:
     # ---------- the four things it watches ----------
 
     def whose(self, m):
-        """Which strand answers a message: "mine", "another's", or "answered". The one whose cables reach the Mac it came from comes
+        """Which strand answers a message: "mine", "another's", "answered", or "unknown" when who else is up can't be told now. The one whose cables reach the Mac it came from comes
         first; with that KVM down, the first of those that are up."""
         host = str(m.get("from") or "").rpartition("@")[2].lower()
         host = host[:-len(".local")] if host.endswith(".local") else host
-        if not on_v2() or host == env("HOUSESITTER_MAC", "aris-mac-mini").lower():
+        if not on_v2():
             return "mine"
         if m["id"] in peer.answers(peer.messages(peer.get_gist(env("HOUSESITTER_PEER_OUT", peer.H_TO_O))[2])):
-            return "answered"
-        up = strands(self.run) or {}  # when nobody can tell who else is up, that Mac's own KVM has it
+            return "answered"  # also for its own Mac: another had it while this KVM was away
+        if host == env("HOUSESITTER_MAC", "aris-mac-mini").lower():
+            return "mine"
+        up = strands(self.run)
+        if not up:
+            return "unknown"
         first = next((name for name in up if name.lower() == host + "-kvm"), min(up, default=None))
         return "mine" if up.get(first) else "another's"
 
@@ -270,13 +274,14 @@ class Watcher:
                     st["peer_requests"][m["id"]] = None  # never delivered, so no answer is owed
                 continue
             looked = (st.get("peer_left") or {}).get(m["id"], 0)
-            whose = "another's" if self.clock() - looked < 60 else self.whose(m)
+            fresh = self.clock() - looked < 60
+            whose = "looked at just now" if fresh else self.whose(m)
             if whose != "mine":
                 st["peer_requests"].pop(m["id"], None)  # no answer is owed from here
-                if whose == "answered" or sent is not None and self.clock() - sent > LEFT_SEC:
+                if whose == "answered" or whose == "another's" and sent is not None and self.clock() - sent > LEFT_SEC:
                     woken.append(m["id"])
                 else:
-                    left[m["id"]] = looked if self.clock() - looked < 60 else self.clock()
+                    left[m["id"]] = looked if fresh else self.clock()
                 continue
             if self.wake("peer", "message", "peer-%s" % m["id"], "Ouroboros: %s" % m["text"],
                          {"kind": "peer-message", "message": m, "read_with": "peer_inbox", "reply_with": "peer_send with re=%s" % m["id"]}):
