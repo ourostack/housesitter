@@ -6,6 +6,7 @@ No simulator, service, or xcresulttool is started here.
 """
 import json
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -41,10 +42,15 @@ def identifier(owner, method):
 
 
 def context(title):
-    return read_json(title[len(CONTEXT):]) if title.startswith(CONTEXT) else None
+    if not title.startswith(CONTEXT):
+        return None
+    value = read_json(title[len(CONTEXT):])
+    if not isinstance(value, dict) or not isinstance(value.get("job"), str) or not isinstance(value.get("method"), str) or not isinstance(value.get("scenario"), dict):
+        raise ValueError("Malformed native scenario context")
+    return value
 
 
-def log_cases(log, root):
+def log_cases(log, root, allow_unfinished=False):
     cases = []
     current = None
     for line in log.read_text(encoding="utf-8").splitlines():
@@ -67,14 +73,210 @@ def log_cases(log, root):
                     current["contexts"].append(context(title))
                 else:
                     current["activities"].append(title)
-    if current is not None:
+    if current is not None and not allow_unfinished:
         raise ValueError(f"Unfinished native case: {current['method']}")
     return cases
 
 
-def read_cases(root):
+def native_logs(root):
+    known = set(root.rglob("test.log"))
+    return sorted(known | {file for file in root.rglob("*.log") if file not in known and
+                  any(START.match(line) or END.match(line) for line in file.read_text(encoding="utf-8").splitlines())})
+
+
+def fold_capture_scenarios(activities):
+    routes = {
+        "the clock on the house": "house", "the house": "house", "its own work": "house",
+        "what you asked for": "part", "a part's recorded wait": "part",
+        "a Mac": "mac", "controlling a Mac, typing": "mac",
+        "the chat": "chat", "the chat, typing": "chat", "the chat, scrolled up": "chat",
+    }
+    starts = [0] + [index for index, activity in enumerate(activities)
+                    if index and activity["title"] in ("Open bot.ouro.housesitter", "Launch bot.ouro.housesitter")]
+    contexts = {}
+    for start, end in zip(starts, starts[1:] + [len(activities)]):
+        scenario = None
+        for activity in activities[start:end]:
+            match = re.fullmatch(r"(.+), (open|half open), (by day|after dark)", activity["title"])
+            if match and match[1] in routes:
+                current = {"hour": "13" if match[3] == "by day" else "22", "posture": match[2], "route": routes[match[1]]}
+                if scenario is not None and current != scenario:
+                    raise ValueError("Inconsistent actual fold startup/scene context")
+                scenario = current
+        for index in range(start, end):
+            contexts[index] = scenario
+    return contexts
+
+
+def sdk_cases(root):
+    """Read SDK identities from the tests tree, never from requested identifiers or encoded filenames."""
+    folders = ([root] if (root / "tests.json").is_file() else []) + sorted(
+        path.parent for path in root.rglob("tests.json") if path.parent.name == "native-metadata")
+    if len(folders) > 1:
+        raise ValueError("Duplicate SDK metadata for one raw attempt")
+    if not folders:
+        return None
+    folder = folders[0]
+    proof_files = [folder / "tests.json"]
+    tree = read_json(proof_files[0].read_text(encoding="utf-8"))
+    nodes = {}
+
+    def walk_nodes(children):
+        if not isinstance(children, list):
+            raise ValueError("Malformed SDK testNodes/children")
+        for node in children:
+            if not isinstance(node, dict):
+                raise ValueError("Malformed SDK test node")
+            if node.get("nodeType") == "Test Case":
+                method = node.get("nodeIdentifier")
+                seconds = node.get("durationInSeconds")
+                if not isinstance(method, str) or not re.fullmatch(r"\w+/test\w+\(\)", method):
+                    raise ValueError("Malformed SDK test identifier")
+                if method in nodes:
+                    raise ValueError("Duplicate SDK test identifier")
+                if node.get("result") not in ("Passed", "Failed", "Skipped") or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+                    raise ValueError("Malformed SDK test result/duration")
+                nodes[method] = node
+            walk_nodes(node.get("children", []))
+
+    if not isinstance(tree, dict) or "testNodes" not in tree:
+        raise ValueError("Missing SDK testNodes")
+    walk_nodes(tree["testNodes"])
+    files = sorted((folder / "activities").glob("*.json"))
+    indexed = {}
+    index = folder / "index.json"
+    if index.is_file():
+        proof_files.append(index)
+        document = read_json(index.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or not isinstance(document.get("bundle"), str) or not document["bundle"] or not isinstance(document.get("cases"), list):
+            raise ValueError("Malformed SDK metadata index")
+        for entry in document["cases"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("identifier"), str) or not isinstance(entry.get("file"), str):
+                raise ValueError("Malformed SDK activity index entry")
+            path = entry["file"].replace("\\", "/")
+            if not re.fullmatch(r"activities/[^/:\\]+\.json", path) or entry["identifier"] in indexed or path in indexed.values():
+                raise ValueError("Duplicate/unsafe SDK activity index association")
+            indexed[entry["identifier"]] = path
+        if set(indexed.values()) != {file.relative_to(folder).as_posix() for file in files}:
+            raise ValueError("Missing/extra indexed SDK activity files")
     cases = []
+    seen = set()
+    for file in files:
+        document = read_json(file.read_text(encoding="utf-8"))
+        if not isinstance(document, dict):
+            raise ValueError("Malformed SDK activity document")
+        method = document.get("testIdentifier")
+        if not isinstance(method, str) or method not in nodes or method in seen:
+            raise ValueError("Foreign/duplicate SDK activity testIdentifier")
+        if "testName" in document and document["testName"] != method.split("/", 1)[1]:
+            raise ValueError("Inconsistent SDK activity testName/testIdentifier")
+        if index.is_file() and indexed.get(method) != file.relative_to(folder).as_posix():
+            raise ValueError("SDK index/activity identity mismatch")
+        seen.add(method)
+        runs = document.get("testRuns")
+        if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict):
+            raise ValueError("SDK activity must retain exactly one actual run per raw case")
+        titles, attachments = [], []
+        attachment_records, attachment_paths = {}, {}
+
+        def walk_activities(children, path=()):
+            if not isinstance(children, list):
+                raise ValueError("Malformed SDK activities/childActivities")
+            for position, activity in enumerate(children):
+                if not isinstance(activity, dict) or not isinstance(activity.get("title"), str):
+                    raise ValueError("Malformed SDK activity title")
+                titles.append(activity["title"])
+                current_path = path + (position,)
+                values = activity.get("attachments", [])
+                if not isinstance(values, list):
+                    raise ValueError("Malformed SDK activity attachments")
+                for attachment in values:
+                    if not isinstance(attachment, dict) or not isinstance(attachment.get("name"), str) or not attachment["name"] or not isinstance(attachment.get("uuid"), str) or not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", attachment["uuid"]):
+                        raise ValueError("Malformed SDK native attachment identity")
+                    identity = attachment["uuid"]
+                    previous_paths = attachment_paths.get(identity, [])
+                    if previous_paths:
+                        # SDK scene activities repeat their descendants' attachment references.
+                        if attachment_records[identity] != attachment or any(
+                                previous == current_path or not (previous == current_path[:len(previous)] or
+                                                                 current_path == previous[:len(current_path)])
+                                for previous in previous_paths):
+                            raise ValueError("Duplicate/inconsistent SDK native attachment reference")
+                    else:
+                        attachment_records[identity] = attachment
+                        attachments.append({"name": attachment["name"], "type": attachment.get("uniformTypeIdentifier"), "uuid": identity})
+                    attachment_paths.setdefault(identity, []).append(current_path)
+                walk_activities(activity.get("childActivities", []), current_path)
+
+        if "activities" not in runs[0]:
+            raise ValueError("Missing SDK run activities")
+        walk_activities(runs[0]["activities"])
+        if method == "FeelTests/testEveryScreenInEveryFold()":
+            scenarios = fold_capture_scenarios(runs[0]["activities"])
+            for attachment in attachments:
+                if attachment["name"] == "housesitter-native-context.json":
+                    continue
+                scenario = scenarios[attachment_paths[attachment["uuid"]][0][0]]
+                if scenario is None:
+                    raise ValueError("Fold capture has no actual startup/scene context")
+                attachment["scenario"] = scenario
+        contexts = [context(title) for title in titles if title.startswith(CONTEXT)]
+        if len(contexts) > 1 or any(value["method"] != method for value in contexts):
+            raise ValueError("Duplicate/inconsistent SDK scenario method context")
+        node = nodes[method]
+        cases.append({"method": method, "result": {"Passed": "passed", "Failed": "failed", "Skipped": "skipped"}[node["result"]],
+                      "seconds": node["durationInSeconds"], "source": str(file.relative_to(root)),
+                      "contexts": contexts, "activities": [title for title in titles if not title.startswith(CONTEXT)],
+                      "attachments": [dict(attachment) for attachment in attachments if attachment["name"] != "housesitter-native-context.json"],
+                      "sdkAttachments": attachments, "sdkAttachmentReferences": [
+                          {"uuid": identity, "activityPaths": paths} for identity, paths in attachment_paths.items()],
+                      "sdkRun": {key: value for key, value in runs[0].items() if key != "activities"}})
+        proof_files.append(file)
+    if seen != set(nodes):
+        raise ValueError("Missing SDK activity for actual tests tree case")
+    source = folder / "source.json"
+    if source.is_file():
+        provenance = read_json(source.read_text(encoding="utf-8"))
+        if not isinstance(provenance, dict) or type(provenance.get("executed")) is not bool:
+            raise ValueError("Malformed SDK reference provenance")
+        proof_files.append(source)
+    return cases, proof_files
+
+
+def reconcile_cases(primary, secondary, label):
+    if len({case["method"] for case in primary}) != len(primary) or len({case["method"] for case in secondary}) != len(secondary):
+        raise ValueError(f"Duplicate methods between SDK and {label}")
+    if {case["method"] for case in primary} != {case["method"] for case in secondary}:
+        raise ValueError(f"Missing/extra cases between SDK and {label}")
+    for case in primary:
+        other = next(value for value in secondary if value["method"] == case["method"])
+        if case["result"] != other["result"] or case["contexts"] != other["contexts"] or abs(case["seconds"] - other["seconds"]) > 0.01:
+            raise ValueError(f"Inconsistent SDK/{label} result/scenario contexts: {case['method']}")
+        # Compare every recorded action, retaining parameters/targets and the known Feel checks.
+        significant = lambda titles: [title.strip() for title in titles if re.match(r"^(?:Double[ -]tap|Tap|Pinch|Press|Swipe|Type|Rotate|Set device orientation)\b", title, re.I)]
+        checks = lambda titles: [title.strip() for title in titles if title.startswith("Ouro Feel:")]
+        if significant(case["activities"]) != significant(other["activities"]) or checks(case["activities"]) != checks(other["activities"]):
+            raise ValueError(f"Inconsistent SDK/{label} ordered activities: {case['method']}")
+
+
+def read_cases(root, allow_empty=False):
+    cases = []
+    sdk = sdk_cases(root)
     databases = sorted(root.rglob("database.sqlite3"))
+    unreadable = []
+    if sdk is not None:
+        readable = []
+        for database in databases:
+            try:
+                with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+                    connection.execute("SELECT r.rowid,t.identifier,r.result,r.duration FROM TestCaseRuns r JOIN TestCases t ON r.testCase_fk=t.rowid").fetchall()
+            except sqlite3.DatabaseError as error:
+                if not any(message in str(error).lower() for message in ("unsupported", "not supported", "no such table:", "no such column:", "no such collation:")):
+                    raise
+                unreadable.append({"source": str(database.relative_to(root)), "reason": str(error)})
+            else:
+                readable.append(database)
+        databases = readable
     for database in databases:
         bundle = next((parent for parent in database.parents if parent.suffix == ".xcresult"), None)
         native_log = root / (bundle.stem + ".log") if bundle else root / "test.log"
@@ -148,8 +350,34 @@ def read_cases(root):
             if sorted(case["method"] for case in logged) != sorted(database_methods) and native_log.is_file():
                 raise ValueError("Extra/missing native cases between the database and raw log")
     if not databases:
-        for log in sorted(root.rglob("test.log")):
-            cases.extend(log_cases(log, root))
+        for log in native_logs(root):
+            cases.extend(log_cases(log, root, allow_unfinished=allow_empty and sdk is not None and not sdk[0]))
+    if sdk is not None:
+        actual, _ = sdk
+        if databases:
+            reconcile_cases(actual, cases, "database")
+            for case in actual:
+                previous = next(value for value in cases if value["method"] == case["method"])
+                if sorted((item["name"], item["uuid"]) for item in previous["attachments"]) != sorted(
+                        (item["name"], item["uuid"]) for item in case["attachments"]):
+                    raise ValueError("Inconsistent SDK/database native attachments")
+                case["databaseSource"] = previous["source"]
+                case["databaseContexts"] = previous["contexts"]
+                case["logContexts"] = previous.get("logContexts")
+                case["logSource"] = previous.get("logSource")
+        else:
+            logs = native_logs(root)
+            if logs:
+                reconcile_cases(actual, cases, "log")
+                for case in actual:
+                    previous = next(value for value in cases if value["method"] == case["method"])
+                    case["logContexts"] = previous["contexts"]
+                    case["logSource"] = previous["source"]
+        cases = actual
+        for case in cases:
+            case["unreadableDatabases"] = unreadable
+        if not cases and allow_empty:
+            return []
     if not cases:
         raise ValueError("No completed native cases; a no-test retry is not proof")
     return cases
@@ -469,14 +697,27 @@ def artifacts(roots):
     result = []
     physical_files = set()
     for index, root in enumerate(roots):
+        sdk = sdk_cases(root)
+        metadata = {file.resolve() for file in sdk[1]} if sdk is not None else set()
         exported = {}
+        manifest_methods = set()
         for manifest in root.rglob("manifest.json"):
             records = read_json(manifest.read_text(encoding="utf-8"))
             if not isinstance(records, list):
                 raise ValueError(f"Malformed exported attachment manifest: {manifest.name}")
             for record in records:
+                if not isinstance(record, dict) or not isinstance(record.get("attachments"), list):
+                    raise ValueError("Malformed exported attachment association")
+                method = record.get("testIdentifier", record.get("testName"))
+                if sdk is not None and method not in {case["method"] for case in sdk[0]}:
+                    raise ValueError("Exported attachment has foreign SDK method")
+                if sdk is not None and method in manifest_methods:
+                    raise ValueError("Duplicate SDK manifest method association")
+                manifest_methods.add(method)
                 for attachment in record["attachments"]:
-                    filename = attachment["exportedFileName"]
+                    if not isinstance(attachment, dict) or not isinstance(attachment.get("suggestedHumanReadableName"), str):
+                        raise ValueError("Malformed exported native attachment")
+                    filename = attachment.get("exportedFileName")
                     if not isinstance(filename, str) or Path(filename).name != filename or filename in (".", ".."):
                         raise ValueError("Exported attachment must have one relative filename")
                     file = manifest.parent / filename
@@ -487,13 +728,28 @@ def artifacts(roots):
                     group = re.search(r"_\d+_([0-9A-F-]{36})(?=\.)", attachment["suggestedHumanReadableName"])
                     exported[file.resolve()] = {
                         "name": re.sub(r"_\d+_[0-9A-F-]{36}(?=\.)", "", attachment["suggestedHumanReadableName"]),
-                        "method": record.get("testIdentifier", record.get("testName")),
+                        "method": method,
                         "group": group[1] if group else None,
                     }
+        if sdk is not None:
+            clean = lambda name: re.sub(r"_\d+_[0-9A-F-]{36}(?=\.)", "", name)
+            expected = []
+            for case in sdk[0]:
+                for attachment in case["sdkAttachments"]:
+                    name = clean(attachment["name"])
+                    # SDK screenshot names can omit the PNG extension added by its export manifest.
+                    if not any(item["method"] == case["method"] and item["name"] == name for item in exported.values()) and any(
+                            item["method"] == case["method"] and item["name"] == name + ".png" for item in exported.values()):
+                        name += ".png"
+                    expected.append((case["method"], name))
+            expected.sort()
+            actual = sorted((item["method"], item["name"]) for item in exported.values())
+            if actual != expected:
+                raise ValueError("Missing/extra/inconsistent SDK native attachment exports")
         for file in sorted(root.rglob("*")):
             if not file.is_file() or file.suffix.lower() not in (".png", ".mp4", ".json", ".txt"):
                 continue
-            if file.name == "manifest.json":
+            if file.name == "manifest.json" or file.resolve() in metadata:
                 continue
             if file.resolve() in physical_files:
                 raise ValueError(f"Duplicate physical recording across roots: {file.name}")
@@ -528,8 +784,82 @@ def artifacts(roots):
 def read(job, roots):
     if not roots or any(not root.is_dir() for root in roots):
         raise ValueError("Every recording/attachment directory must exist")
-    return {"job": job, "cases": read_cases(roots[0]), "artifacts": artifacts(roots),
+    sdk = sdk_cases(roots[0])
+    metadata = [{"path": str(file.relative_to(roots[0])), "root": 0, "bytes": file.stat().st_size,
+                 "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "jsonContent": read_json(file.read_text(encoding="utf-8"))}
+                for file in sdk[1]] if sdk is not None else []
+    logs = [{"path": str(file.relative_to(roots[0])), "bytes": file.stat().st_size,
+             "sha256": hashlib.sha256(file.read_bytes()).hexdigest()} for file in native_logs(roots[0])]
+    cases = read_cases(roots[0], allow_empty=True)
+    files = artifacts(roots)
+    if sdk is not None:
+        for case in cases:
+            for attachment in case["attachments"]:
+                name = re.sub(r"_\d+_[0-9A-F-]{36}(?=\.)", "", attachment["name"])
+                if attachment["type"] is None and any(
+                        artifact["method"] == case["method"] and artifact["name"] in (name, name + ".png") and
+                        artifact["validation"] == "png-decoded" for artifact in files):
+                    attachment["type"] = "public.png"
+    return {"job": job, "cases": cases, "artifacts": files,
+            "sdkMetadata": metadata, "rawLogs": logs,
             "note": "Raw attempt. Supply hosted duration, producer and owned shutdown evidence before verification."}
+
+
+def original_fold_summary(recording, root):
+    """Compact identity/content digests retain every actual native capture, not a guessed inventory."""
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    provenance = read_json((root / "source.json").read_text(encoding="utf-8"))
+    if provenance.get("executed") is not False or provenance.get("family") != "fold" or provenance.get("run") != 53109688256:
+        raise ValueError("Original fold summary requires its retained read-only SDK provenance")
+    summary = {"schema": 1, "originalRun": provenance["run"], "exportRun": 53147384136, "executed": False, "cases": []}
+    for case in recording["cases"]:
+        exports = [artifact for artifact in recording["artifacts"] if artifact["method"] == case["method"]]
+        groups = {}
+        for artifact in exports:
+            groups.setdefault(artifact["group"], []).append(artifact)
+        for group, values in groups.items():
+            if group is None or len(values) != 2:
+                raise ValueError("Original fold capture lacks distinct JSON/text identities")
+            documents = [artifact for artifact in values if artifact["name"].endswith(".json")]
+            texts = [artifact for artifact in values if artifact["name"].endswith(".txt")]
+            if len(documents) != 1 or len(texts) != 1:
+                raise ValueError("Original fold capture lacks one JSON/text pair")
+            content = documents[0]["jsonContent"]
+            if content.get("passed") is not True or texts[0]["textContent"].splitlines()[0] != f"PASS {content['check']}: {content['summary']}":
+                raise ValueError("Original fold capture has inconsistent/failed JSON/text content")
+        gestures = [title for title in case["activities"] if re.match(
+            r"^(Double[ -]tap|Tap|Pinch|Press|Swipe|Type|Rotate|Set device orientation)\b", title, re.I)]
+        projected = [{key: artifact[key] for key in ("name", "method", "group", "bytes", "sha256")} for artifact in exports]
+        entry = {"method": case["method"], "result": case["result"], "seconds": case["seconds"],
+                 "activitySha256": hashlib.sha256((root / case["source"]).read_bytes()).hexdigest(),
+                 "gestureCount": len(gestures), "gestureSha256": digest(gestures),
+                 "attachmentSha256": digest(case["sdkAttachments"]), "exportSha256": digest(projected),
+                 "nativeAttachments": len(case["sdkAttachments"]),
+                 "nativeReferences": sum(len(value["activityPaths"]) for value in case["sdkAttachmentReferences"]),
+                 "partitions": []}
+        scenarios = {}
+        for attachment in case["sdkAttachments"]:
+            scenario = attachment["scenario"]
+            key = (scenario["hour"], scenario["posture"], scenario["route"])
+            scenarios.setdefault(key, []).append(attachment)
+        for (hour, posture, route), attachments in scenarios.items():
+            capture_groups = {re.search(r"_\d+_([0-9A-F-]{36})(?=\.)", attachment["name"])[1] for attachment in attachments}
+            selected = [artifact for artifact in exports if artifact["group"] in capture_groups]
+            checks = {}
+            for artifact in selected:
+                if artifact["name"].endswith(".json"):
+                    check = artifact["jsonContent"]["check"]
+                    checks[check] = checks.get(check, 0) + 1
+            if len(selected) != len(attachments) or len(selected) != sum(checks.values()) * 2:
+                raise ValueError("Original fold scenario missing/extra native captures")
+            entry["partitions"].append({"hour": hour, "posture": posture, "route": route, "captures": checks,
+                                        "attachmentSha256": digest(attachments),
+                                        "exportSha256": digest([{key: artifact[key] for key in ("name", "method", "group", "bytes", "sha256")}
+                                                                for artifact in selected])})
+        summary["cases"].append(entry)
+    return summary
 
 
 if __name__ == "__main__":
