@@ -127,10 +127,12 @@ class Hands(Socket):
 
 class Video(Socket):
     """kvmd-media, with one frame: a key frame every second."""
+    screen = "screen.h264"
+
     def handle(self):
         self.open()
         self.send(0x81, b'{"event_type": "media", "event": {"video": {"h264": {}}}}')
-        with open(os.path.join(ROOT, "test", "screen.h264"), "rb") as f:
+        with open(os.path.join(ROOT, "test", self.screen), "rb") as f:
             frame = b"\x01\x01" + f.read()
         try:
             while True:
@@ -217,8 +219,20 @@ page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "
 
 
 
+class GarageVideo(Video):
+    """Another Mac's screen, so a test can tell the two apart. Encoded as screen.h264 is, with B-frames declared, or a browser draws it
+    two seconds sooner and the web page's rows change while it still loads."""
+    screen = "screen-garage.h264"
+
+
+GARAGE_VIDEO = listen("garage", GarageVideo)
+
+
 class Garage(page.Handler):
     """The other KVM, at an address of its own that this page reaches as it would one on the tailnet."""
+    def relay(self, path, *more):
+        return super().relay(GARAGE_VIDEO if path == page.VIDEO else path, *more)
+
     def seen(self, owner):
         return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], housesitter="Housesitter")]}
 
