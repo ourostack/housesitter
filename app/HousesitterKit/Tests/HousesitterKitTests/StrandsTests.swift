@@ -200,7 +200,7 @@ import Testing
         let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         let id = UUID().uuidString.lowercased()
         for strand in [a, b] {
-            _ = try await strand.kvm.ask("/api/talk", ["text": "slowly count the Macs", "id": UUID().uuidString.lowercased()], as: Nothing.self)
+            _ = try await strand.kvm.ask("/api/talk", ["text": "slowly count the Macs", "id": UUID().uuidString.lowercased(), "moves": true], as: Nothing.self)
             _ = try await strand.kvm.ask("/api/talk", ["text": "on both", "id": id, "moves": true], as: Nothing.self)
             strand.unplug()
         }

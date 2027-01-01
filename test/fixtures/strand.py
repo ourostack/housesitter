@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
@@ -80,6 +81,19 @@ class Daemon(socketserver.StreamRequestHandler):
                 self.note("turn_completed", p["turnId"])
 
 
+def reply(text):
+    """What the model behind a real ouro-v2 says."""
+    text = text.rsplit("</turn_context>\n", 1)[-1]
+    words = page.about_and_words(text)[1]
+    with WRITING:
+        JOURNAL.append({"type": "user_message", "data": {"text": text}})
+        page.save("journal.json", JOURNAL)
+    if "slowly" in words:
+        threading.Event().wait()
+    time.sleep(0.5)
+    return "%s answers: %s" % (name, words)
+
+
 class Socket(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
@@ -107,6 +121,9 @@ def unless_broken(answer):
     def do(self):
         if os.path.exists(os.path.join(home, "broken")):
             return self.send_error(502)
+        if engine and os.path.exists(os.path.join(home, "down")) and not engine.stdin.closed:
+            engine.stdin.close()
+            engine.wait()
         if self.command == "GET" and self.path.startswith("/api/talk"):
             time.sleep(page.load("slow", 0))
         answer(self)
@@ -114,8 +131,15 @@ def unless_broken(answer):
 
 
 page.Handler.do_GET, page.Handler.do_POST = unless_broken(page.Handler.do_GET), unless_broken(page.Handler.do_POST)
-page.AGENT_SOCKET = os.path.join(tempfile.mkdtemp(dir="/tmp"), "agent")  # a socket's address must be short
-threading.Thread(target=Socket(page.AGENT_SOCKET, Daemon).serve_forever, daemon=True).start()
+engine = None
+if os.environ.get("OURO_V2"):
+    import real_v2
+    boot = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True).stdout.strip()
+    page.boot_id = lambda: boot
+    engine = real_v2.start(os.environ["OURO_V2"], home, page.AGENTS, reply, boot)
+else:
+    page.AGENT_SOCKET = os.path.join(tempfile.mkdtemp(dir="/tmp"), "agent")  # a socket's address must be short
+    threading.Thread(target=Socket(page.AGENT_SOCKET, Daemon).serve_forever, daemon=True).start()
 server = page.serve(page.load("port.json", 0))
 page.save("port.json", server.server_address[1])
 page.wake()
