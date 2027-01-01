@@ -1,6 +1,6 @@
 // housesitter restart-copilot --disk-prune: below 80% nothing happens; above it only safe classes are pruned, and a
 // worktree that a session uses, a process has open, or that changed in the last day is never removed, whatever its name.
-import './setup.mjs';
+import { sandbox } from './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -65,7 +65,9 @@ function fake(over = {}) {
     thin: (x) => { log.thinned = (log.thinned || []); log.thinned.push(x); free += 10 * GIB; return true; },
     ledger: (r) => { log.ledger = (log.ledger || []); log.ledger.push(r); },
     breakdown: () => over.breakdown || null,
-    sessionRows: async () => ({ archived: over.archived || [], live: new Set(over.live || []), known: new Set([...(over.live || []), ...(over.archived || []), ...(over.listed || [])]) }),
+    sessionRows: async () => ({ archived: over.archived || [], filesArchived: new Set((over.archived || []).filter((id) => !(over.live || []).includes(id))), live: new Set(over.live || []), known: new Set([...(over.live || []), ...(over.archived || []), ...(over.listed || [])]), running: new Set(), auto: new Set() }),
+    scratchHeld: () => null,
+    openFresh: (p) => d.open(p),
     // Shepherd's compressHistory, as a fake: 5:1 on the history it is given, and a refusal for the ids in over.compressFails.
     compress: async (id, { dryRun }) => {
       if (over.compressFails?.includes(id)) return { id, ok: false, before: null, after: null, why: 'refused' };
@@ -1072,6 +1074,190 @@ test('retention: a dry run removes nothing and a session without files/ is skipp
   const r = await pass({ dry_run: true }, d);
   assert.deepEqual(log.cache, []);
   assert.equal(r.reclaimedBytes, 2 * GIB);
+});
+
+function archivedFilesFixture(t) {
+  const home = path.join(sandbox, `archive-files-2091-${t.name.replace(/[^a-z0-9]/gi, '-')}`);
+  const copilot = path.join(home, '.copilot');
+  fs.mkdirSync(copilot, { recursive: true });
+  const dbFile = path.join(copilot, 'data.db'), db = new DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE sessions (id TEXT, archived_at TEXT, is_running INT);
+    CREATE TABLE workspaces (session_id TEXT, archived_at TEXT, worktree_id TEXT);
+    CREATE TABLE session_automations (session_id TEXT, owner_session_id TEXT);
+    CREATE TABLE worktrees (id TEXT, path TEXT);
+    CREATE TABLE reusable_worktree_pool (path TEXT);`);
+  t.after(() => db.close());
+  t.mock.method(childProcess, 'execFile', (cmd, args, opts, callback) => {
+    assert.equal(cmd, '/usr/bin/sqlite3');
+    assert.equal(args.at(-2), dbFile);
+    try { callback(null, JSON.stringify(db.prepare(args.at(-1)).all()), ''); }
+    catch (e) { callback(e, '', e.message); }
+  });
+  let findFailure = false;
+  t.mock.method(childProcess, 'spawnSync', (cmd, args) => {
+    if (cmd === '/usr/bin/du') return { status: 0, stdout: '65536\tfixture\n' };
+    if (cmd !== '/usr/bin/find') return { status: 1, stdout: '', error: new Error('fixture refuses host commands') };
+    if (findFailure) return { status: 1, stdout: '' };
+    const cutoff = Date.now() - Number(args[2].slice(1)) * (args[1] === '-mtime' ? DAY : 60000);
+    const todo = [args[0]];
+    while (todo.length) {
+      const p = todo.pop(), st = fs.lstatSync(p);
+      if (st.mtimeMs > cutoff) return { status: 0, stdout: `${p}\n` };
+      if (st.isDirectory()) todo.push(...fs.readdirSync(p).map((n) => path.join(p, n)));
+    }
+    return { status: 0, stdout: '' };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const real = realDiskDeps({ home, state: path.join(home, 'state'), openFresh: () => false });
+  let next = 0;
+  const age = (dir, at = new Date(Date.now() - 20 * DAY)) => {
+    for (const n of fs.readdirSync(dir)) {
+      const p = path.join(dir, n);
+      if (fs.lstatSync(p).isDirectory()) age(p, at);
+      else fs.utimesSync(p, at, at);
+    }
+    fs.utimesSync(dir, at, at);
+  };
+  const make = ({ sessionArchive = null, workspaceArchive = undefined, running = 0 } = {}) => {
+    const id = `00000000-0000-0000-0000-${String(++next).padStart(12, '0')}`;
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(id, sessionArchive, running);
+    if (workspaceArchive !== undefined) db.prepare('INSERT INTO workspaces VALUES (?, ?, NULL)').run(id, workspaceArchive);
+    const dir = path.join(copilot, 'session-state', id), files = path.join(dir, 'files');
+    fs.mkdirSync(files, { recursive: true });
+    for (const name of ['files/note.txt', 'events.jsonl', 'session.db', 'images/one.png', 'checkpoints/one.json']) {
+      const p = path.join(dir, ...name.split('/'));
+      fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, `synthetic ${name}`);
+    }
+    age(dir);
+    return { id, dir, files };
+  };
+  const run = async ({ dry = false, idle = false, low = false, change, overrides = {} } = {}) => {
+    const f = fake({ freeGib: low ? 1 : 600 });
+    Object.assign(f.d, {
+      now: Date.now, load: real.load, sessionRows: real.sessionRows, archivedScratch: real.archivedScratch,
+      idleSessionScratch: real.idleSessionScratch, oldSessions: real.oldSessions, deadSessions: real.deadSessions,
+      liveSessions: real.liveSessions, scratchHeld: real.scratchHeld, quietFor: real.quietFor,
+      openFresh: real.openFresh,
+      remove: (p) => {
+        f.log.cache.push(p);
+        if (path.basename(p) === 'files') fs.renameSync(p, path.join(home, `removed-${path.basename(path.dirname(p))}`));
+      },
+      size: (p) => { change?.(p); return GIB; },
+    }, overrides);
+    if (idle) {
+      let first = true;
+      f.d.sessionRows = async () => {
+        const rows = await real.sessionRows();
+        if (first && rows) { first = false; return { ...rows, filesArchived: new Set() }; }
+        return rows;
+      };
+    }
+    await real.load();
+    const transcript = [];
+    const result = await pass({ force: true, dry_run: dry }, f.d, (line) => transcript.push(line));
+    return { ...f, result, transcript };
+  };
+  return { home, db, real, make, age, run, failFind: () => { findFailure = true; } };
+}
+
+test('archive files 2091: both archive sources, mixed workspaces and unarchive transitions retain restore data', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const project = q.make({ workspaceArchive: archived }), standalone = q.make({ sessionArchive: archived });
+  const both = q.make({ sessionArchive: archived, workspaceArchive: archived });
+  const live = q.make(), mixed = q.make({ workspaceArchive: archived }), activeWorkspace = q.make({ sessionArchive: archived, workspaceArchive: null });
+  q.db.prepare('INSERT INTO workspaces VALUES (?, NULL, NULL)').run(mixed.id);
+  let r = await q.run({ dry: true, low: true });
+  assert.equal(r.result.reclaimedBytes, 3 * GIB);
+  assert.deepEqual(r.log.cache, []);
+  assert.ok(r.transcript.some((s) => s.includes(`would remove files/ of archived session ${project.id.slice(0, 8)}`)));
+  q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(project.id);
+  q.db.prepare('UPDATE sessions SET archived_at = NULL WHERE id = ?').run(standalone.id);
+  r = await q.run({ dry: true, low: true });
+  assert.equal(r.result.reclaimedBytes, GIB, 'unarchiving either source cancels files eligibility');
+  q.db.prepare('UPDATE workspaces SET archived_at = ? WHERE session_id = ?').run(archived, project.id);
+  q.db.prepare('UPDATE sessions SET archived_at = ? WHERE id = ?').run(archived, standalone.id);
+  r = await q.run({ low: true });
+  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, both.files].sort());
+  assert.deepEqual(q.real.deadSessions(), [], 'all listed archives are excluded from files-and-images removal');
+  for (const s of [project, standalone, both, live, mixed, activeWorkspace]) {
+    for (const name of ['events.jsonl', 'session.db', 'images/one.png', 'checkpoints/one.json']) {
+      assert.equal(fs.readFileSync(path.join(s.dir, ...name.split('/')), 'utf8'), `synthetic ${name}`);
+    }
+  }
+  assert.ok(fs.existsSync(live.files) && fs.existsSync(mixed.files) && fs.existsSync(activeWorkspace.files));
+});
+
+test('archive files 2091: both stages keep running, automated, open, recent, locked and embedded unpushed work', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  for (const idle of [false, true]) {
+    const running = q.make({ workspaceArchive: archived, running: 1 });
+    const automated = q.make({ workspaceArchive: archived }), owner = q.make({ workspaceArchive: archived });
+    q.db.prepare('INSERT INTO session_automations VALUES (?, ?)').run(automated.id, owner.id);
+    const open = q.make({ workspaceArchive: archived }), recent = q.make({ workspaceArchive: archived });
+    fs.utimesSync(path.join(recent.files, 'note.txt'), new Date(), new Date());
+    const locked = q.make({ workspaceArchive: archived });
+    fs.writeFileSync(path.join(locked.dir, `inuse.${process.pid}.lock`), '');
+    q.age(locked.dir);
+    const checkout = q.make({ workspaceArchive: archived });
+    const git = path.join(checkout.files, 'a', 'b', 'c', 'd', 'e', 'repo', '.git');
+    fs.mkdirSync(path.join(git, 'refs', 'heads'), { recursive: true });
+    fs.writeFileSync(path.join(git, 'HEAD'), 'ref: refs/heads/unpushed\n');
+    fs.writeFileSync(path.join(git, 'refs', 'heads', 'unpushed'), 'a'.repeat(40));
+    q.age(checkout.dir);
+    const linked = q.make({ sessionArchive: archived });
+    fs.writeFileSync(path.join(linked.files, '.git'), 'gitdir: synthetic-absent-checkout');
+    q.age(linked.dir);
+    const r = await q.run({ idle, low: true, overrides: { openFresh: (p) => p === open.files } });
+    assert.deepEqual(r.log.cache, [], `no removal through ${idle ? 'idle' : 'archived'} stage`);
+    for (const s of [running, automated, owner, open, recent, locked, checkout, linked]) assert.ok(fs.existsSync(s.files));
+  }
+});
+
+test('archive files 2091: either unreadable table or safeguard fails closed through every removal path', async (t) => {
+  const q = archivedFilesFixture(t);
+  const s = q.make({ workspaceArchive: '2026-12-01T00:00:00Z' });
+  for (const idle of [false, true]) {
+    for (const overrides of [
+      { openFresh: () => null },
+      { openFresh: () => { throw new Error('unreadable open files'); } },
+      { scratchHeld: () => 'checkout state unreadable' },
+      { quietFor: () => NaN },
+    ]) {
+      const r = await q.run({ idle, low: true, overrides });
+      assert.deepEqual(r.log.cache, []);
+    }
+  }
+  q.failFind();
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'nonzero find exit is not quiet');
+  for (const table of ['sessions', 'workspaces', 'session_automations']) {
+    q.db.exec(`ALTER TABLE ${table} RENAME TO saved_${table}`);
+    for (const dry of [false, true]) {
+      const r = await q.run({ dry, low: true });
+      assert.deepEqual(r.log.cache, [], `${table} unreadable retains files, images and whole session`);
+      assert.equal(r.result.reclaimedBytes, 0);
+    }
+    q.db.exec(`ALTER TABLE saved_${table} RENAME TO ${table}`);
+  }
+  assert.ok(fs.existsSync(s.files));
+});
+
+test('archive files 2091: both stages recheck archive, running, automation and checkout after sizing', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z';
+  for (const idle of [false, true]) {
+    for (const kind of ['unarchive', 'running', 'automation', 'checkout']) {
+      const s = q.make({ workspaceArchive: archive });
+      const r = await q.run({ idle, change: (p) => {
+        if (p !== s.files) return;
+        if (kind === 'unarchive') q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(s.id);
+        if (kind === 'running') q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+        if (kind === 'automation') q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(s.id);
+        if (kind === 'checkout') { fs.writeFileSync(path.join(s.files, '.git'), 'gitdir: synthetic'); q.age(s.dir); }
+      } });
+      assert.deepEqual(r.log.cache, [], `${kind} changed after enumeration, before ${idle ? 'idle' : 'archived'} removal`);
+      assert.ok(fs.existsSync(s.files));
+    }
+  }
 });
 
 test('retention: old gh cache entries go and fresh ones stay (the dep lists only old ones)', async () => {
