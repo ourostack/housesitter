@@ -127,5 +127,5 @@ until ouro-v2 status --bundle "$B" --json 2>/dev/null | python3 -c 'import json,
   n=$((n + 1)); [ $n -lt 60 ] || stop "he started and can't answer: ouro-v2 status --bundle $B. To put the old engine back: sh $KIT/way-back.sh --anyway"
   sleep 2
 done
-"$INIT/S99housesitter-samples" start; "$INIT/S99housesitter-watch" restart
+"$INIT/S99housesitter-samples" stop; "$INIT/S99housesitter-samples" start; "$INIT/S99housesitter-watch" restart
 echo "✓ Housesitter lives on $MAC's KVM: $(ouro-v2 --version), $(free_kb) kB of memory free"
