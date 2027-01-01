@@ -706,10 +706,11 @@ private extension XCUIElementQuery {
         let draft = words.value as? String ?? ""
         XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
         XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
-        words.tap()
+        // words.tap() touches the first letter's edge, which rightly puts the caret before it.
+        words.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -5, dy: -5)).tap()
         words.typeText("How far is it, in full?")
         let sent = try XCTUnwrap(words.value as? String)
-        XCTAssertTrue(sent.contains(draft) && sent.contains("How far is it, in full?"), "the complete part and your question stay together")
+        XCTAssertEqual(sent, draft + "How far is it, in full?", "your question comes after the part it is about")
         let before = try await conversation()
         picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()
