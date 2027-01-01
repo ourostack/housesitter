@@ -438,13 +438,35 @@ class OnV2(PluginCase):
         self.message("0000aa10", host="studio")  # the inbox changes, with the answered one still in it
         self.assertEqual(self.w.tick()["agent"]["pending"], 0)
 
-    def test_one_already_counted_as_waiting_is_cleared_by_another_strands_answer(self):
+    def answer(self, mid):
+        self.put_message(OUT, "20261231T100000Z-%s.json" % mid[::-1], {"v": 1, "id": mid[::-1], "at": peer.iso(self.now), "from": "housesitter@studio-kvm", "text": "Fine.", "re": mid})
+
+    def test_one_waiting_here_is_cleared_by_another_strands_answer_with_the_inbox_unchanged(self):
         self.message("0000aa11")
         self.assertEqual(self.w.tick()["agent"]["pending"], 1)
-        self.put_message(OUT, "20261231T100000Z-0000bb11.json", {"v": 1, "id": "0000bb11", "at": peer.iso(self.now), "from": "housesitter@studio-kvm", "text": "Fine.", "re": "0000aa11"})
-        self.message("0000aa12", host="studio")
-        self.now += 61
+        self.now += 31
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.answer("0000aa11")
+        self.now += 31
         self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+
+    def test_reading_the_inbox_here_takes_nothing_over_and_drops_nothing(self):
+        self.message("0000aa13", host="studio")
+        self.w.tick()
+        peer.inbox()
+        self.now += 31
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+        del self.up["studio-kvm"]  # its KVM went quiet before it answered
+        self.now += 61
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.assertEqual(self.turns(), ["peer-0000aa13"])
+
+    def test_a_message_he_read_himself_wakes_him_no_second_time(self):
+        self.message("0000aa14")
+        peer.inbox()
+        self.w.tick()
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.assertEqual(self.turns(), [])
 
     def test_while_it_cannot_tell_who_is_up_a_message_is_kept_not_dropped(self):
         up, self.up = self.up, {}

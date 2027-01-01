@@ -245,6 +245,24 @@ class Watcher:
         return "mine" if up.get(first) else "another's"
 
     def watch_peer(self, st):
+        self.take_messages(st)
+        if on_v2():
+            self.answered_elsewhere(st)
+
+    def answered_elsewhere(self, st):
+        """A message that waits here may have had another strand's answer, which only the out gist shows."""
+        owed = sorted(mid for mid, at in st["peer_requests"].items() if at is not None)
+        known = st.get("peer_answers") or {}
+        if not owed:
+            return
+        status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_OUT", peer.H_TO_O), known.get("etag") if known.get("owed") == owed else None)
+        if status == 304:
+            return
+        given = peer.answers(peer.messages(gist))
+        st["peer_requests"].update({mid: None for mid in owed if mid in given})
+        st["peer_answers"] = {"owed": owed, "etag": etag}
+
+    def take_messages(self, st):
         checked = int(self.clock() * 1000)
         status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_IN", peer.O_TO_H), st.get("peer_etag") if "agent" in st else None)
         requests = st.setdefault("peer_requests", {})
@@ -252,23 +270,19 @@ class Watcher:
         if status == 304:
             return
         messages = peer.messages(gist)
-        woken = peer.read_json(self.woken_path, [])
-        woken = woken if isinstance(woken, list) else []
         # Keep answered IDs while the message is still in the inbox. Reading or waking isn't an answer.
         current = {m["id"] for m in messages if not m.get("re") and isinstance(m["id"], str)
                    and not m["text"].startswith("[planned drill: ")}
         st["peer_requests"] = {mid: at for mid, at in requests.items() if at is not None or mid in current}
         for mid in current:
             st["peer_requests"].setdefault(mid, checked)
-        if on_v2() and any(at is not None and mid in woken for mid, at in st["peer_requests"].items()):
-            # Handled here or left to another strand, and still without an answer as far as this one knows: another may have given it.
-            given = peer.answers(peer.messages(peer.get_gist(env("HOUSESITTER_PEER_OUT", peer.H_TO_O))[2]))
-            st["peer_requests"] = {mid: None if mid in given else at for mid, at in st["peer_requests"].items()}
         read = set(peer.read_json(os.path.join(self.dir, "peer-seen.json"), []) or [])
+        woken = peer.read_json(self.woken_path, [])
+        woken = woken if isinstance(woken, list) else []
         missed = False
         left = {}
         for m in messages:
-            if m["id"] in woken or m["id"] in read:
+            if m["id"] in woken or m["id"] in read and not on_v2():
                 continue
             sent = peer.parse_iso(m.get("at"))
             if sent is not None and self.clock() - sent > PEER_STALE_SEC:
@@ -288,6 +302,9 @@ class Watcher:
                         st["peer_requests"][m["id"]] = None  # kept, or the next look at the inbox would count it as waiting here
                 else:
                     left[m["id"]] = looked if fresh else self.clock()
+                continue
+            if m["id"] in read and not looked:  # he read it himself; one left to another strand he may have read long ago
+                woken.append(m["id"])
                 continue
             if self.wake("peer", "message", "peer-%s" % m["id"], "Ouroboros: %s" % m["text"],
                          {"kind": "peer-message", "message": m, "read_with": "peer_inbox", "reply_with": "peer_send with re=%s" % m["id"]}):
