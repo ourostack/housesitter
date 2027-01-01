@@ -168,6 +168,23 @@ import Testing
         #expect(fleet.macs.map(\.word) == ["Up"], "what was last seen stays")
     }
 
+    /// On a slow first open the first round alone can outlast ``Fleet/patience`` (a CI run took 15.1 s, #2135): still connecting. Asked
+    /// again and silent still, it can't be reached.
+    @Test func aFirstTryLongerThanPatienceIsStillConnecting() async throws {
+        actor Slow { var first = true; func once() -> Bool { defer { first = false }; return first } }
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString)), slow = Slow()
+        store.set(["http://127.0.0.1:9"], forKey: "kvms")
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
+        let fleet = Fleet(store: store) {
+            if await slow.once() { try? await Task.sleep(for: .seconds(Fleet.patience + 1)) }
+            return []
+        }
+        await fleet.refresh()
+        #expect(fleet.reachedAny == nil && fleet.macs.map(\.lost) == [false], "one try")
+        await fleet.refresh()
+        #expect(fleet.reachedAny == false && fleet.macs.map(\.lost) == [true], "two")
+    }
+
     @Test func readsHousesittersOwnWorkAndNeverLosesTheMacsOverIt() throws {
         let read = { (own: String) in try JSONDecoder().decode(Fleet.Answer.self, from: Data(#"{"macs":[{"name":"A","word":"Up","tone":"good"}],"own_work":\#(own)}"#.utf8)) }
         let desk = try read(#"{"now":{"text":"Tidying the attic","why":null,"since":1000},"past":[{"text":"Fixed the gate","why":"It squeaked.","at":1000}]}"#).desk
