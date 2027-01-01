@@ -69,6 +69,49 @@ async function open(t, options, config = {}) {
 const until = async (what) => { for (;;) { const got = await what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } };
 const EVIL = { origin: 'https://evil.example', 'x-forwarded-host': 'kvm.example.ts.net' };
 
+test('a native fixture exits after real result export, and fails on missing or malformed results', {
+  skip: process.platform === 'win32',
+  timeout: 20000,
+}, async (t) => {
+  for (const kind of ['exported', 'malformed', 'missing']) {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'native-fixture-'));
+    const results = path.join(temp, 'results');
+    fs.mkdirSync(results);
+    const page = spawn('python3', ['scripts/page-sample.py', '0'], {
+      cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env, GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted',
+        GITHUB_REPOSITORY: 'synthetic/app', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_JOB: 'phone', GITHUB_SHA: '1'.repeat(40), RUNNER_TEMP: temp,
+        UDID: '00000000-0000-0000-0000-000000000001',
+        HOUSESITTER_FIXTURE_RESULTS: results, HOUSESITTER_FIXTURE_SECONDS: '2',
+      },
+    });
+    const exited = once(page, 'exit');
+    t.after(() => { if (page.exitCode === null && page.signalCode === null) page.kill(); });
+    let stderr = '';
+    page.stderr.on('data', (data) => { stderr += data; });
+    const ready = await Promise.race([
+      once(page.stdout, 'data'),
+      exited.then(([code]) => { throw new Error(`fixture ended before listening (${code}): ${stderr}`); }),
+    ]);
+    assert.match(String(ready[0]).trim(), /^http:\/\/127\.0\.0\.1:\d+$/);
+    if (kind !== 'missing') {
+      const metadata = path.join(results, 'native-metadata');
+      fs.mkdirSync(metadata);
+      fs.writeFileSync(path.join(metadata, 'index.json'), kind === 'exported' ? '{"cases":[]}' : '{"cases":42}');
+    }
+    const [code] = await exited;
+    const proof = JSON.parse(stderr.split('\n').find((line) => line.startsWith('Native fixture: ')).slice('Native fixture: '.length));
+    assert.equal(proof.pid, page.pid);
+    assert.equal(proof.context.GITHUB_JOB, 'phone');
+    assert.equal(proof.udid, '00000000-0000-0000-0000-000000000001');
+    assert.ok(proof.completed_at >= proof.started_at);
+    assert.equal(proof.status, kind === 'exported' ? 'stopped' : 'failed');
+    assert.equal(code === 0, kind === 'exported');
+  }
+});
+
 test('the sample says how long ago the app asked for its Macs, for a UI test that finds none', async (t) => {
   const { ask } = await open(t);
   assert.equal((await ask('/sample/asked')).macs_asked_for_seconds_ago, null);
