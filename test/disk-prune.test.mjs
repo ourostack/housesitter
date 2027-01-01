@@ -1233,11 +1233,36 @@ test('archive files 2091: safe mode takes files/ of a session archived on its wo
   assert.deepEqual(r.result.keeps['idle session scratch'], { 'the app still lists it': 1, 'the session is running': 1, 'the session has an automation': 1, 'it holds a bare git repository': 1 });
   for (const [name, content] of project.restoreFiles) assert.deepEqual(fs.readFileSync(path.join(project.dir, ...name.split('/'))), content);
   assert.equal(fs.readFileSync(path.join(target, 'kept.txt'), 'utf8'), 'kept');
-  const late = q.make({ workspaceArchive: archived });
-  const spent = fake({});
-  Object.assign(spent.d, { sessionRows: q.real.sessionRows, idleSessionScratch: () => [late] });
-  await pass({ force: true, t: { safeMode: true, scratchFilesBudget: -1 } }, spent.d);
-  assert.deepEqual(spent.log.cache, [], 'a spent budget leaves the rest for the next pass');
+  const behind = q.make({ workspaceArchive: archived }), real = path.join(q.home, 'moved-session');
+  fs.renameSync(behind.dir, real); fs.symlinkSync(real, behind.dir);
+  fs.utimesSync(path.join(real, 'files', 'note.txt'), new Date(), new Date());
+  fs.utimesSync(path.join(real, 'files'), new Date(NOW - 10 * DAY), new Date(NOW - 10 * DAY));
+  assert.deepEqual((await q.run({ safe: true, overrides: { ...only, quietFor: () => Infinity } })).log.cache, [], 'a linked session folder hides what changed behind it, so it stays');
+});
+
+test('archive files 2091: a spent budget stops a files/ stage, and the next pass goes on from there', async () => {
+  for (const safeMode of [true, false]) {
+    const ids = ['a', 'b', 'c'], at = (id) => ({ id, dir: `/s/${id}`, files: `/s/${id}/files` });
+    const { d, log } = fake({ freeGib: 600 });
+    const archived = { archived: ids, filesArchived: new Set(ids), live: new Set(), known: new Set(ids), running: new Set(), auto: new Set() };
+    const looked = [];
+    Object.assign(d, { sessionRows: async () => archived, archivedScratch: at, idleSessionScratch: () => ids.map(at), scratchHeld: (s) => { looked.push(s.id); return s.id === 'a' ? 'it holds a git checkout' : null; }, quietFor: () => Infinity, openFresh: () => false });
+    const go = (ms) => pass({ force: true, t: { safeMode, scratchFilesBudget: ms } }, d);
+    await go(-1);
+    assert.deepEqual([looked, log.cache], [[], []], 'no time, nothing touched');
+    const real = Date.now; let clock = real();
+    try {
+      Date.now = () => clock;
+      const held = d.scratchHeld; d.scratchHeld = (s) => { clock += 10; return held(s); };
+      await go(5);
+      assert.deepEqual(log.cache, [], 'the one that has to stay used the whole turn');
+      d.scratchHeld = held;
+      looked.length = 0;
+      await go(1000);
+      assert.equal(looked[0], 'b', 'the next pass starts behind it');
+      assert.deepEqual(log.cache, ['/s/b/files', '/s/c/files']);
+    } finally { Date.now = real; }
+  }
 });
 
 test('archive files 2091: both stages keep running, automated, open, recent, locked and embedded unpushed work', async (t) => {
@@ -1256,7 +1281,7 @@ test('archive files 2091: both stages keep running, automated, open, recent, loc
     const checkout = q.make({ workspaceArchive: archived });
     const repo = path.join(checkout.files, 'a', 'b', 'c', 'd', 'e', 'repo');
     fs.mkdirSync(repo, { recursive: true });
-    const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd: repo, encoding: 'utf8', timeout: 10000, stdio: 'pipe' });
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd: repo, encoding: 'utf8', timeout: 120000, stdio: 'pipe' });
     git('init', '-q');
     fs.writeFileSync(path.join(repo, 'unpublished.txt'), 'synthetic work');
     git('add', 'unpublished.txt'); git('commit', '-qm', 'Synthetic unpublished work');
