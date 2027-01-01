@@ -367,7 +367,8 @@ extension DuoTests {
 extension DuoTests {
     /// Open like a book the house stays, and only the Mac beside it becomes another: its window moves or fades into the next.
     func testTheMacBesideTheHouseMovesOnToTheNext() throws {
-        // A busy Mac can be too slow to film it, so then it goes again from the start.
+        // GitHub's Mac draws an open Duo about every 0.08 s, too slowly for the check to name a hard cut: it says it can't tell when it saw
+        // no picture between the two Macs. A fade shows one, so it goes again from the start and fails when three films have none.
         for take in 1...3 {
             let hinge = try shutDuo(), app = XCUIApplication()
             app.launchEnvironment = OuroFeel.injectedRecorderEnvironment ?? [:]
@@ -382,9 +383,9 @@ extension DuoTests {
             feel.expect(moved)
             XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 20), "the other Mac didn't open, so nothing was checked")
             if moved.measures["too slow to tell"] == 0 { return }
-            print("take \(take) was too slow to judge")
+            print("take \(take) had no picture between the two Macs")
         }
-        XCTFail("too slow to judge three times, so nothing was checked")
+        XCTFail("no picture between the two Macs in three films: a hard cut, or a Mac too slow to film a fade")
     }
 
     func testHousesOnTheFoldingPhone() throws {
