@@ -34,7 +34,9 @@ jobs:
           PROBE_RELEASE: ${{ runner.temp }}/2072-installed/lib/node_modules/@ouro.bot/housesitter
           PROBE_EVIDENCE: ${{ runner.temp }}/2072-evidence
           HOME: ${{ runner.temp }}/2072-home
-        run: node scripts/probe-2072-hygiene.mjs | tee "$RUNNER_TEMP/2072-evidence/hygiene.log"
+        run: |
+          set -o pipefail
+          node scripts/probe-2072-hygiene.mjs 2>&1 | tee "$RUNNER_TEMP/2072-evidence/hygiene.log"
       - name: Observe first-use command guidance without a device
         if: always()
         run: |
@@ -51,7 +53,9 @@ jobs:
           PROBE_RELEASE: ${{ runner.temp }}/2072-installed/lib/node_modules/@ouro.bot/housesitter
           PROBE_EVIDENCE: ${{ runner.temp }}/2072-evidence
           HOME: ${{ runner.temp }}/2072-home
-        run: node scripts/probe-2072-guidance.mjs | tee "$RUNNER_TEMP/2072-evidence/guidance.log"
+        run: |
+          set -o pipefail
+          node scripts/probe-2072-guidance.mjs 2>&1 | tee "$RUNNER_TEMP/2072-evidence/guidance.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,14 +92,18 @@ jobs:
           PROBE_RELEASE: ${{ runner.temp }}/2072-installed/lib/node_modules/@ouro.bot/housesitter
           PROBE_EVIDENCE: ${{ runner.temp }}/2072-evidence
           HOME: ${{ runner.temp }}/2072-home
-        run: python3 scripts/probe-2072-page.py | tee "$RUNNER_TEMP/2072-evidence/page.log"
+        run: |
+          set -o pipefail
+          python3 scripts/probe-2072-page.py 2>&1 | tee "$RUNNER_TEMP/2072-evidence/page.log"
       - name: Preview new and existing fictional schedules without running or loading them
         if: always()
         env:
           PROBE_RELEASE: ${{ runner.temp }}/2072-installed/lib/node_modules/@ouro.bot/housesitter
           PROBE_EVIDENCE: ${{ runner.temp }}/2072-evidence
           HOME: ${{ runner.temp }}/2072-home
-        run: node scripts/probe-2072-guidance.mjs | tee "$RUNNER_TEMP/2072-evidence/guidance.log"
+        run: |
+          set -o pipefail
+          node scripts/probe-2072-guidance.mjs 2>&1 | tee "$RUNNER_TEMP/2072-evidence/guidance.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

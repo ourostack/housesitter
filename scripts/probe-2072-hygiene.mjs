@@ -8,9 +8,10 @@ const output = process.env.PROBE_EVIDENCE;
 const { hygiene, HYGIENE, realHygieneDeps } = await import(pathToFileURL(path.join(release, 'src', 'worktree-hygiene.mjs')));
 fs.mkdirSync(output, { recursive: true });
 const observations = [];
+let sequence = 0;
 const env = { ...process.env, GIT_AUTHOR_NAME: 'Fictional evaluator', GIT_AUTHOR_EMAIL: 'evaluator@example.invalid', GIT_COMMITTER_NAME: 'Fictional evaluator', GIT_COMMITTER_EMAIL: 'evaluator@example.invalid' };
 function git(cwd, args) {
-  return spawnSync('git', args, { cwd, encoding: 'utf8', env, timeout: 10000 });
+  return spawnSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', ...args], { cwd, encoding: 'utf8', env, timeout: 10000 });
 }
 function checked(cwd, ...args) {
   const result = git(cwd, args);
@@ -18,7 +19,7 @@ function checked(cwd, ...args) {
   return result.stdout.trim();
 }
 function fixture(name, count = 2) {
-  const root = path.join(output, name);
+  const root = path.join(output, `f${sequence++}`);
   const repo = path.join(root, 'code', 'fixture');
   const origin = path.join(root, 'origin.git');
   fs.mkdirSync(repo, { recursive: true });
@@ -80,7 +81,7 @@ for (const scenario of ['merged', 'closed', 'open', 'fork', 'dirty', 'active', '
     git: (cwd, args) => args[0] === 'remote' ? { status: 0, stdout: 'origin\thttps://github.com/fiction/repository.git (fetch)' } : git(cwd, args),
     hung: new Set(), gitCommon: () => path.join(f.repo, '.git'), fetch: () => {},
     runGh: args => { requests.push(args.filter(a => /^q\d+=/.test(a)).length); return answer(args, f, scenario); },
-    canon: p => path.resolve(p), q: async sql => scenario === 'active' && sql.includes('JOIN workspaces') ? [{ p: targets[0].dir, sid: 'fictional-active' }] : [],
+    canon: p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p), q: async sql => scenario === 'active' && sql.includes('JOIN workspaces') ? [{ p: targets[0].dir, sid: 'fictional-active' }] : [],
     open: () => false, quietSince: () => true, dirty: cwd => Boolean(checked(cwd, 'status', '--porcelain')),
     protectedDirect: () => null, size: () => 0, drains: () => new Set(),
     remove: (repo, dir) => git(repo, ['worktree', 'remove', dir]).status === 0,
@@ -88,7 +89,7 @@ for (const scenario of ['merged', 'closed', 'open', 'fork', 'dirty', 'active', '
   };
   for (let pass = 0; pass < (scenario === 'poison' ? 3 : 1); pass++) {
     const deps = realHygieneDeps(options);
-    Object.assign(deps, { cwdHeld: () => false, log: row => removals.push({ why: row.why, sha: row.sha }) });
+    Object.assign(deps, { prs: () => [], cwdHeld: () => false, log: row => removals.push({ why: row.why, sha: row.sha }) });
     await hygiene(HYGIENE, deps, { now: Date.now() + 86400000, dry: false, out: line => lines.push(String(line).split(f.root).join('<fictional-fixture>')) });
   }
   const retained = targets.filter(t => fs.existsSync(t.dir)).map(t => path.basename(t.dir));

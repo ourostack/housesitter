@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 const release = process.env.PROBE_RELEASE, output = process.env.PROBE_EVIDENCE;
 const { buildDoctor, renderDoctor } = await import(pathToFileURL(path.join(release, 'src', 'doctor.mjs')));
 const now = Date.parse('2027-01-01T00:00:00Z');
-const status = { v: 1, at: now, state: 'healthy', since: now, password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0 }, boot: { init: 'busybox', cron_heal: false }, streamer_forever: false, obs: {}, budgets: {}, recent: [] };
+const status = { v: 1, at: now, state: 'healthy', since: now, password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0 }, boot: { init: 'busybox', cron_heal: false }, streamer_forever: false, obs: {}, budgets: { unlock_since_desktop: [0, 2], unlock_hour: [0, 3], unlock_hour_frees_at: now + 600000, cycles_day: [0, 3], blocked: null }, recent: [] };
 const results = [];
 for (const [scenario, sit] of [['discovered-no-device', { status }], ['unconfigured-no-device', { reading: { state: 'unconfigured', next: 'housesitter doctor studio' }, errors: ['no sitter address'] }]]) {
   const model = buildDoctor({ name: 'studio', mac: { kvm: { endpoints: [] } }, kvm: { error: 'no route' }, sit, access: [{ where: 'this Mac', rootKey: 'no', password: 'no' }], alerts: { install: true }, now });
