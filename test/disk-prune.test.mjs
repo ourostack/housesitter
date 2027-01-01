@@ -1532,14 +1532,17 @@ test('standalone Cargo targets go wherever agents keep work, and nothing beside 
     const idle = [target('home-target'), target('scratch', 'top-target'), target('scratch', 'job', 'target'), target('scratch', 'job', 'target-main'), target('code', 'job', 'target'), target('.local', 'state', 'tool', 'work', 'target')];
     const beside = ['notes.md', 'run.sh', 'results/out.json'].map((n) => { const p = at('scratch', 'job', n); f.put(p); return p; });
     const recent = target('scratch', 'recent', 'target'); f.put(path.join(recent, 'debug', 'new'));
-    const open = target('scratch', 'open', 'target'), launchd = target('scratch', 'launchd', 'target'), shell = target('scratch', 'shell', 'target');
+    const open = target('scratch', 'open', 'target'), launchd = target('scratch', 'launchd', 'target'), fromJobs = ['shell', 'quoted', 'dir', 'up/deep', 'cd', 'env'].map((n) => target('scratch', n, 'target'));
     const job = (name, ...args) => f.put(at('Library', 'LaunchAgents', `${name}.plist`), `<plist><dict><key>ProgramArguments</key><array>${args.map((a) => `<string>${a}</string>`).join('')}</array><key>StartInterval</key><integer>3600</integer></dict></plist>`);
-    job('direct', path.join(launchd, 'release', 'daemon')); job('shell', '/bin/sh', '-c', 'cd / &amp;&amp; exec $HOME/scratch/shell/target/release/daemon');
+    job('home', '/usr/bin/true', '~'); job('direct', path.join(launchd, 'release', 'daemon')); for (const [name, command] of Object.entries({
+      shell: 'cd / &amp;&amp; exec $HOME/scratch/shell/target/release/daemon', quoted: 'exec &quot;$HOME&quot;/scratch/quoted/target/release/daemon', dir: 'cd ~/scratch/dir; ./run.sh',
+      up: 'cd ~/scratch/up &amp;&amp; ./deep/target/release/daemon', cd: 'cd ~/scratch/cd/target &amp;&amp; ./release/daemon', env: 'CARGO_TARGET_DIR=$HOME/scratch/env/target cargo run',
+    })) job(name, '/bin/sh', '-c', command);
     const crates = at('scratch', 'job', 'cargo-home', 'registry'); f.put(path.join(crates, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(crates, 'src', 'a.rs')); f.age(crates);
     const shared = target('scratch', 'shared-target'); f.put(at('.cargo', 'config.toml'), `[build]\ntarget-dir = "${shared}"\n`);
     const venv = at('scratch', 'job', 'venv'); f.put(path.join(venv, 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55'); f.put(path.join(venv, 'pyvenv.cfg')); f.age(venv);
     f.put(at('scratch', 'clone', '.git', 'HEAD'));
-    const stay = [recent, open, launchd, shell, crates, shared, venv, target('scratch', 'clone', 'target-main'), target('Documents', 'target'), target('scratch', 'AgentBundles', 'target'), ...beside];
+    const stay = [recent, open, launchd, ...fromJobs, crates, shared, venv, target('scratch', 'clone', 'target-main'), target('Documents', 'target'), target('scratch', 'AgentBundles', 'target'), ...beside];
     const linked = target('scratch', 'linked-target'), checkout = at('scratch', 'holder'); f.put(path.join(checkout, '.git', 'HEAD')); f.put(path.join(checkout, 'Cargo.toml')); fs.symlinkSync(linked, path.join(checkout, 'target'));
     const real = realDiskDeps({ home: f.home, state: at('st'), laneRoots: [], sharedTmp: at('tmp') });
     const { sweepBuildOutput } = await import('../src/disk-prune.mjs'), kept = new Map();
@@ -1547,9 +1550,9 @@ test('standalone Cargo targets go wherever agents keep work, and nothing beside 
     assert.deepEqual(r.removed.map((x) => x.dir).sort(), idle.sort());
     for (const p of idle) assert.ok(!fs.existsSync(p), p);
     for (const p of [...stay, linked]) assert.ok(fs.existsSync(p), p);
-    assert.match(kept.get(recent), /changed within/); assert.match(kept.get(open), /has it open/); assert.match(kept.get(launchd), /launchd/); assert.match(kept.get(shell), /launchd/);
+    assert.match(kept.get(recent), /changed within/); assert.match(kept.get(open), /has it open/); assert.match(kept.get(launchd), /launchd/); for (const d of fromJobs) assert.match(kept.get(d) || '', /launchd/, d);
     assert.equal(kept.get(linked), 'git does not ignore it', 'judged as the build of the checkout that links to it');
-    target('scratch', 'again', 'target'); f.put(at('.git', 'HEAD'));
+    target('scratch', 'again', 'target'); target('home-target'); target('code', 'again-target'); f.put(at('.git', 'HEAD'));
     assert.deepEqual(real.buildOutputs().filter((x) => x.standalone), [], 'with home itself a checkout, each of them is inside one');
   } finally { f.done(); }
 });

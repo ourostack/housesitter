@@ -2309,15 +2309,27 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     }
     return out;
   };
-  // The text of every launchd job, for the folders one names a path inside, also in a shell command: a build it runs from.
+  // The text of every launchd job, shell commands in it included, with home written out.
   const jobTexts = () => colimaJobDirs.flatMap((dir) => {
     let names; try { names = fs.readdirSync(dir); } catch { return []; }
     return names.filter((n) => n.endsWith('.plist')).map((n) => { try { return fs.readFileSync(path.join(dir, n), 'utf8'); } catch { return ''; } });
   }).map((text) => {
-    const plain = text.replaceAll('&amp;', '&').replace(/(?:\$HOME|\$\{HOME\}|~)\//g, `${home}/`);
-    return [plain, ...[...plain.matchAll(/<string>(\/[^<]+)<\/string>/g)].map((m) => `${canon(m[1])}<`)].join('\n');
+    const plain = text.replace(/&quot;|&apos;|["']/g, '').replaceAll('&amp;', '&').replace(/\$HOME\b|\$\{HOME\}|~(?=[/\s<;&])/g, () => home);
+    return [plain, ...[...plain.matchAll(/<string>(\/[^<]+)<\/string>/g)].map((m) => canon(m[1]))].join('\n');
   });
-  const jobNamesInside = (d) => { jobs ||= jobTexts(); return jobs.some((text) => text.includes(`${d}/`) || text.includes(`${d}<`)); };
+  // Whether a launchd job runs from a build that stands alone. Such a build has no checkout to protect it, and nothing holds it open between
+  // two runs of the job. The job may name it or a path in it, or go to a folder above it and name the rest. `alone`: one that only goes
+  // to the folder it is in counts too, since a script there may run it; not home, which many jobs name.
+  const jobRunsFrom = (dir, { alone = false } = {}) => {
+    jobs ||= jobTexts();
+    const names = (text, p, end) => { for (let i = text.indexOf(p); i >= 0; i = text.indexOf(p, i + 1)) if (end.test(text[i + p.length] ?? '\n')) return true; return false; };
+    const at = /[/<\s;&|):]/, exact = /[<\s;&|):]/;
+    return [...new Set([dir, canon(dir)])].some((d) => jobs.some((text) => {
+      if (names(text, d, at) || (alone && path.dirname(d) !== canon(home) && path.dirname(d) !== home && names(text, path.dirname(d), exact))) return true;
+      for (let up = path.dirname(d); up !== '/'; up = path.dirname(up)) if (text.includes(`${path.relative(up, d)}/`) && names(text, up, exact)) return true;
+      return false;
+    }));
+  };
   const load_protected = () => {
     if (protectedPaths) return;
     protectedPaths = [path.join(home, 'code', 'housesitter'), ...(extraProtected || [])];
@@ -2436,9 +2448,10 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       }
       const partial = Date.now() >= until;
       const shared = sharedCargoTarget(home); // `trimSharedBuilds` has it
-      const single = [...standaloneCargoTargetsIn(code), ...alone.filter((dir) => canon(dir) !== shared).map((dir) => ({ dir, checkout: null, standalone: true }))], loose = new Set(single.map((s) => canon(s.dir)));
-      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(loose.has(canon(b.dir)) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
-      for (const s of single) add(partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
+      const single = [...(checkoutOf(path.join(code, 'x')) ? [] : standaloneCargoTargetsIn(code)), ...alone.filter((dir) => canon(dir) !== shared).map((dir) => ({ dir, checkout: null, standalone: true }))], loose = new Set(single.map((s) => canon(s.dir)));
+      const JOB = 'launchd or Housesitter runs from it';
+      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) { if (jobRunsFrom(b.dir)) b.keep ||= JOB; add(loose.has(canon(b.dir)) ? { ...b, loose: true } : b); } // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
+      for (const s of single) add(jobRunsFrom(s.dir, { alone: true }) ? { ...s, keep: JOB } : partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
       return out;
     },
     trimSharedBuilds: (o) => { const dir = sharedCargoTarget(home); return dir && !PROTECTED_PATH.test(dir) && !HELD.test(dir) ? { dir, ...trimSharedCargoTarget(dir, o) } : null; },
@@ -2591,8 +2604,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const rd = canon(d);
       return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || (gitCommon(d) ? protectedPaths.find((p) => gitCommon(d) === gitCommon(p)) : null) || null;
     },
-    // Narrower than protectedBy: only the folder launchd or Housesitter runs from, or one that holds what a launchd job names, not every worktree of its repository.
-    protectedDirect: (d) => { load_protected(); const rd = canon(d); return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || (jobNamesInside(d) || jobNamesInside(rd) ? d : null); },
+    // Narrower than protectedBy: only the folder launchd or Housesitter runs from, not every worktree of its repository.
+    protectedDirect: (d) => { load_protected(); const rd = canon(d); return protectedPaths.find((p) => d === p || d.startsWith(`${p}/`) || rd === p || rd.startsWith(`${p}/`)) || null; },
     // Why a session using this worktree must keep its folder: running, an automation (or owner of one), or a drain target.
     sessionPin: (d) => {
       if (!idleKnown || !appRows) return 'session state unknown';
