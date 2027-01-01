@@ -7,7 +7,7 @@ import struct
 import subprocess
 import sys
 import unittest
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 import zlib
@@ -32,6 +32,119 @@ def indexed_png(width, height, depth, palette, scanlines, interlace=0):
 
 def mp4_atom(kind, body):
     return struct.pack(">I4s", 8 + len(body), kind) + body
+
+
+def owned_ledger(uid="12345678-1234-4234-8234-123456789abc"):
+    return {"context": {"GITHUB_REPOSITORY": "ourostack/housesitter", "GITHUB_RUN_ID": "1",
+                        "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "native", "GITHUB_SHA": "a" * 40},
+            "name": "sdk-simulator", "created": [{"udid": uid, "device": "device", "runtime": "runtime"}],
+            "shutdown": [{"udid": uid, "before": {"udid": uid.upper(), "state": "Booted"},
+                          "after": {"udid": uid.upper(), "state": "Shutdown"}}], "errors": []}
+
+
+class NativeOwnershipTests(unittest.TestCase):
+    def test_full_sdk_root_keeps_ordered_retry_metadata_paths_and_distinct_actual_devices(self):
+        root = Path("recordings")
+        expected = reader["native_expected"]("duo-chat")
+        method = expected["expected"][0]["method"]
+        uids = ["12345678-1234-4234-8234-123456789abc", "87654321-1234-4234-8234-123456789abc"]
+        leaves = [root / "first", root / "second"]
+        bodies = []
+        for index, uid in enumerate(uids):
+            bodies.append({"job": expected["id"], "cases": [{"method": method, "result": "failed" if index == 0 else "passed",
+                "deviceId": uid, "contexts": [{"job": expected["id"], "method": method, "scenario": expected["scenario"]}],
+                "source": "native-metadata/activities/0000.json"}], "artifacts": [], "rawLogs": [], "ownedLedgers": [],
+                "sdkMetadata": [{"path": "native-metadata/index.json", "jsonContent": {"bundle": "/runner/feel/feel.xcresult"}},
+                                {"path": "native-metadata/activities/0000.json", "jsonContent": {
+                                    "testRuns": [{"activities": [{"startTime": 100 + index}]}]}}]})
+        actual_read = reader["read"]
+        def read_attempt(job, roots):
+            return json.loads(json.dumps(bodies[leaves.index(roots[0])]))
+        with patch.object(Path, "is_dir", return_value=True), patch.object(Path, "glob", return_value=iter([])), \
+                patch.dict(actual_read.__globals__, {"sdk_folders": lambda _: [leaf / "native-metadata" for leaf in leaves],
+                    "read": read_attempt, "read_owned_ledgers": lambda _: [], "native_logs": lambda _: []}):
+            result = actual_read(expected["id"], [root])
+        self.assertEqual([attempt["executionStartedAt"] for attempt in result["attempts"]], [100, 101])
+        self.assertEqual(result["attempts"][1]["sdkMetadata"][0]["path"], str(Path("second") / "native-metadata" / "index.json"))
+        self.assertEqual(result["attempts"][0]["cases"][0]["source"], str(Path("first") / "native-metadata" / "activities" / "0000.json"))
+        self.assertEqual(len(reader["recorded_native_groups"](result)), 2)
+
+    def test_actual_creation_snapshot_identity_and_all_observations_are_required(self):
+        ledger = owned_ledger()
+        ledger["shutdown"].append(json.loads(json.dumps(ledger["shutdown"][0])))
+        self.assertEqual(set(reader["validate_owned_ledger"](ledger, bind_environment=False)),
+                         {ledger["created"][0]["udid"]})
+        mutations = [
+            lambda value: value["created"].append(value["created"][0]),
+            lambda value: value["created"][0].update(runtime=""),
+            lambda value: value.update(shutdown=[]),
+            lambda value: value["shutdown"][0]["after"].update(state="Booted"),
+            lambda value: value["shutdown"][0]["before"].update(state="Unknown"),
+            lambda value: value["shutdown"][0]["after"].update(udid="87654321-1234-4234-8234-123456789abc"),
+            lambda value: value["shutdown"][0].update(udid="87654321-1234-4234-8234-123456789abc"),
+            lambda value: value["shutdown"][0]["after"].update(runtimeIdentifier="foreign"),
+            lambda value: value.update(errors=["failed stop"]),
+            lambda value: value["context"].update(GITHUB_RUN_ATTEMPT="01"),
+        ]
+        for mutate in mutations:
+            invalid = json.loads(json.dumps(ledger))
+            mutate(invalid)
+            with self.subTest(ledger=invalid), self.assertRaisesRegex(ValueError, "Owned shutdown"):
+                reader["validate_owned_ledger"](invalid, bind_environment=False)
+        with self.assertRaisesRegex(ValueError, "ownership context"):
+            reader["validate_owned_ledger"]({"owned": True, "shutdown": "verified-owned"})
+
+    def test_collector_binds_source_run_attempt_not_its_different_job(self):
+        ledger = owned_ledger()
+        environment = dict(ledger["context"], GITHUB_JOB="evidence")
+        with patch.dict("os.environ", environment):
+            reader["validate_owned_ledger"](ledger)
+            for key in ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"):
+                foreign = json.loads(json.dumps(ledger))
+                foreign["context"][key] = {"GITHUB_REPOSITORY": "foreign/repo", "GITHUB_SHA": "b" * 40}.get(key, "2")
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "collector"):
+                    reader["validate_owned_ledger"](foreign)
+
+    def test_malformed_and_failed_ledgers_are_raw_diagnostics_never_human_attachments(self):
+        root = Path("recordings")
+        file = root / "sdk-simulator.owned.json"
+        failed = owned_ledger()
+        failed["errors"] = ["actual failed observation"]
+        for body in (b"not-json", b"\xff", json.dumps(failed).encode()):
+            with self.subTest(body=body), patch.object(Path, "rglob", lambda _, pattern: iter(
+                    [] if pattern == "manifest.json" else [file])), \
+                    patch.object(Path, "is_file", lambda value: value == file), \
+                    patch.object(Path, "read_bytes", return_value=body):
+                envelopes = reader["read_owned_ledgers"]([root])
+                self.assertEqual(reader["artifacts"]([root]), [])
+            self.assertEqual(len(envelopes), 1)
+            self.assertTrue(envelopes[0]["diagnostics"])
+            self.assertEqual(envelopes[0]["bytes"], len(body))
+            self.assertEqual(envelopes[0]["sha256"], hashlib.sha256(body).hexdigest())
+            retained = (bytes.fromhex(envelopes[0]["rawHex"]) if "rawHex" in envelopes[0]
+                        else envelopes[0]["textContent"].encode("utf-8"))
+            self.assertEqual(retained, body)
+
+    def test_exact_sdk_copy_role_is_collected_raw_without_becoming_human_evidence(self):
+        root = Path("recordings")
+        file = root / "simulator-owned.json"
+        ledger = owned_ledger()
+        ledger["name"] = "ouro-duo-tour"
+        ledger["context"]["GITHUB_JOB"] = "duo-tour"
+        body = json.dumps(ledger).encode()
+        with patch.dict("os.environ", dict(ledger["context"], GITHUB_JOB="evidence")), \
+                patch.object(Path, "rglob", lambda _, pattern: iter([] if pattern in ("manifest.json", "*.owned.json") else [file])), \
+                patch.object(Path, "is_file", lambda value: value == file), patch.object(Path, "read_bytes", return_value=body):
+            records = reader["read_owned_ledgers"]([root])
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["path"], "simulator-owned.json")
+            self.assertEqual(records[0]["diagnostics"], [])
+            self.assertEqual(reader["artifacts"]([root]), [])
+            ledger["context"]["GITHUB_RUN_ID"] = "2"
+            with patch.object(Path, "read_bytes", return_value=json.dumps(ledger).encode()):
+                self.assertTrue(reader["read_owned_ledgers"]([root])[0]["diagnostics"])
+        self.assertFalse(reader["owned_filename"]("renamed-owned.json", ledger))
+        self.assertFalse(reader["owned_filename"]("shots/simulator-owned.json", ledger))
 
 
 def structured_movie(sample=b"\x00\x00\x00\x02\x65\x00", terminator=b""):
@@ -98,7 +211,7 @@ class NativeContentTests(unittest.TestCase):
             def files(_self, pattern):
                 return iter([] if pattern == "manifest.json" else [file])
             with self.subTest(name=name, data=data), patch.object(Path, "rglob", files), \
-                    patch.object(Path, "is_file", return_value=True), patch.object(Path, "read_bytes", return_value=data), \
+                    patch.object(Path, "is_file", lambda path: path == file), patch.object(Path, "read_bytes", return_value=data), \
                     self.assertRaises((ValueError, UnicodeDecodeError)):
                 reader["artifacts"]([root])
 
@@ -110,7 +223,7 @@ class NativeContentTests(unittest.TestCase):
             return iter([] if pattern == "manifest.json" else bodies)
         def read(file):
             return bodies[file]
-        with patch.object(Path, "rglob", files), patch.object(Path, "is_file", return_value=True), \
+        with patch.object(Path, "rglob", files), patch.object(Path, "is_file", lambda path: path in bodies), \
                 patch.object(Path, "read_bytes", read):
             artifacts = reader["artifacts"]([root])
         self.assertEqual(len(artifacts), 3)
@@ -125,7 +238,7 @@ class NativeContentTests(unittest.TestCase):
         file = root / "capture.png"
         def files(_self, pattern):
             return iter([] if pattern == "manifest.json" else [file])
-        with patch.object(Path, "rglob", files), patch.object(Path, "is_file", return_value=True), \
+        with patch.object(Path, "rglob", files), patch.object(Path, "is_file", lambda path: path == file), \
                 patch.object(Path, "read_bytes", return_value=synthetic_png()), \
                 self.assertRaisesRegex(ValueError, "Duplicate physical recording"):
             reader["artifacts"]([root, root])
@@ -137,7 +250,7 @@ class NativeContentTests(unittest.TestCase):
         records = [{"testIdentifier": "FeelTests/testEveryScreen()", "attachments": [attachment, attachment]}]
         def files(_self, pattern):
             return iter([manifest] if pattern == "manifest.json" else [])
-        with patch.object(Path, "rglob", files), patch.object(Path, "is_file", return_value=True), \
+        with patch.object(Path, "rglob", files), patch.object(Path, "is_file", lambda path: path.name in ("manifest.json", "check.json")), \
                 patch.object(Path, "read_text", return_value=json.dumps(records)), \
                 self.assertRaisesRegex(ValueError, "Duplicate exported attachment identity"):
             reader["artifacts"]([root])
@@ -147,7 +260,7 @@ class NativeContextTests(unittest.TestCase):
     method = "FeelTests/testEveryScreen()"
     context = {"job": "feel-screens-13", "method": method, "scenario": {"hour": "13"}}
 
-    def read(self, logged_contexts, result="passed", extra=""):
+    def read(self, logged_contexts, result="passed", extra="", database_activities=(), log_activities=(), other_logs=None):
         connection = sqlite3.connect(":memory:")
         connection.executescript("""
 CREATE TABLE TestCases(identifier TEXT);
@@ -160,16 +273,22 @@ INSERT INTO Activities VALUES (NULL,1,'case root',0);
 """)
         connection.execute("INSERT INTO Activities VALUES (1,NULL,?,1)",
                            (reader["CONTEXT"] + json.dumps(self.context),))
+        for index, title in enumerate(database_activities):
+            connection.execute("INSERT INTO Activities VALUES (1,NULL,?,?)", (title, index + 2))
         log = "Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' started.\n"
         log += "".join("    t = 1.0s " + reader["CONTEXT"] + json.dumps(value) + "\n" for value in logged_contexts)
+        log += "".join("    t = 2.0s " + title + "\n" for title in log_activities)
         log += f"Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' {result} (1.0 seconds).\n" + extra
+        bodies = {Path("first.log"): log, **{Path(name): body for name, body in (other_logs or {}).items()}}
         def files(_self, pattern):
-            return iter([Path("first.xcresult") / "database.sqlite3"] if pattern == "database.sqlite3" else [])
+            if pattern == "database.sqlite3":
+                return iter([Path("first.xcresult") / "database.sqlite3"])
+            return iter(file for file in bodies if file.match(pattern))
         def exists(file):
-            return file.name == "first.log"
+            return file in bodies
         try:
             with patch.object(Path, "rglob", files), patch.object(Path, "is_file", exists), \
-                    patch.object(Path, "read_text", return_value=log), patch.object(sqlite3, "connect", return_value=connection):
+                    patch.object(Path, "read_text", lambda file, **kwargs: bodies[file]), patch.object(sqlite3, "connect", return_value=connection):
                 return reader["read_cases"](Path("."))
         finally:
             connection.close()
@@ -195,6 +314,347 @@ INSERT INTO Activities VALUES (NULL,1,'case root',0);
                  "Test Case '-[HousesitterUITests.FeelTests testDoesNotExist]' passed (1.0 seconds).\n")
         with self.assertRaisesRegex(ValueError, "Extra/missing native cases"):
             self.read([self.context], extra=extra)
+
+    def test_database_cannot_suppress_opposite_log_actions_or_extra_native_logs(self):
+        good = 'Swipe left "Screen"'
+        wrong = 'Swipe right "Wrong screen"'
+        with self.assertRaisesRegex(ValueError, "log/database ordered activities"):
+            self.read([self.context], database_activities=[good], log_activities=[wrong])
+        extra = ("Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' started.\n"
+                 f"    t = 1.0s {reader['CONTEXT']}{json.dumps(self.context)}\n"
+                 f"    t = 2.0s {wrong}\n"
+                 "Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' passed (1.0 seconds).\n")
+        with self.assertRaisesRegex(ValueError, "extra native log.*ordered activities"):
+            self.read([self.context], database_activities=[good], log_activities=[good], other_logs={"test.log": extra})
+        foreign = extra.replace(json.dumps(self.context), json.dumps(dict(self.context, job="feel-screens-22")))
+        with self.assertRaisesRegex(ValueError, "extra native log.*scenario"):
+            self.read([self.context], database_activities=[good], log_activities=[good], other_logs={"test.log": foreign})
+        cases = self.read([self.context], database_activities=[good], log_activities=[good],
+                          other_logs={"build.log": "compiler setup diagnostics, no native test\n"})
+        self.assertEqual(cases[0]["activities"], ["case root", good])
+        cases = self.read([self.context], database_activities=["Ouro Feel: a", "Ouro Feel: b"],
+                          log_activities=["Ouro Feel: b", "Ouro Feel: a"])
+        self.assertEqual(reader["feel_checks"](cases[0]["activities"]), ["Ouro Feel: b", "Ouro Feel: a"])
+        with self.assertRaisesRegex(ValueError, "log/database Feel checks"):
+            self.read([self.context], database_activities=["Ouro Feel: missing"], log_activities=["Ouro Feel: other"])
+
+    def test_failed_prior_attempts_are_separate_and_only_real_failures_allow_partial_prefixes(self):
+        plan_file = Path("app") / "UITests" / "NativeCases.json"
+        plan_text = plan_file.read_text()
+        scenario = reader["native_expected"]("feel-screens-13")["scenario"]
+        native = dict(self.context, scenario=scenario)
+        def read_attempts(wrong=False, first_result="Failure", first_complete=False):
+            connections = {}
+            for name, result in (("first", first_result), ("second", "Success")):
+                connection = sqlite3.connect(":memory:")
+                connection.executescript("""
+CREATE TABLE TestCases(identifier TEXT);
+CREATE TABLE TestCaseRuns(testCase_fk INTEGER,result TEXT,duration REAL);
+CREATE TABLE Activities(parent_fk INTEGER,testCaseRun_fk INTEGER,title TEXT,startTime REAL);
+CREATE TABLE Attachments(activity_fk INTEGER,name TEXT,uniformTypeIdentifier TEXT,uuid TEXT,timestamp REAL);
+""")
+                connection.execute("INSERT INTO TestCases VALUES (?)", (self.method,))
+                connection.execute("INSERT INTO TestCaseRuns VALUES (1,?,1)", (result,))
+                for index, title in enumerate([reader["CONTEXT"] + json.dumps(native), 'Swipe left "Screen"', 'Tap "Next" Button']):
+                    connection.execute("INSERT INTO Activities VALUES (NULL,1,?,?)", (title, index))
+                connections[name] = connection
+            first_action = 'Swipe right Wrong' if wrong else 'Swipe left "Screen"'
+            first = ("Test Case '-[FeelTests testEveryScreen]' started.\n"
+                     f"    t = 1.0s {reader['CONTEXT']}{json.dumps(native)}\n"
+                     f"    t = 2.0s {first_action}\n")
+            second = first + '    t = 3.0s Tap "Next" Button\n' + "Test Case '-[FeelTests testEveryScreen]' passed (1.0 seconds).\n"
+            if first_complete:
+                first = second
+            index = Path("native-metadata") / "index.json"
+            bodies = {Path("first.log"): first, Path("second.log"): second,
+                      index: json.dumps({"bundle": "second.xcresult", "cases": []})}
+            sdk_case = {"method": self.method, "result": "passed", "seconds": 1, "contexts": [native],
+                        "activities": ['Swipe left "Screen"', 'Tap "Next" Button'], "attachments": [], "source": "sdk.json"}
+            def files(_root, pattern):
+                if pattern == "database.sqlite3":
+                    return iter(Path(name + ".xcresult") / "database.sqlite3" for name in connections)
+                return iter(file for file in bodies if file.match(pattern))
+            try:
+                with patch.object(Path, "rglob", files), patch.object(Path, "is_file", lambda file: file in bodies), \
+                        patch.object(Path, "read_text", lambda file, **kwargs: plan_text if file.name == "NativeCases.json" else bodies[file]), \
+                        patch.object(sqlite3, "connect", lambda location, **kwargs: connections["first" if "first.xcresult" in location else "second"]), \
+                        patch.dict(reader["read_cases"].__globals__, {"sdk_cases": lambda root: ([sdk_case], [index])}):
+                    return reader["read_cases"](Path("."))
+            finally:
+                for connection in connections.values():
+                    connection.close()
+        cases = read_attempts()
+        self.assertEqual(cases[0]["result"], "passed")
+        self.assertEqual(cases[0]["rawOtherAttempts"][0]["cases"][0]["result"], "failed")
+        with self.assertRaisesRegex(ValueError, "ordered activities"):
+            read_attempts(wrong=True)
+        with self.assertRaisesRegex(ValueError, "log/database result"):
+            read_attempts(first_result="Success")
+        with self.assertRaisesRegex(ValueError, "unnecessary passing retry"):
+            read_attempts(first_result="Success", first_complete=True)
+
+    def test_readable_database_log_and_sdk_disagreements_cannot_be_discarded(self):
+        for change in ("none", "scenario", "result", "gesture", "attachment", "method"):
+            sdk_case = {"method": self.method, "result": "passed", "seconds": 1, "source": "sdk.json",
+                        "contexts": [self.context], "activities": [], "attachments": []}
+            if change == "scenario":
+                sdk_case["contexts"] = [dict(self.context, job="feel-screens-22")]
+            elif change == "result":
+                sdk_case["result"] = "failed"
+            elif change == "gesture":
+                sdk_case["activities"] = ['Swipe right "Screen"']
+            elif change == "attachment":
+                sdk_case["attachments"] = [{"name": "extra.txt", "uuid": "unexpected"}]
+            elif change == "method":
+                sdk_case["method"] = "FeelTests/testForeign()"
+            with self.subTest(change=change), patch.dict(reader["read_cases"].__globals__,
+                    {"sdk_cases": lambda root: ([sdk_case], [])}):
+                if change == "none":
+                    cases = self.read([self.context])
+                    self.assertEqual(cases[0]["databaseContexts"], [self.context])
+                    self.assertEqual(cases[0]["logContexts"], [self.context])
+                else:
+                    with self.assertRaisesRegex(ValueError, "SDK"):
+                        self.read([self.context])
+
+
+class NativeSDKTests(unittest.TestCase):
+    method = "DuoTests/testAMacFollowsTheFold()"
+    root = Path("sdk-recording")
+
+    def documents(self):
+        native = {"job": "duo-mac", "method": self.method, "scenario": {}}
+        names = ["ouro-feel-ready_0_12345678-1234-1234-1234-123456789ABC.txt",
+                 "ouro-feel-ready_1_12345678-1234-1234-1234-123456789ABC.json"]
+        return {
+            "native-metadata/tests.json": {"testNodes": [{"nodeType": "Test Suite", "children": [
+                {"nodeType": "Test Case", "nodeIdentifier": self.method, "result": "Passed", "durationInSeconds": 1}]}]},
+            "native-metadata/index.json": {"bundle": "original.xcresult", "cases": [
+                {"identifier": self.method, "file": "activities/0000.json"}]},
+            "native-metadata/activities/0000.json": {"testIdentifier": self.method, "testRuns": [{
+                "device": {"modelName": "fixture"}, "activities": [
+                    {"title": reader["CONTEXT"] + json.dumps(native), "childActivities": [
+                        {"title": 'Swipe left "Screen"'},
+                        {"title": "Ouro Feel: ready", "attachments": [
+                            {"name": name, "uuid": f"00000000-0000-0000-0000-{index:012d}"} for index, name in enumerate(names)]}]}]}]},
+            "manifest.json": [{"testIdentifier": self.method, "attachments": [
+                {"exportedFileName": f"{index}.{'txt' if index == 0 else 'json'}",
+                 "suggestedHumanReadableName": name} for index, name in enumerate(names)]}],
+            "0.txt": "PASS ready: fixture",
+            "1.json": {"check": "ready", "passed": True, "summary": "fixture"},
+        }
+
+    @contextmanager
+    def filesystem(self, documents):
+        bodies = {self.root / name: (value if isinstance(value, bytes) else
+                  (value if isinstance(value, str) else json.dumps(value)).encode("utf-8"))
+                  for name, value in documents.items()}
+        with patch.object(Path, "is_file", lambda file: file in bodies), \
+                patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "rglob", lambda directory, pattern: iter(
+                    file for file in bodies if directory in file.parents and file.match(pattern))), \
+                patch.object(Path, "glob", lambda directory, pattern: iter(
+                    file for file in bodies if file.parent == directory and file.match(pattern))), \
+                patch.object(Path, "read_text", lambda file, **kwargs: bodies[file].decode("utf-8")), \
+                patch.object(Path, "read_bytes", lambda file: bodies[file]), \
+                patch.object(Path, "resolve", lambda file, **kwargs: file.absolute()), \
+                patch.object(Path, "stat", lambda file, **kwargs: SimpleNamespace(st_size=len(bodies[file]))):
+            yield
+
+    def test_genuine_tree_and_nested_activities_not_encoded_names_define_cases_and_proof(self):
+        documents = self.documents()
+        with self.filesystem(documents):
+            recording = reader["read"]("duo-mac", [self.root])
+        case = recording["cases"][0]
+        self.assertEqual(case["method"], self.method)
+        self.assertEqual(case["activities"], ['Swipe left "Screen"', "Ouro Feel: ready"])
+        self.assertEqual(case["sdkRun"]["device"], {"modelName": "fixture"})
+        self.assertEqual(len(recording["artifacts"]), 2)
+        self.assertEqual(len(recording["sdkMetadata"]), 3)
+        self.assertTrue(all(artifact["method"] == self.method for artifact in recording["artifacts"]))
+        self.assertEqual(len({artifact["group"] for artifact in recording["artifacts"]}), 1)
+
+    def test_non_native_build_logs_are_retained_without_invented_native_cases(self):
+        documents = self.documents()
+        documents["build.log"] = "compiler setup diagnostics, no native test\n"
+        with self.filesystem(documents):
+            recording = reader["read"]("duo-mac", [self.root])
+        self.assertEqual(len(recording["cases"]), 1)
+        self.assertEqual(recording["rawLogs"][0]["textContent"], documents["build.log"])
+
+    def test_raw_owner_ledgers_bind_actual_sdk_device_not_requested_or_marker_fields(self):
+        documents = self.documents()
+        ledger = owned_ledger()
+        uid = ledger["created"][0]["udid"]
+        documents["sdk-simulator.owned.json"] = ledger
+        documents["native-metadata/tests.json"]["devices"] = [{"deviceId": uid}]
+        device = documents["native-metadata/activities/0000.json"]["testRuns"][0]["device"]
+        device["deviceId"] = uid.upper()
+        with self.filesystem(documents), patch.dict("os.environ", dict(ledger["context"], GITHUB_JOB="evidence")):
+            recording = reader["read"]("duo-mac", [self.root])
+        self.assertEqual(len(recording["artifacts"]), 2)
+        self.assertEqual(recording["ownedLedgers"][0]["ledger"], ledger)
+        self.assertEqual(recording["ownedLedgers"][0]["diagnostics"], [])
+        device["deviceId"] = "87654321-1234-4234-8234-123456789abc"
+        with self.filesystem(documents), patch.dict("os.environ", dict(ledger["context"], GITHUB_JOB="evidence")):
+            recording = reader["read"]("duo-mac", [self.root])
+        self.assertTrue(recording["ownedLedgers"][0]["diagnostics"])
+        self.assertEqual(recording["ownedLedgers"][0]["ledger"], ledger)
+
+    def test_sdk_ancestor_attachment_aliases_keep_all_references_but_not_duplicate_captures(self):
+        documents = self.documents()
+        parent = documents["native-metadata/activities/0000.json"]["testRuns"][0]["activities"][0]
+        parent["attachments"] = parent["childActivities"][1]["attachments"]
+        with self.filesystem(documents):
+            recording = reader["read"]("duo-mac", [self.root])
+            case = recording["cases"][0]
+            self.assertEqual(len(case["attachments"]), 2)
+            self.assertEqual(sum(len(value["activityPaths"]) for value in case["sdkAttachmentReferences"]), 4)
+        documents["native-metadata/activities/0000.json"]["testRuns"][0]["activities"].append(
+            {"title": "unrelated duplicated capture", "attachments": parent["attachments"]})
+        with self.filesystem(documents), self.assertRaisesRegex(ValueError, "Duplicate/inconsistent SDK"):
+            reader["read"]("duo-mac", [self.root])
+
+    def test_fold_bootstrap_and_final_checks_belong_to_the_actual_independent_start(self):
+        activities = [{"title": "Open bot.ouro.housesitter"}, {"title": "Ouro Feel: a list stays filled"},
+                      {"title": "the chat, open, by day"}, {"title": "Ouro Feel: the keyboard has a way down"},
+                      {"title": "Open bot.ouro.housesitter"}, {"title": "the clock on the house, half open, after dark"},
+                      {"title": "the house, half open, after dark"}]
+        contexts = reader["fold_capture_scenarios"](activities)
+        self.assertEqual(contexts[1], {"hour": "13", "posture": "open", "route": "chat"})
+        self.assertEqual(contexts[3], contexts[1])
+        self.assertEqual(contexts[5], {"hour": "22", "posture": "half open", "route": "house"})
+        with self.assertRaisesRegex(ValueError, "Inconsistent actual fold"):
+            reader["fold_capture_scenarios"]([{"title": "a Mac, open, by day"}, {"title": "the chat, open, by day"}])
+
+    def test_fold_reference_digests_bind_actual_content_and_keep_json_text_capture_checks(self):
+        documents = self.documents()
+        method = "FeelTests/testEveryScreenInEveryFold()"
+        documents["native-metadata/tests.json"]["testNodes"][0]["children"][0]["nodeIdentifier"] = method
+        documents["native-metadata/index.json"]["cases"][0]["identifier"] = method
+        document = documents["native-metadata/activities/0000.json"]
+        document["testIdentifier"] = method
+        check = document["testRuns"][0]["activities"][0]["childActivities"][1]
+        document["testRuns"][0]["activities"] = [
+            {"title": "Open bot.ouro.housesitter"},
+            {"title": "the house, open, by day", "childActivities": [check]}]
+        documents["manifest.json"][0]["testIdentifier"] = method
+        documents["source.json"] = {"family": "fold", "run": 53109688256, "executed": False}
+        def summarize():
+            with self.filesystem(documents):
+                recording = reader["read"]("original-fold", [self.root])
+                return reader["original_fold_summary"](recording, self.root)
+        before = summarize()
+        self.assertEqual(before["cases"][0]["partitions"][0]["captures"], {"ready": 1})
+        documents["1.json"]["measures"] = {"pictures": 2}
+        after = summarize()
+        self.assertNotEqual(before["cases"][0]["exportSha256"], after["cases"][0]["exportSha256"])
+        self.assertEqual(before["cases"][0]["attachmentSha256"], after["cases"][0]["attachmentSha256"])
+        documents["1.json"]["passed"] = False
+        with self.assertRaisesRegex(ValueError, "inconsistent/failed"):
+            summarize()
+
+    def test_sdk_screenshot_names_use_the_explicit_manifest_and_decoded_content_not_the_filename(self):
+        documents = self.documents()
+        attachment = {"name": "Picture", "uuid": "12345678-1234-1234-1234-123456789ABC"}
+        documents["native-metadata/activities/0000.json"]["testRuns"][0]["activities"].append(
+            {"title": "Capture Picture", "attachments": [attachment]})
+        documents["manifest.json"][0]["attachments"].append(
+            {"exportedFileName": "not-the-picture-name.png",
+             "suggestedHumanReadableName": "Picture_0_12345678-1234-1234-1234-123456789ABC.png"})
+        documents["not-the-picture-name.png"] = synthetic_png()
+        with self.filesystem(documents):
+            recording = reader["read"]("duo-mac", [self.root])
+            image = recording["cases"][0]["attachments"][-1]
+            self.assertEqual(image, dict(attachment, type="public.png"))
+            self.assertIsNone(recording["cases"][0]["sdkAttachments"][-1]["type"])
+        documents["not-the-picture-name.png"] = synthetic_png()[:24]
+        with self.filesystem(documents), self.assertRaises(ValueError):
+            reader["read"]("duo-mac", [self.root])
+
+    def test_missing_foreign_duplicate_or_malformed_sdk_evidence_fails(self):
+        mutations = [
+            lambda docs: docs["native-metadata/activities/0000.json"].update(testIdentifier="DuoTests/testForeign()"),
+            lambda docs: docs["native-metadata/index.json"]["cases"][0].update(identifier="DuoTests/testForeign()"),
+            lambda docs: docs["native-metadata/index.json"]["cases"][0].update(file="activities/../../foreign.json"),
+            lambda docs: docs["native-metadata/tests.json"]["testNodes"][0]["children"].append(
+                {"nodeType": "Test Case", "nodeIdentifier": self.method, "result": "Passed", "durationInSeconds": 1}),
+            lambda docs: docs.pop("native-metadata/activities/0000.json"),
+            lambda docs: docs["native-metadata/activities/0000.json"]["testRuns"][0].update(activities=None),
+            lambda docs: docs["manifest.json"][0].update(testIdentifier="DuoTests/testForeign()"),
+            lambda docs: docs["manifest.json"][0]["attachments"].pop(),
+            lambda docs: docs["manifest.json"][0]["attachments"][0].update(suggestedHumanReadableName="wrong.txt"),
+            lambda docs: docs.update({"native-metadata/activities/foreign.json":
+                                     docs["native-metadata/activities/0000.json"]}),
+            lambda docs: docs["native-metadata/activities/0000.json"].update(testName="testForeign()"),
+            lambda docs: docs["native-metadata/activities/0000.json"]["testRuns"][0]["activities"][0]
+                ["childActivities"][1]["attachments"][0].update(uuid="not-an-sdk-uuid"),
+            lambda docs: docs["native-metadata/activities/0000.json"]["testRuns"][0]["activities"][0].update(
+                title=reader["CONTEXT"] + json.dumps({"job": "duo-mac", "method": "DuoTests/testForeign()", "scenario": {}})),
+            lambda docs: docs["native-metadata/activities/0000.json"]["testRuns"][0]["activities"].append(
+                {"title": docs["native-metadata/activities/0000.json"]["testRuns"][0]["activities"][0]["title"]}),
+        ]
+        for index, mutate in enumerate(mutations):
+            documents = self.documents()
+            mutate(documents)
+            with self.subTest(index=index), self.filesystem(documents), self.assertRaises(ValueError):
+                reader["read"]("duo-mac", [self.root])
+
+    def test_logs_must_agree_with_sdk_method_result_context_and_ordered_actions(self):
+        context = {"job": "duo-mac", "method": self.method, "scenario": {}}
+        for change in ("none", "scenario", "result", "gesture", "method", "empty"):
+            documents = self.documents()
+            log_context = dict(context, job="duo-other") if change == "scenario" else context
+            log_method = "testForeign" if change == "method" else "testAMacFollowsTheFold"
+            result = "failed" if change == "result" else "passed"
+            gesture = 'Swipe right "Screen"' if change == "gesture" else 'Swipe left "Screen"'
+            documents["test.log"] = (f"Test Case '-[DuoTests {log_method}]' started.\n"
+                f" t = 0.0s {reader['CONTEXT']}{json.dumps(log_context)}\n"
+                f" t = 0.0s {gesture}\n t = 0.0s Ouro Feel: ready\n"
+                f"Test Case '-[DuoTests {log_method}]' {result} (1.0 seconds).\n") if change != "empty" else ""
+            with self.subTest(change=change), self.filesystem(documents):
+                if change == "none":
+                    self.assertEqual(len(reader["read_cases"](self.root)), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "SDK.*log"):
+                        reader["read_cases"](self.root)
+
+    def test_empty_interrupted_sdk_is_retained_but_never_invents_a_success(self):
+        documents = {"native-metadata/tests.json": {"testNodes": []},
+                     "native-metadata/index.json": {"bundle": "interrupted.xcresult", "cases": []}}
+        with self.filesystem(documents):
+            recording = reader["read"]("duo-mac", [self.root])
+            self.assertEqual(recording["cases"], [])
+            self.assertEqual(len(recording["sdkMetadata"]), 2)
+            with self.assertRaisesRegex(ValueError, "No completed native cases"):
+                reader["read_cases"](self.root)
+        documents["test.log"] = "Test Case '-[DuoTests testAMacFollowsTheFold]' started.\n"
+        with self.filesystem(documents):
+            recording = reader["read"]("duo-mac", [self.root])
+            self.assertEqual(recording["cases"], [])
+            self.assertEqual(len(recording["rawLogs"]), 1)
+            with self.assertRaisesRegex(ValueError, "Unfinished native case"):
+                reader["read_cases"](self.root)
+        documents["test.log"] += "Test Case '-[DuoTests testAMacFollowsTheFold]' passed (1.0 seconds).\n"
+        with self.filesystem(documents), self.assertRaisesRegex(ValueError, "Missing/extra cases"):
+            reader["read"]("duo-mac", [self.root])
+        documents.pop("test.log")
+        documents["native-metadata/activities/0000.json"] = self.documents()["native-metadata/activities/0000.json"]
+        with self.filesystem(documents), self.assertRaises(ValueError):
+            reader["read"]("duo-mac", [self.root])
+
+    def test_portable_sdk_keeps_explicit_nonportable_database_uncertainty_not_corruption(self):
+        documents = self.documents()
+        documents["database.sqlite3"] = "retained original bytes"
+        for reason in ("unsupported file format", "database disk image is malformed"):
+            with self.subTest(reason=reason), self.filesystem(documents), \
+                    patch.object(sqlite3, "connect", side_effect=sqlite3.DatabaseError(reason)):
+                if "unsupported" in reason:
+                    cases = reader["read_cases"](self.root)
+                    self.assertEqual(cases[0]["unreadableDatabases"][0]["reason"], reason)
+                else:
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        reader["read_cases"](self.root)
 
 
 class NativeMovieTests(unittest.TestCase):
