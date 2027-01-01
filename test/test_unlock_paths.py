@@ -850,6 +850,7 @@ class RestartOrLock(Base):
     """#1960: a Mac that restarted to its login screen is logged in; one that woke, or that a person locked, never is.
     The login, lock, FileVault and start-up pictures are recorded; what the Mac does between them is acted out."""
     MATCHERS = (W.prompt_seen, W.grid_seen, W.field_hidden)
+    taught = None
 
     @classmethod
     def setUpClass(cls):
@@ -959,7 +960,10 @@ class RestartOrLock(Base):
     def fresh(self, trust="verified"):
         W.HOME = scratch()
         armed(trust)
-        self.teach()
+        if self.taught is None:  # the same lessons every time, and learning them takes longer than the restart
+            self.teach()
+            type(self).taught = W.lessons()
+        W.save("prompt_refs.json", self.taught)
 
     def assertLoggedIn(self, k, msg=None):
         self.assertEqual(k.typed(), [b"correct horse"], msg)
