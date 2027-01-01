@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "originalRun": 53109688256,
+  "exportRun": 53147384136,
+  "executed": false,
+  "cases": [
+    {
+      "method": "FeelTests/testEveryScreenInEveryFold()",
+      "result": "passed",
+      "seconds": 1830.4912630319595,
+      "activitySha256": "a458923ce89a9f02c3fa4137f6812d9da160491d63107c7510a33dacad193892",
+      "gestureCount": 146,
+      "gestureSha256": "57f9ddbaa125ee12a3ec2546520fa8755a5d34501ff324852524f4ea9d4ae9b0",
+      "attachmentSha256": "0a9d7920434cd5484f41b944ef696f352bb353577a56142660ef13ec83a06802",
+      "exportSha256": "a4c2295616befcdec32f261287cd0689602f33d439cb81c46a0174152102ca02",
+      "nativeAttachments": 488,
+      "nativeReferences": 928,
+      "partitions": [
+        {
+          "hour": "13", "posture": "open", "route": "house",
+          "captures": {"words are for people": 2, "content keeps clear of the chrome": 2, "words keep a margin from the sides": 2, "a page opens on whole lines": 2, "words are whole": 2, "nothing opens unasked": 2, "the clock stays readable": 1},
+          "attachmentSha256": "4d0eb43d9a1b004192279d31067a6b1b240e411d3e5d8a06a54e69f6e4516685",
+          "exportSha256": "c91b6f4e2f92f4ae213b7e61a57dae3c8c9806d80622f7ee0c4f3bfdb5906f81"
+        },
+        {
+          "hour": "13", "posture": "open", "route": "part",
+          "captures": {"words keep a margin from the sides": 2, "a page opens on whole lines": 2, "nothing opens unasked": 2, "words are whole": 2, "words are for people": 2, "content keeps clear of the chrome": 2},
+          "attachmentSha256": "ec46bc41635f366ddeba01f2336041b7f9b53c17cf854e86d9ee97e191d1a917",
+          "exportSha256": "10d61ea27b7d55fccc6689cf994004ca65b336fb14c354fcca98feb206ac0494"
+        },
+        {
+          "hour": "13", "posture": "open", "route": "mac",
+          "captures": {"words are for people": 2, "words keep a margin from the sides": 2, "a page opens on whole lines": 2, "words are whole": 2, "content keeps clear of the chrome": 2, "nothing opens unasked": 2},
+          "attachmentSha256": "eea0d27ff3563fe550d099a6b77c3f3c2b30d60539da28c596fe713ceaf2b8f8",
+          "exportSha256": "b90810575f8c237fadda9ee9f7b17560453ec8d00f32d15de834d84b4de12561"
+        },
+        {
+          "hour": "13", "posture": "open", "route": "chat",
+          "captures": {"content keeps clear of the chrome": 3, "words are for people": 3, "words are whole": 3, "the clock stays readable": 1, "a list reaches both sides": 1, "a page opens on whole lines": 3, "words keep a margin from the sides": 3, "the keyboard has a way down": 1, "nothing opens unasked": 3, "a list stays filled": 3},
+          "attachmentSha256": "3d1b555b4d012f6bcba22d1529363c624bd17b03327a02a4760c96a7e2d326a7",
+          "exportSha256": "ffcb4f6b3745d7ecf34ac782e33cff59c92fdd5a5330bf6152c5ac31f9c9c3b8"
+        },
+        {
+          "hour": "22", "posture": "open", "route": "house",
+          "captures": {"words are for people": 2, "a page opens on whole lines": 2, "words are whole": 2, "content keeps clear of the chrome": 2, "nothing opens unasked": 2, "words keep a margin from the sides": 2, "the clock stays readable": 1},
+          "attachmentSha256": "4d20f1218de161fe6974f2aa2bb3bbe655f76a3d97f8d18610bec276f252b135",
+          "exportSha256": "70e53a6f6a6bbed7fc7150df343e02b63b5feac3b9644aecc63c8f9ced5d1844"
+        },
+        {
+          "hour": "22", "posture": "open", "route": "part",
+          "captures": {"content keeps clear of the chrome": 2, "words keep a margin from the sides": 2, "nothing opens unasked": 2, "words are for people": 2, "words are whole": 2, "a page opens on whole lines": 2},
+          "attachmentSha256": "dcabb17cae6d4f9fe38d27927e2c19e5de143c5fb1a33095c2c83c07f8b706b1",
+          "exportSha256": "3b7a55ca4cdc62560dc558a87a01d4bd62cc9ee667029a07fe017b628849a27d"
+        },
+        {
+          "hour": "22", "posture": "open", "route": "mac",
+          "captures": {"words are for people": 2, "nothing opens unasked": 2, "words keep a margin from the sides": 2, "content keeps clear of the chrome": 2, "words are whole": 2, "a page opens on whole lines": 2},
+          "attachmentSha256": "5030fda39503c421be701c1c3c2e36e2b4c37d256b203870fe6f476ea0cb5cc3",
+          "exportSha256": "52e7145f29ec048bcf9533dd7a0315fa00baddd6517f370d400d4ea911a8c584"
+        },
+        {
+          "hour": "22", "posture": "open", "route": "chat",
+          "captures": {"words are for people": 3, "words are whole": 3, "the clock stays readable": 1, "nothing opens unasked": 3, "the keyboard has a way down": 1, "words keep a margin from the sides": 3, "a list reaches both sides": 1, "a list stays filled": 3, "a page opens on whole lines": 3, "content keeps clear of the chrome": 3},
+          "attachmentSha256": "4756f0330201d7882c5f40b9945a6f8cf8a5c0d9668be53a62736e3ba22c7c49",
+          "exportSha256": "577d3e92fc92da39b7af7f3386173a68d926584ddd277659e8a45ab2129659a1"
+        },
+        {
+          "hour": "13", "posture": "half open", "route": "house",
+          "captures": {"a page opens on whole lines": 2, "words are whole": 2, "content keeps clear of the chrome": 2, "nothing opens unasked": 2, "words are for people": 2, "words keep a margin from the sides": 2, "the clock stays readable": 1},
+          "attachmentSha256": "69ddb2fdbe11071793b31b25f3faafd657955272b54810cce1bc00bf60b9827a",
+          "exportSha256": "4c493bd51579a04c9290a6ed4537ff350929a45ddde1f49a075f1f5c0328a9ad"
+        },
+        {
+          "hour": "13", "posture": "half open", "route": "part",
+          "captures": {"nothing opens unasked": 2, "words are whole": 2, "words are for people": 2, "a page opens on whole lines": 2, "words keep a margin from the sides": 2, "content keeps clear of the chrome": 2},
+          "attachmentSha256": "c80746c60a64194837e7eea458048cdfffbb3827aa997f9350a127f0ef450d47",
+          "exportSha256": "de6106cd27742da6311f92ffd9d5dfaf1bc34a7ee47612de8ae3b406bac9e1a4"
+        },
+        {
+          "hour": "13", "posture": "half open", "route": "mac",
+          "captures": {"a page opens on whole lines": 2, "content keeps clear of the chrome": 2, "words are for people": 2, "words keep a margin from the sides": 2, "nothing opens unasked": 2, "words are whole": 2},
+          "attachmentSha256": "684d5fe21a96c865610ed382f6e098499d50323e2e173a048fe04f7276364e0f",
+          "exportSha256": "042e09ab206e42d4ef29a16fe7f24f8b7b212909fd25f33e3d9833f150bce7a2"
+        },
+        {
+          "hour": "13", "posture": "half open", "route": "chat",
+          "captures": {"the clock stays readable": 1, "nothing opens unasked": 3, "a page opens on whole lines": 3, "words are whole": 3, "words are for people": 3, "words keep a margin from the sides": 3, "the keyboard has a way down": 1, "a list reaches both sides": 1, "content keeps clear of the chrome": 3, "a list stays filled": 3},
+          "attachmentSha256": "07b8de7fa1439b033535e5c9c671f37ad1e1b9dc87a54ed9aaefe04fecbd2420",
+          "exportSha256": "a94cf7f5119bb34abc1359ec20407d8840ee82d3bbd684dc4c5e6a4e48df81fa"
+        },
+        {
+          "hour": "22", "posture": "half open", "route": "house",
+          "captures": {"nothing opens unasked": 2, "content keeps clear of the chrome": 2, "words are for people": 2, "words keep a margin from the sides": 2, "words are whole": 2, "the clock stays readable": 1, "a page opens on whole lines": 2},
+          "attachmentSha256": "e3374f29333fadf8aa159f52e58ebed201944bc2ebacac0906c82ad66e099a62",
+          "exportSha256": "f95df8cde6650c84f8bb866e73a97f4fd9af30148599eb0e3cc05c643345c870"
+        },
+        {
+          "hour": "22", "posture": "half open", "route": "part",
+          "captures": {"a page opens on whole lines": 2, "nothing opens unasked": 2, "words are whole": 2, "content keeps clear of the chrome": 2, "words are for people": 2, "words keep a margin from the sides": 2},
+          "attachmentSha256": "8b9065cb232a6730f23a7abdc6ab8755b576087064051daa1a4973b461e72c36",
+          "exportSha256": "fc4795e58a308c6c2ac2ee41a616cc56886ed298243eda4f2958e789b9d199ad"
+        },
+        {
+          "hour": "22", "posture": "half open", "route": "mac",
+          "captures": {"nothing opens unasked": 2, "a page opens on whole lines": 2, "content keeps clear of the chrome": 2, "words are for people": 2, "words keep a margin from the sides": 2, "words are whole": 2},
+          "attachmentSha256": "27f8c54dba1e888611bf837a63909cb423507a3ecab88f2a351e1d096fef343d",
+          "exportSha256": "770d98d0f5ce05aa5dd7973b2867c3a49b24318241c9c952a931a7fc9e828565"
+        },
+        {
+          "hour": "22", "posture": "half open", "route": "chat",
+          "captures": {"a list stays filled": 3, "words are whole": 3, "content keeps clear of the chrome": 3, "words are for people": 3, "words keep a margin from the sides": 3, "a list reaches both sides": 1, "a page opens on whole lines": 3, "nothing opens unasked": 3, "the keyboard has a way down": 1, "the clock stays readable": 1},
+          "attachmentSha256": "7cda149f8f41b0e02f6dc2ab78aa32cccce8186e738a37c19b5ed135c36ab4e5",
+          "exportSha256": "f877fc25f9377a174c7d108c123d214f2a8c2b806a157d783ec4d475c92e1208"
+        }
+      ]
+    },
+    {
+      "method": "FeelTests/testTheChatKeepsItsLastMessageBesideAMac()", "result": "passed", "seconds": 57.05460298061371,
+      "activitySha256": "005f633cdae69a5f4a3d5327cff77cdc007a82eafb9fb63fa033f10c33388775",
+      "gestureCount": 2, "gestureSha256": "df583665c29081e4981d275aa7bbf1a9267c6303ff311a12a615ceb331197dc3",
+      "attachmentSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "exportSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "nativeAttachments": 0, "nativeReferences": 0, "partitions": []
+    },
+    {
+      "method": "FeelTests/testTheChatKeepsItsLastMessageOpenUpright()", "result": "passed", "seconds": 65.42322397232056,
+      "activitySha256": "c1fd18d12519a9c8178a3ec8fde9f2cd9fda7f6b6ad51d746fdcee3efb2afaa2",
+      "gestureCount": 2, "gestureSha256": "df583665c29081e4981d275aa7bbf1a9267c6303ff311a12a615ceb331197dc3",
+      "attachmentSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "exportSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "nativeAttachments": 0, "nativeReferences": 0, "partitions": []
+    }
+  ]
+}
