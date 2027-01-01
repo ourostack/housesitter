@@ -1,0 +1,102 @@
+name: Independent released phone sources 2072
+on:
+  push:
+    branches: ["probe/independent-release-phone-2072"]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    name: Released build ${{ matrix.build }} simulator
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 30
+            commit: f9711a92774e24fa1725766a9a3cf301f0b5673c
+          - build: 32
+            commit: e1d715f7d9f0848d889568c5f17af60451bf709c
+          - build: 33
+            commit: e164445666ded08f2befa829fbed670f1784aa93
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: probe
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.commit }}
+          path: release
+      - uses: actions/checkout@v5
+        with:
+          ref: e164445666ded08f2befa829fbed670f1784aa93
+          path: fixture
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Print released identity and original package/build settings
+        run: |
+          mkdir -p "$RUNNER_TEMP/2072-phone"
+          {
+            echo "iPhone released build ${{ matrix.build }}, simulator-only comparison"
+            git -C release rev-parse HEAD
+            xcodebuild -version
+            sw_vers
+            node --version
+            python3 --version
+            cat release/app/project.yml
+            cat release/app/HousesitterKit/Package.swift
+          } | tee "$RUNNER_TEMP/2072-phone/identity.txt"
+          command -v xcodegen || brew install xcodegen
+          xcodegen --version
+      - name: Build and walk the real app with identical fictional check-ins
+        working-directory: release/app
+        run: |
+          set -o pipefail
+          python3 ../../fixture/scripts/page-sample.py 4173 > "$RUNNER_TEMP/2072-phone/fixture.log" 2>&1 & fixture_pid=$!
+          echo "Owned fictional fixture PID=$fixture_pid deadline=job timeout" | tee "$RUNNER_TEMP/2072-phone/processes.txt"
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          test -n "$phone" && test "$phone" != null
+          cleanup() {
+            if ps -p "$fixture_pid" -o command= | grep -Fq "fixture/scripts/page-sample.py"; then
+              kill "$fixture_pid"
+              wait "$fixture_pid" 2>/dev/null || true
+            fi
+            if ps -p "$fixture_pid" >/dev/null; then
+              echo "cleanup_pending fictional fixture PID=$fixture_pid" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+            else
+              echo "Fictional fixture exited" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+            fi
+            xcrun simctl shutdown "$phone" && echo "Disposable simulator shut down" >> "$RUNNER_TEMP/2072-phone/processes.txt" ||
+              echo "cleanup_pending simulator=$phone" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+          }
+          trap cleanup EXIT
+          for _ in $(seq 60); do
+            curl -fsS http://127.0.0.1:4173/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs.json" && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/api/asked > "$RUNNER_TEMP/2072-phone/fixture-asked.json"
+          cp ../../probe/scripts/Probe2072UITests.swift UITests/Probe2072UITests.swift
+          xcodegen -q
+          if ! xcrun simctl list devices available -j | jq -e --arg phone "$phone" '.devices[][] | select(.udid == $phone and .state == "Booted")' >/dev/null; then
+            xcrun simctl boot "$phone"
+          fi
+          xcrun simctl bootstatus "$phone" -b
+          echo "Owned disposable simulator=$phone; no real device, signing or upload"
+          xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter \
+            -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/2072-derived" \
+            -resultBundlePath "$RUNNER_TEMP/2072-phone/walk.xcresult" \
+            -only-testing:HousesitterUITests/Probe2072UITests \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/2072-phone/walk.log"
+      - name: Preserve real full-window screenshots and accessibility records
+        if: always()
+        run: |
+          test -d "$RUNNER_TEMP/2072-phone/walk.xcresult" || exit 0
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/2072-phone/walk.xcresult" > "$RUNNER_TEMP/2072-phone/verdicts.json"
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/2072-phone/walk.xcresult" --output-path "$RUNNER_TEMP/2072-phone/evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: released-phone-build-${{ matrix.build }}
+          path: ${{ runner.temp }}/2072-phone
+          retention-days: 14
