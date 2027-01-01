@@ -110,7 +110,8 @@ function othersOf(others, machine, now) {
 
 /** What to tell the KVMs, and what to remember for the next look. A part's finish has no time of its own in the records, only
  *  the ask's last change. So `at` is that change for a part seen to finish between two close looks, and `by`, the latest it
- *  can have been, for any other. `working` says that a session has the card that keeps the ask, on any part of it. */
+ *  can have been, for any other. `working` says that a session has the card that keeps
+ *  the ask: for `this` one, or for one of the `several` open ones that card keeps. Which part it is on, nobody says. */
 export function asked({ asks, tasks, leave, others = [], machine, paused, friends }, { was = null, now = Date.now(), status = () => null, working = new Set() } = {}) {
   const owner = ownerOf(friends);
   if (!owner) return { report: null, memory: was };
@@ -124,7 +125,10 @@ export function asked({ asks, tasks, leave, others = [], machine, paused, friend
     }
   }
   const memory = { looked: now, asks: {} };
-  const list = asks.filter((a) => a.origin?.friendId === owner && a.words && Array.isArray(a.steps)).map((a) => {
+  const theirs = asks.filter((a) => a.origin?.friendId === owner && a.words && Array.isArray(a.steps));
+  const isOpen = (a) => a.steps.some((s) => !s.done);
+  const sessionOn = (a) => !working.has(a.keptBy) || !isOpen(a) ? {} : { working: theirs.some((b) => b !== a && b.keptBy === a.keptBy && isOpen(b)) ? 'several' : 'this' };
+  const list = theirs.map((a) => {
     const changed = Date.parse(a.updatedAt) || null, known = was?.asks?.[a.id], done = {};
     const parts = a.steps.map((s, i) => {
       const text = short(s.step) || 'A part with no words';
@@ -136,7 +140,7 @@ export function asked({ asks, tasks, leave, others = [], machine, paused, friend
       return { text, done: true, ...done[text] };
     });
     memory.asks[a.id] = done;
-    return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', ...(working.has(a.keptBy) ? { working: true } : {}), parts };
+    return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', ...sessionOn(a), parts };
   });
   const waiting = leave.filter((l) => (l.stage ?? 'pending') === 'pending' && l.expires_at_ms > now).map((l) => ({ id: l.id, tool: l.tool_call?.name ?? null, until: l.expires_at_ms }));
   return { report: { asks: list, leave: waiting, machine, others: othersOf(others, machine, now) }, memory };
@@ -148,7 +152,11 @@ export async function askedOf(agent, file, { home = os.homedir(), run, now = Dat
   const kept = Object.values(readJson(path.join(bundle, 'agent.json'))?.desks ?? {}).filter((d) => typeof d === 'string').map((d) => d.replace(/^~(?=\/|$)/, home));
   if (!allowed()) return null;
   const desks = [path.join(bundle, 'desk'), ...kept];
-  const [read, working] = await Promise.all([records(agent, { home, run }), cardSessions(desks, file.replace(/(\.json)?$/, '-sessions.json'), { now })]);
+  const sessions = cardSessions(desks, file.replace(/(\.json)?$/, '-sessions.json'), { now }).catch((e) => {
+    console.error(`Could not tell which cards have a session: ${e.message}`); // the list is worth more than this
+    return new Set();
+  });
+  const [read, working] = await Promise.all([records(agent, { home, run }), sessions]);
   const { report, memory } = asked(read, { was: readJson(file), now, status: (card) => cardStatus(card, desks), working });
   if (memory) fs.writeFileSync(file, JSON.stringify(memory), { mode: 0o600 });
   return report;

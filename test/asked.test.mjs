@@ -52,10 +52,12 @@ test('each part says whether it is being done now, later or by no one listed', (
   assert.equal(parts(all({ tasks: [task({ ...later, machine_id: 'm2' })] }))[1].who, undefined, "another Mac's job is that Mac's to say");
 });
 
-test('a session on the card that keeps an ask has the ask, and no part of it', () => {
-  const asks = [ask({ keptBy: 'garden/shed' }), ask({ id: 'a2', keptBy: 'garden/pond' }), ask({ id: 'a3' })];
-  const { report } = asked(all({ asks }), { now: NOW, working: new Set(['garden/shed']) });
-  assert.deepEqual(report.asks.map((a) => [a.working, a.parts[1].who]), [[true, undefined], [undefined, undefined], [undefined, undefined]]);
+test('a session on a card has the one open ask it keeps, and may have any of several', () => {
+  const done = ask({ id: 'a5', keptBy: 'garden/shed', steps: [{ step: 'Mix', done: true }] });
+  const asks = [ask({ keptBy: 'garden/shed' }), ask({ id: 'a2', keptBy: 'garden/pond' }), ask({ id: 'a3', keptBy: 'garden/pond' }), ask({ id: 'a4', keptBy: 'garden/gate' }), done, ask({ id: 'a6' })];
+  const { report } = asked(all({ asks }), { now: NOW, working: new Set(['garden/shed', 'garden/pond']) });
+  assert.deepEqual(report.asks.map((a) => a.working), ['this', 'several', 'several', undefined, undefined, undefined]);
+  assert.ok(report.asks[0].parts.every((p) => !p.who), 'no part is said to be held');
 });
 
 test('a part another machine has is told with how long ago that machine was heard', () => {
@@ -151,6 +153,17 @@ insert into runtime_blobs values ('machine', '"m1"');`], { encoding: 'utf8' });
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).looked, NOW);
   put(path.join(bundle, 'state', 'pause.json'), '{"paused":true,"at_ms":1}');
   assert.equal((await askedOf('ada', file, { home, now: NOW })).asks[0].parts[1].who, undefined, 'paused beside the database');
+  // A desk whose Git can't answer: its last answer counts, and without one the list is still told.
+  t.mock.method(console, 'error', () => {});
+  const sessions = path.join(home, 'seen-sessions.json'), now = async () => (await askedOf('ada', file, { home, now: NOW })).asks.map((a) => a.working);
+  fs.mkdirSync(path.join(home, 'desk', '.git'));
+  put(sessions, JSON.stringify({ [path.join(home, 'desk')]: { s1: { card: 'garden/shed', at: NOW - MIN } } }));
+  assert.deepEqual(await now(), ['this']);
+  put(sessions, JSON.stringify({ [path.join(home, 'desk')]: { s1: null } }));
+  assert.deepEqual(await now(), [undefined], 'a file that says nonsense');
+  fs.rmSync(sessions);
+  fs.mkdirSync(sessions);
+  assert.deepEqual(await now(), [undefined], 'a file that cannot be written');
 });
 
 test("only a KVM of the owner's own is told", async () => {

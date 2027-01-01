@@ -1179,7 +1179,7 @@ class Asked(ServerCase):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
         self.check_in()
         ask, other = self.ASKED["asks"][0], {"id": "m2", "name": "Loft", "ago": 1000, "parts": [{"ask": "a1", "part": 2, "now": False, "next": None}]}
-        for said, told in ((True, True), (None, None), ("yes", None)):
+        for said, told in (("this", "this"), ("several", "several"), (None, None), (True, None), (["this"], None)):
             self.assertEqual(self.tell_asked(asks=[dict(ask, working=said)], machine="m1", others=[other])[0], 200)
             keeper, loft = self.asked_for()
             self.assertEqual((keeper["asks"][0].get("working"), loft["mac"], loft["asks"][0].get("working")), (told, "Loft", None), said)

@@ -673,7 +673,7 @@ private extension XCUIElementQuery {
         _ = see("Pick a colour for the garden shed")
         _ = see("Build agent needs your OK to use shell")
         picture("what needs you")
-        for (group, name) in [("Being worked on now", "being worked on"), ("An agent is working on it", "an agent has the whole of it"), ("No one listed", "no one listed"), ("Find a train to the coast", "not heard from")] {
+        for (group, name) in [("Being worked on now", "being worked on"), ("An agent is working on it", "an agent has the whole of it"), ("No one listed", "no one listed"), ("An agent may be on this", "an agent may be on it"), ("Find a train to the coast", "not heard from")] {
             let it = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch
             for _ in 0..<8 where !(it.exists && it.isHittable) { app.swipeUp() }
             XCTAssertTrue(it.exists && it.isHittable, "no \(group)")

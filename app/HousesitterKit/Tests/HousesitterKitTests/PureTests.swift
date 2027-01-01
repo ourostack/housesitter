@@ -386,8 +386,8 @@ import Testing
         try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent \#(mac)", "mac": "\#(mac)", "at": \#(at), "quiet": \#(quiet), "id": "\#(mac)", "asks": [\#(asks)], "leave": [\#(leave)]}"#.utf8))
     }
 
-    private func ask(_ id: String, changed: Double = 1000, waits: Bool = false, working: Bool = false, _ parts: String...) -> String {
-        #"{"id": "\#(id)", "words": "\#(id)", "asked": 1000, "changed": \#(changed), "waits": \#(waits), "working": \#(working), "parts": [\#(parts.joined(separator: ","))]}"#
+    private func ask(_ id: String, changed: Double = 1000, waits: Bool = false, working: String? = nil, _ parts: String...) -> String {
+        #"{"id": "\#(id)", "words": "\#(id)", "asked": 1000, "changed": \#(changed), "waits": \#(waits), "working": \#(working.map { "\"\($0)\"" } ?? "null"), "parts": [\#(parts.joined(separator: ","))]}"#
     }
 
     private let open = #"{"text": "a", "done": false}"#, now = #"{"text": "a", "done": false, "who": {"now": true}}"#, later = #"{"text": "a", "done": false, "who": {"now": false, "next": 5000}}"#
@@ -400,11 +400,12 @@ import Testing
 
     /// A session has the whole of it, so no part gets a name, and it counts only while its Mac still reports.
     @Test func aSessionOnTheWholeOfAThingIsWorkOnItNow() throws {
-        let all = [ask("open", working: true, open), ask("later", working: true, later), ask("waits", waits: true, working: true, open), ask("nobody", open)].joined(separator: ",")
+        let all = [ask("open", working: "this", open), ask("later", working: "this", later), ask("waits", waits: true, working: "this", open), ask("shared", working: "several", open), ask("newer word", working: "x", open)].joined(separator: ",")
         let wanted = Wanted([try report("one", all)])
-        #expect(Set(wanted.things(.now).map(\.id)) == ["open", "later"] && wanted.things(.needsYou).map(\.id) == ["waits"] && wanted.things(.nobody).map(\.id) == ["nobody"])
+        #expect(Set(wanted.things(.now).map(\.id)) == ["open", "later"] && wanted.things(.needsYou).map(\.id) == ["waits"] && Set(wanted.things(.nobody).map(\.id)) == ["shared", "newer word"])
+        #expect(wanted.things.first { $0.id == "shared" }?.session == .several && wanted.things.first { $0.id == "newer word" }?.session == nil)
         #expect(wanted.things.first { $0.id == "open" }?.parts[0].who.isEmpty == true)
-        let quiet = try report("one", quiet: true, ask("open", working: true, open)), other = try report("two", ask("open", open))
+        let quiet = try report("one", quiet: true, ask("open", working: "this", open)), other = try report("two", ask("open", open))
         #expect(Wanted([quiet]).things[0].group == .old && Wanted([quiet, other]).things[0].group == .nobody)
     }
 

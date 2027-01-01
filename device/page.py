@@ -370,7 +370,7 @@ def of_asked(body):
                 parts.append(part)
             if not line(a["id"], 100) or not text(a["words"]) or not when(a["asked"]) or not when(a["changed"]) or type(a["waits"]) is not bool:
                 return None
-            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], **({"working": True} if a.get("working") is True else {}), "parts": parts})
+            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], **({"working": a["working"]} if a.get("working") in ("this", "several") else {}), "parts": parts})
         for w in body["leave"]:
             if not line(w["id"], 200) or not (w["tool"] is None or line(w["tool"], 200)) or type(w["until"]) is not int:
                 return None

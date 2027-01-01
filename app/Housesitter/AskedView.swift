@@ -139,11 +139,12 @@ private struct ThingView: View {
                         Text(thing.words).font(.title3.weight(.semibold)).foregroundStyle(house.ink).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                         if let asked = thing.asked { Text("You asked \(asked.said).") }
                         if thing.group == .needsYou { Text("Its agent is waiting for you.").fontWeight(.medium).foregroundStyle(house.alarm) }
-                        if thing.working, thing.group == .now { Text("An agent is working on this. It doesn’t say which part.") }
+                        if thing.session == .this { Text("An agent is working on this. It doesn’t say which part.") }
+                        if thing.session == .several { Text("An agent is working on this, or on something else kept with it. It doesn’t say which.") }
                         if thing.group == .old, let agent = thing.keepers.first(where: \.quiet) { Text("\(fleet.macs.title(of: agent.mac)) was \(agent.since), so this may have changed.").foregroundStyle(house.alarm) }
                     }
                     VStack(alignment: .leading, spacing: 16) { ForEach(Array(thing.parts.enumerated()), id: \.offset) { part($1, of: thing) } }
-                    if !thing.working, thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
+                    if thing.session == nil, thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
                     if let open = chat(thing) { OuroButton("Ask about this", variant: .outline, action: open) }
                 } else {
                     Text("This is finished, or your Macs no longer say anything about it.")
@@ -160,9 +161,9 @@ private struct ThingView: View {
 
     @ViewBuilder private func part(_ part: Wanted.Part, of thing: Wanted.Thing) -> some View {
         if !part.done, let open = chat(thing, part) {
-            Button(action: open) { line(part, old: thing.keepers.allSatisfy(\.quiet), working: thing.working, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
+            Button(action: open) { line(part, old: thing.keepers.allSatisfy(\.quiet), working: thing.session == .this, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
         } else {
-            line(part, old: thing.keepers.allSatisfy(\.quiet), working: thing.working)
+            line(part, old: thing.keepers.allSatisfy(\.quiet), working: thing.session == .this)
         }
     }
 
@@ -260,8 +261,8 @@ private extension Wanted.Thing {
     /// Who has it, for its row: one name, and how many more.
     func whoHasIt(_ macs: [Mac], quiet: [Wanted.Agent]) -> String? {
         if group == .needsYou { return "\(waiting.first?.name.typeset ?? "Its agent") is waiting for you" }
-        if working, first?.now != true || first?.agent.quiet == true { return "An agent is working on it" }
-        guard let first else { return nil }
+        if session == .this, first?.now != true || first?.agent.quiet == true { return "An agent is working on it" }
+        guard let first else { return session == nil ? nil : "An agent may be on this" }
         let agent = first.agent
         var line = first.said(macs, includeAge: agent.heard == nil)
         if let report = agent.report(in: quiet, macs: macs), report.repeatTime { line += " (last report: \(report.time))" }

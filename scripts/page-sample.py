@@ -64,7 +64,8 @@ def tell_asked(now):
         ask("photos", "Put last summer's photos in one album, without the doubles", 3, [part("Find the doubles", at=ago(25)), part("Make the album", job(True)), part("Share it with the family")]),
         ask("bills", "Tell me when the power bill is in", 6, [part("Look for the bill every morning", job(next=now + 26 * 3600000))]),
         ask("recipes", "Scan grandma's recipe cards so I can search them", 9, [part("Scan the cards", by=ago(4 * 1440)), part("Make them searchable")]),
-        dict(ask("fence", "Find out who mends the garden fence and get a price", 2, [part("Ask the neighbours", by=ago(600)), part("Get two prices"), part("Pick a day")]), working=True),
+        dict(ask("fence", "Find out who mends the garden fence and get a price", 2, [part("Ask the neighbours", by=ago(600)), part("Get two prices"), part("Pick a day")]), working="this"),
+        dict(ask("hedge", "Trim the hedge before the birds nest", 2, [part("Borrow the long shears")]), working="several"),
         ask("boiler", "Book someone to look at the boiler", 1, [part("Book a visit")]),
     ] + wait_sample["asks"]
     there = [ask("backup", "Check that the backups really open again", 4, [part("Open last week's backup", at=ago(90)), part("Do the same for the old laptop", job(True))]), dict(own[1], parts=[dict(p, who=None) for p in own[1]["parts"]])]

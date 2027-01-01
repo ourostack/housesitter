@@ -40,6 +40,6 @@ export async function cardSessions(desks, file, { now = Date.now() } = {}) {
       console.error(`Could not ask ${desk} which cards have a session: ${String(e.stderr || e.message).trim().split('\n')[0]}`);
     }
   }));
-  fs.writeFileSync(file, JSON.stringify(seats), { mode: 0o600 });
+  try { fs.writeFileSync(file, JSON.stringify(seats), { mode: 0o600 }); } catch (e) { console.error(`Could not remember which cards have a session: ${e.message}`); }
   return new Set(Object.values(seats).flatMap((s) => Object.values(s)).filter((s) => s.card && now - s.at < SILENT_MS).map((s) => s.card));
 }
