@@ -45,6 +45,17 @@ test('a card says what was asked, when, and each part without the notes agents k
   assert.notEqual(id(), id({ card: 'garden/pond' }));
 });
 
+test('what ouroboros moved to a card from its older records is told once, until it ended', () => {
+  const moved = (title, id, more = '') => `## ${title}\n\n> dig a pond\n> for frogs\n\n- Who: Ada\n- When: 2026-12-27T02:42:24Z\n${more}- Old record: \`${id}\`\n\nThe parts, in the words they were written down in:\n\n- \`dig\`: dig it (also \`garden/dig#dig\`). done by Sam | Kim\n- \`frogs\`: find frogs\n`;
+  const text = `---\nstatus: processing\nupdated: '${CHANGED}'\n---\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| dig | — | — | delivered | done by Sam \\| Kim |\n| frogs | — | — | pending | — |\n\n`;
+  const all = `${text}${moved('The ask', 'r1')}\n${moved('Asked earlier: dig', 'r2', '- How it ended: kept\n')}\n${moved('Asked earlier: dig', 'r3')}\n## Asked for\n\n${SHED.replace('(m1)', '(r3)')}\n`;
+  for (const said of [all, all.replaceAll('\n', '\r\n')]) {
+    const { asks } = asksOn({ card: 'garden/pond', text: said });
+    assert.deepEqual(asks.map((a) => a.words), ['paint the shed', 'dig a pond\nfor frogs']);
+    assert.deepEqual([asks[1].by, asks[1].asked, asks[1].parts], ['Ada', Date.parse('2026-12-27T02:42:24Z'), [{ text: 'dig it', done: true }, { text: 'find frogs', done: false }]]);
+  }
+});
+
 test('a session on a card has the one open ask it keeps, and may have any of several', () => {
   const pond = { card: 'garden/pond' };
   const cards = [card([SHED, entry('mix', ['[x] mix'])]), card([entry('dig'), entry('fill'), entry('a promise', [], 'Birch')], pond), card(entry('hinge'), { card: 'garden/gate' })];
@@ -54,7 +65,7 @@ test('a session on a card has the one open ask it keeps, and may have any of sev
 });
 
 test('the last open part of a card is held by the machine of its session, also one that no KVM hears', () => {
-  const working = on('garden/shed', 'Cabin.local', 'cabin', 'HOME');
+  const working = on('garden/shed', 'Cabin.lan', 'cabin', 'HOME');
   const { asks: [ask], machine, others } = told(all(), { working });
   assert.equal(machine, 'home');
   assert.deepEqual(ask.parts[1].who, { now: true, next: null });

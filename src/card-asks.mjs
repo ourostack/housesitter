@@ -1,10 +1,12 @@
 // What people asked an agent for, as its desk keeps it: each thing is an entry under `## Asked for` on a card, with who asked and
-// when, their words, and a box for each part. ouroboros writes them so (`heart/asks_to_cards.rs`) and its agents keep them.
+// when, their words, and a box for each part. What ouroboros moved from its own older records (`heart/asks_to_cards.rs`) has a
+// section of its own instead, with its parts in the card's Steps table.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const ENDED = ['done', 'cancelled'];
+const OVER = ['delivered', 'merged', 'dropped', 'done']; // a step that nothing is left of
 const foldersIn = (dir) => {
   try { return fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && /^[A-Za-z0-9][\w.-]*$/.test(e.name)).map((e) => e.name); }
   catch (e) { if (e.code === 'ENOENT') return null; throw e; } // one it may not read is not an empty one
@@ -51,8 +53,36 @@ const wordsOf = (said) => {
   return (quoted ? quoted[1] : said).trim();
 };
 
+const idOf = (...of) => createHash('sha256').update(of.join('\n')).digest('hex').slice(0, 24);
+
+/** The state and evidence of each row of the card's Steps table. */
+function stepsOf(text) {
+  const table = /^## Steps[ \t]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(text)?.[1] ?? '';
+  return new Map(table.split(/\r?\n/).filter((l) => l.startsWith('|')).map((l) => {
+    const cells = l.split(/(?<!\\)\|/).map((c) => c.trim().replaceAll('\\|', '|'));
+    return [cells[1], { state: cells[4], evidence: cells[5] ?? '' }];
+  }));
+}
+
+/** The asks ouroboros moved to this card, but for those that ended or that `## Asked for` has by now, which names the old record. */
+function movedOn(card, text, askedFor) {
+  const steps = stepsOf(text);
+  return [...text.matchAll(/^## (?:The ask|Asked earlier: .*)[ \t]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)].flatMap(([, said]) => {
+    const field = (k) => new RegExp(`^- ${k}: (.*)$`, 'm').exec(said)?.[1].trim();
+    const words = [...said.matchAll(/^> ?(.*)$/gm)].map((m) => m[1].trim()).join('\n').trim();
+    const record = /^`([^`]+)`$/.exec(field('Old record') ?? '')?.[1];
+    if (!words || !record || field('How it ended') || askedFor.includes(record)) return [];
+    const parts = [...said.matchAll(/^- `([^`]+)`: (.*)$/gm)].map(([, step, part]) => {
+      const { state, evidence } = steps.get(step) ?? {}, told = `. ${evidence}`;
+      const own = part.trim();
+      return { text: (evidence && own.endsWith(told) ? own.slice(0, -told.length) : own).replace(/ \(also `[^`]+`\)$/, ''), done: OVER.includes(state) };
+    });
+    return [{ id: idOf(card, record), by: field('Who') ?? '', asked: Date.parse(field('When')) || null, words, parts }];
+  });
+}
+
 /** What a card says was asked: `{ status, changed, asks: [{ id, by, words, asked, parts: [{ text, done }] }] }`, `by` as the card names them.
- *  The id comes from the card and the entry's first line, so every Mac with the card gives it the same one. */
+ *  The id comes from the card and the entry's first line or old record, so every Mac with the card gives it the same one. */
 export function asksOn({ card, text }) {
   const section = /^## Asked for[ \t]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(text)?.[1] ?? '';
   const asks = [];
@@ -60,7 +90,7 @@ export function asksOn({ card, text }) {
   for (const line of section.split(/\r?\n/)) {
     const head = /^- \*\*([^*]+?):\*\*\s*(.*)$/.exec(line);
     if (head) {
-      ask = { id: createHash('sha256').update(`${card}\n${line}`).digest('hex').slice(0, 24), by: head[1].split(',').at(-1).trim(), asked: whenOf(head[1]), said: head[2], parts: [] };
+      ask = { id: idOf(card, line), by: head[1].split(',').at(-1).trim(), asked: whenOf(head[1]), said: head[2], parts: [] };
       asks.push(ask);
     } else if (/^\S/.test(line)) {
       ask = null; // other text, which is not part of the entry above it
@@ -70,5 +100,5 @@ export function asksOn({ card, text }) {
       else if (!ask.parts.length && !/^\s+[-*+] /.test(line)) ask.said += `\n${line.trim()}`;
     }
   }
-  return { ...frontOf(text), asks: asks.map(({ said, ...a }) => ({ ...a, words: wordsOf(said) })) };
+  return { ...frontOf(text), asks: [...asks.map(({ said, ...a }) => ({ ...a, words: wordsOf(said) })), ...movedOn(card, text, section)] };
 }

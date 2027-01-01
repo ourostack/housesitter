@@ -30,8 +30,9 @@ export function namesOf(owner, friends) {
   return new Set([full, ...(others.some((f) => first(f) === first(owner)) ? [] : [first(owner)])].filter((n) => n && !others.some((f) => name(f) === n)));
 }
 
-/** A machine as Desk's session records name it, in a form that is the same wherever it is read. */
-const machineOf = (host) => printable(String(host ?? '').toLowerCase().replace(/\.local$/, '').replace(/\s+/g, '-'), 64);
+/** A machine as Desk's session records name it. The network it is on can add to that name, and the KVM compares it without spaces. */
+const hostOf = (host) => printable(String(host ?? '').replace(/\..*$/, ''), 64);
+const machineOf = (host) => hostOf(host).toLowerCase().replace(/ +/g, '-');
 
 // Not spawnSync: while it held the thread, another KVM's answer could wait unread until its own time ran out.
 const reads = (file, args, opts) => new Promise((resolve) => {
@@ -64,7 +65,7 @@ export function asked({ cards, leave, friends, host }, { was = null, now = Date.
   const heldBy = ({ host: name, at }, part) => {
     const id = machineOf(name);
     if (!id || id === machine) return;
-    const other = others.get(id) ?? { id, name: printable(name.replace(/\.local$/i, ''), 64), ago: Infinity, parts: [] };
+    const other = others.get(id) ?? { id, name: hostOf(name), ago: Infinity, parts: [] };
     other.ago = Math.min(other.ago, Math.max(0, now - at));
     if (!other.parts.some((p) => p.ask === part.ask)) other.parts.push({ ...part, now: true, next: null });
     others.set(id, other);
