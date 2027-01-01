@@ -150,7 +150,8 @@ private extension XCUIElementQuery {
     func testTapsDontWaitOnAnAnimationUIKitLeftCounted() {
         launch(["-strandAnimation", "YES"])
         let studio = see("Studio")
-        sleep(15) // the app strands one a few seconds after XCTest starts counting
+        _ = see("Stranded one animation", 60)
+        sleep(8) // the guard tells XCTest after 5 s
         let began = Date.now
         tapAboveTheBox(studio, in: app)
         XCTAssertLessThan(Date.now.timeIntervalSince(began), 30, "the first touch after doesn't wait a minute")

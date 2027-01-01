@@ -18,33 +18,39 @@ import UIKit
                 (notifier, waited) = (NSClassFromString("XCTAnimationsIdleNotifier"), waited + 1)
             }
             guard let notifier, let state = NSClassFromString("UIViewAnimationState") else { return }
-            var (open, said) = (0, "")
+            var (open, empty, said) = (0, 0, "")
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 let on = call(notifier, "isAnimationInProgress") == true ? moving(state) : nil
                 open = on == nil ? 0 : open + 1
+                empty = on?.isEmpty == true ? empty + 1 : 0
                 if let on, !on.isEmpty {
                     let now = on.joined(separator: "; ")
                     if open >= 10, now != said { NSLog("xctest hold: XCTest has counted one open for %d s, and these move: %@", open, now) }
                     said = now
-                    continue
                 }
-                guard open >= 5 else { continue }
+                guard empty >= 5 else { continue }
                 var told = 0
                 while call(notifier, "isAnimationInProgress") == true, told < 100 { call(notifier, "animationDidStop"); told += 1 }
-                NSLog("xctest hold: XCTest counted a UIKit animation open for %d s with none on any layer; told it %d stopped", open, told)
-                (open, said) = (0, "")
+                NSLog("xctest hold: XCTest counted a UIKit animation open for %d s, the last %d with none on any layer; told it %d stopped", open, empty, told)
+                (open, empty, said) = (0, 0, "")
             }
         }
     }
 
     /// UI tests only (`-strandAnimation YES`): three seconds after XCTest loads its count, leaves it one above what is open, as UIKit did
-    /// on the Duo. One UIKit animation is told it started a second time, through its own delegate, and stops once.
+    /// on the Duo. One UIKit animation is told it started a second time, through its own delegate, and stops once. Then an element named
+    /// "Stranded one animation" appears, so a test knows it happened.
     static func strandOne() {
         Task {
             for _ in 0..<60 where NSClassFromString("XCTAnimationsIdleNotifier") == nil { try? await Task.sleep(for: .seconds(1)) }
             try? await Task.sleep(for: .seconds(3))
-            let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+            var window: UIWindow?
+            for _ in 0..<60 {
+                window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+                if window != nil { break }
+                try? await Task.sleep(for: .seconds(1))
+            }
             guard let window else { return NSLog("xctest hold: no window to strand a count in") }
             let held = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
             window.addSubview(held)
@@ -53,6 +59,9 @@ import UIKit
                 return NSLog("xctest hold: no UIKit animation to strand a count with")
             }
             started.perform(NSSelectorFromString("animationDidStart:"), with: animation)
+            let mark = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            (mark.isAccessibilityElement, mark.accessibilityLabel, mark.isUserInteractionEnabled) = (true, "Stranded one animation", false)
+            window.addSubview(mark)
             NSLog("xctest hold: stranded one in XCTest's count")
         }
     }
@@ -82,7 +91,7 @@ import UIKit
                 let view = layer.delegate.map { String(describing: type(of: $0)) } ?? String(describing: type(of: layer))
                 return String(format: "%@ on %@ (%.1f s, %.1f s left)", key, view, animation.duration, animation.beginTime + animation.duration - now)
             }
-            + (layer.sublayers ?? []).flatMap(found)
+            + (layer.sublayers ?? []).flatMap(found) + (layer.mask.map(found) ?? [])
         }
         return UIApplication.shared.connectedScenes.flatMap { ($0 as? UIWindowScene)?.windows.flatMap { found($0.layer) } ?? [] }
     }
