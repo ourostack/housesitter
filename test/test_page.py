@@ -1175,6 +1175,15 @@ class Asked(ServerCase):
         self.put("config.json", {"owner": "new@example.com"})
         self.assertEqual(page.asked_for(), {"macs": []}, "wait words obey the existing owner boundary")
 
+    def test_a_session_on_the_whole_of_an_ask_is_told_only_as_its_keeper_says_it(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        self.check_in()
+        ask, other = self.ASKED["asks"][0], {"id": "m2", "name": "Loft", "ago": 1000, "parts": [{"ask": "a1", "part": 2, "now": False, "next": None}]}
+        for said, told in ((True, True), (None, None), ("yes", None)):
+            self.assertEqual(self.tell_asked(asks=[dict(ask, working=said)], machine="m1", others=[other])[0], 200)
+            keeper, loft = self.asked_for()
+            self.assertEqual((keeper["asks"][0].get("working"), loft["mac"], loft["asks"][0].get("working")), (told, "Loft", None), said)
+
     def test_wait_allowlist_keeps_unknown_states_and_leaves_out_only_a_malformed_one(self):
         report = json.loads(json.dumps(self.ASKED))
         part = report["asks"][0]["parts"][1]

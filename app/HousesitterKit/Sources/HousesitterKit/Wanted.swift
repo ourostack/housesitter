@@ -5,7 +5,7 @@ import Foundation
 public struct Wanted: Equatable, Sendable {
     /// One Mac's own word, as a KVM's `/api/asked` tells it.
     struct Report: Decodable, Sendable {
-        struct Ask: Decodable, Sendable { var id: String, words: String, asked: Double?, changed: Double?, waits: Bool, parts: [Part] }
+        struct Ask: Decodable, Sendable { var id: String, words: String, asked: Double?, changed: Double?, waits: Bool, working: Bool?, parts: [Part] }
         struct Part: Decodable, Sendable {
             struct Who: Decodable, Sendable { var now: Bool, next: Double? }
             struct Wait: Decodable, Equatable, Sendable { var state: String, reason: String, since: Double? }
@@ -87,6 +87,8 @@ public struct Wanted: Equatable, Sendable {
         public var asked: Date?
         /// Who waits for you, as their Macs last said.
         public var waiting: [Agent]
+        /// A session of an agent's has the whole of it, and nobody can say which part it is on.
+        public var working = false
         public var parts: [Part]
         /// Whose records it is in.
         public var keepers: [Agent]
@@ -102,7 +104,7 @@ public struct Wanted: Equatable, Sendable {
             if keepers.allSatisfy(\.quiet) { return .old }
             if !waiting.isEmpty { return .needsYou }
             let live = holders.filter { !$0.agent.quiet }
-            return live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
+            return working || live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
         }
     }
 
@@ -181,7 +183,7 @@ public struct Wanted: Equatable, Sendable {
                 }
                 return out
             }
-            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), parts: parts, keepers: all.map(\.0))
+            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), working: word.contains { !$0.0.quiet && $0.1.working == true }, parts: parts, keepers: all.map(\.0))
         }
         .sorted { a, b in
             let seen = (a.moved?.seen == true, b.moved?.seen == true)

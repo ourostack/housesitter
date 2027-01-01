@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { ouroDb, PAGE_PORT, printable } from './check-in.mjs';
+import { cardSessions } from './card-sessions.mjs';
 import { readJson } from './recovery.mjs';
 
 const WATCHED_MS = 10 * 60000; // looks further apart than this can't say when a part was finished, only by when
@@ -109,8 +110,8 @@ function othersOf(others, machine, now) {
 
 /** What to tell the KVMs, and what to remember for the next look. A part's finish has no time of its own in the records, only
  *  the ask's last change. So `at` is that change for a part seen to finish between two close looks, and `by`, the latest it
- *  can have been, for any other. */
-export function asked({ asks, tasks, leave, others = [], machine, paused, friends }, { was = null, now = Date.now(), status = () => null } = {}) {
+ *  can have been, for any other. `working` says that a session has the card that keeps the ask, on any part of it. */
+export function asked({ asks, tasks, leave, others = [], machine, paused, friends }, { was = null, now = Date.now(), status = () => null, working = new Set() } = {}) {
   const owner = ownerOf(friends);
   if (!owner) return { report: null, memory: was };
   const close = !!was && now - was.looked < WATCHED_MS;
@@ -135,7 +136,7 @@ export function asked({ asks, tasks, leave, others = [], machine, paused, friend
       return { text, done: true, ...done[text] };
     });
     memory.asks[a.id] = done;
-    return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', parts };
+    return { id: a.id, words: short(a.words), asked: Date.parse(a.createdAt) || null, changed, waits: status(a.keptBy) === 'collaborating', ...(working.has(a.keptBy) ? { working: true } : {}), parts };
   });
   const waiting = leave.filter((l) => (l.stage ?? 'pending') === 'pending' && l.expires_at_ms > now).map((l) => ({ id: l.id, tool: l.tool_call?.name ?? null, until: l.expires_at_ms }));
   return { report: { asks: list, leave: waiting, machine, others: othersOf(others, machine, now) }, memory };
@@ -146,7 +147,9 @@ export async function askedOf(agent, file, { home = os.homedir(), run, now = Dat
   const bundle = path.join(home, 'AgentBundles', `${agent}.ouro`);
   const kept = Object.values(readJson(path.join(bundle, 'agent.json'))?.desks ?? {}).filter((d) => typeof d === 'string').map((d) => d.replace(/^~(?=\/|$)/, home));
   if (!allowed()) return null;
-  const { report, memory } = asked(await records(agent, { home, run }), { was: readJson(file), now, status: (card) => cardStatus(card, [path.join(bundle, 'desk'), ...kept]) });
+  const desks = [path.join(bundle, 'desk'), ...kept];
+  const [read, working] = await Promise.all([records(agent, { home, run }), cardSessions(desks, file.replace(/(\.json)?$/, '-sessions.json'), { now })]);
+  const { report, memory } = asked(read, { was: readJson(file), now, status: (card) => cardStatus(card, desks), working });
   if (memory) fs.writeFileSync(file, JSON.stringify(memory), { mode: 0o600 });
   return report;
 }

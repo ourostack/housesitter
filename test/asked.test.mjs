@@ -52,6 +52,12 @@ test('each part says whether it is being done now, later or by no one listed', (
   assert.equal(parts(all({ tasks: [task({ ...later, machine_id: 'm2' })] }))[1].who, undefined, "another Mac's job is that Mac's to say");
 });
 
+test('a session on the card that keeps an ask has the ask, and no part of it', () => {
+  const asks = [ask({ keptBy: 'garden/shed' }), ask({ id: 'a2', keptBy: 'garden/pond' }), ask({ id: 'a3' })];
+  const { report } = asked(all({ asks }), { now: NOW, working: new Set(['garden/shed']) });
+  assert.deepEqual(report.asks.map((a) => [a.working, a.parts[1].who]), [[true, undefined], [undefined, undefined], [undefined, undefined]]);
+});
+
 test('a part another machine has is told with how long ago that machine was heard', () => {
   const part = (step, o = {}) => ({ step, now: false, next_ms: null, ...o });
   const others = [
