@@ -1,6 +1,6 @@
 // housesitter restart-copilot --disk-prune: below 80% nothing happens; above it only safe classes are pruned, and a
 // worktree that a session uses, a process has open, or that changed in the last day is never removed, whatever its name.
-import './setup.mjs';
+import { sandbox } from './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
 import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenAmong, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
@@ -65,7 +67,9 @@ function fake(over = {}) {
     thin: (x) => { log.thinned = (log.thinned || []); log.thinned.push(x); free += 10 * GIB; return true; },
     ledger: (r) => { log.ledger = (log.ledger || []); log.ledger.push(r); },
     breakdown: () => over.breakdown || null,
-    sessionRows: async () => ({ archived: over.archived || [], live: new Set(over.live || []), known: new Set([...(over.live || []), ...(over.archived || []), ...(over.listed || [])]) }),
+    sessionRows: async () => ({ archived: over.archived || [], filesArchived: new Set((over.archived || []).filter((id) => !(over.live || []).includes(id))), live: new Set(over.live || []), known: new Set([...(over.live || []), ...(over.archived || []), ...(over.listed || [])]), running: new Set(), auto: new Set() }),
+    scratchHeld: () => null,
+    openFresh: (p) => d.open(p),
     // Shepherd's compressHistory, as a fake: 5:1 on the history it is given, and a refusal for the ids in over.compressFails.
     compress: async (id, { dryRun }) => {
       if (over.compressFails?.includes(id)) return { id, ok: false, before: null, after: null, why: 'refused' };
@@ -1074,6 +1078,273 @@ test('retention: a dry run removes nothing and a session without files/ is skipp
   assert.equal(r.reclaimedBytes, 2 * GIB);
 });
 
+function archivedFilesFixture(t) {
+  const home = path.join(sandbox, `archive-files-2091-${createHash('sha256').update(t.name).digest('hex').slice(0, 8)}`);
+  const copilot = path.join(home, '.copilot');
+  fs.mkdirSync(copilot, { recursive: true });
+  const dbFile = path.join(copilot, 'data.db'), db = new DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE sessions (id TEXT, archived_at TEXT, is_running INT);
+    CREATE TABLE workspaces (session_id TEXT, archived_at TEXT, worktree_id TEXT);
+    CREATE TABLE session_automations (session_id TEXT, owner_session_id TEXT);
+    CREATE TABLE worktrees (id TEXT, path TEXT);
+    CREATE TABLE reusable_worktree_pool (path TEXT);`);
+  t.after(() => db.close());
+  t.mock.method(childProcess, 'spawn', (cmd, args) => {
+    assert.equal(cmd, '/usr/bin/sqlite3');
+    assert.equal(args.at(-2), dbFile);
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => {
+      try { child.stdout.end(JSON.stringify(db.prepare(args.at(-1)).all())); child.emit('close', 0, null); }
+      catch (e) { child.stderr.end(e.message); child.emit('close', 1, null); }
+    });
+    return child;
+  });
+  let findFailure = false;
+  t.mock.method(childProcess, 'spawnSync', (cmd, args) => {
+    if (cmd === '/usr/bin/du') return { status: 0, stdout: '65536\tfixture\n' };
+    if (cmd !== '/usr/bin/find') return { status: 1, stdout: '', error: new Error('fixture refuses host commands') };
+    if (findFailure) return { status: 1, stdout: '' };
+    const cutoff = Date.now() - Number(args[2].slice(1)) * (args[1] === '-mtime' ? DAY : 60000);
+    const todo = [args[0]];
+    while (todo.length) {
+      const p = todo.pop(), st = fs.lstatSync(p);
+      if (st.mtimeMs > cutoff) return { status: 0, stdout: `${p}\n` };
+      if (st.isDirectory()) todo.push(...fs.readdirSync(p).map((n) => path.join(p, n)));
+    }
+    return { status: 0, stdout: '' };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const real = realDiskDeps({ home, state: path.join(home, 'state'), openFresh: () => false });
+  let next = 0;
+  const age = (dir, at = new Date(Date.now() - 20 * DAY)) => {
+    for (const n of fs.readdirSync(dir)) {
+      const p = path.join(dir, n);
+      if (fs.lstatSync(p).isDirectory()) age(p, at);
+      else fs.utimesSync(p, at, at);
+    }
+    fs.utimesSync(dir, at, at);
+  };
+  const make = ({ sessionArchive = null, workspaceArchive = undefined, running = 0 } = {}) => {
+    const id = `00000000-0000-0000-0000-${String(++next).padStart(12, '0')}`;
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(id, sessionArchive, running);
+    if (workspaceArchive !== undefined) db.prepare('INSERT INTO workspaces VALUES (?, ?, NULL)').run(id, workspaceArchive);
+    const dir = path.join(copilot, 'session-state', id), files = path.join(dir, 'files');
+    fs.mkdirSync(files, { recursive: true });
+    for (const name of ['files/note.txt', 'events.jsonl', 'images/one.png', 'checkpoints/one.json']) {
+      const p = path.join(dir, ...name.split('/'));
+      fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, `synthetic ${name}`);
+    }
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), `${JSON.stringify({ type: 'session.start', data: { sessionId: id } })}\n`);
+    fs.writeFileSync(path.join(dir, 'checkpoints', 'one.json'), JSON.stringify({ content: 'synthetic checkpoint' }));
+    const sessionDb = new DatabaseSync(path.join(dir, 'session.db'));
+    sessionDb.exec("CREATE TABLE retained_checkpoint (content TEXT); INSERT INTO retained_checkpoint VALUES ('synthetic checkpoint')");
+    sessionDb.close();
+    age(dir);
+    const restoreFiles = new Map(['events.jsonl', 'session.db', 'images/one.png', 'checkpoints/one.json'].map((name) => [name, fs.readFileSync(path.join(dir, ...name.split('/')))]));
+    return { id, dir, files, restoreFiles };
+  };
+  const run = async ({ dry = false, idle = false, low = false, change, overrides = {} } = {}) => {
+    const f = fake({ freeGib: low ? 1 : 600 });
+    Object.assign(f.d, {
+      now: Date.now, load: real.load, sessionRows: real.sessionRows, archivedScratch: real.archivedScratch,
+      idleSessionScratch: real.idleSessionScratch, oldSessions: real.oldSessions, deadSessions: real.deadSessions,
+      liveSessions: real.liveSessions, scratchHeld: real.scratchHeld, quietFor: real.quietFor,
+      openFresh: real.openFresh,
+      remove: (p) => {
+        f.log.cache.push(p);
+        if (path.basename(p) === 'files') fs.renameSync(p, path.join(home, `removed-${path.basename(path.dirname(p))}`));
+      },
+      size: (p) => { change?.(p); return GIB; },
+    }, overrides);
+    if (idle) {
+      let first = true;
+      f.d.sessionRows = async () => {
+        const rows = await real.sessionRows();
+        if (first && rows) { first = false; return { ...rows, filesArchived: new Set() }; }
+        return rows;
+      };
+    }
+    await real.load();
+    const transcript = [];
+    const result = await pass({ force: true, dry_run: dry }, f.d, (line) => transcript.push(line));
+    return { ...f, result, transcript };
+  };
+  return { home, db, real, make, age, run, failFind: (value = true) => { findFailure = value; } };
+}
+
+test('archive files 2091: both archive sources, mixed workspaces and unarchive transitions retain restore data', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const project = q.make({ workspaceArchive: archived }), standalone = q.make({ sessionArchive: archived });
+  const both = q.make({ sessionArchive: archived, workspaceArchive: archived });
+  const live = q.make(), mixed = q.make({ workspaceArchive: archived }), activeWorkspace = q.make({ sessionArchive: archived, workspaceArchive: null });
+  q.db.prepare('INSERT INTO workspaces VALUES (?, NULL, NULL)').run(mixed.id);
+  let r = await q.run({ dry: true, low: true });
+  assert.equal(r.result.reclaimedBytes, 5 * GIB);
+  assert.deepEqual(r.log.cache, []);
+  assert.ok(r.transcript.some((s) => s.includes(`would remove files/ of archived session ${project.id.slice(0, 8)}`)));
+  q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(project.id);
+  q.db.prepare('UPDATE sessions SET archived_at = NULL WHERE id = ?').run(standalone.id);
+  r = await q.run({ dry: true, low: true });
+  assert.equal(r.result.reclaimedBytes, 3 * GIB, 'unarchiving either sole archive source cancels files eligibility');
+  q.db.prepare('UPDATE workspaces SET archived_at = ? WHERE session_id = ?').run(archived, project.id);
+  q.db.prepare('UPDATE sessions SET archived_at = ? WHERE id = ?').run(archived, standalone.id);
+  r = await q.run({ low: true });
+  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, both.files, mixed.files, activeWorkspace.files].sort());
+  assert.deepEqual(q.real.deadSessions(), [], 'all listed archives are excluded from files-and-images removal');
+  for (const s of [project, standalone, both, live, mixed, activeWorkspace]) {
+    for (const [name, content] of s.restoreFiles) {
+      assert.deepEqual(fs.readFileSync(path.join(s.dir, ...name.split('/'))), content);
+    }
+    const retained = new DatabaseSync(path.join(s.dir, 'session.db'), { readOnly: true });
+    assert.equal(retained.prepare('SELECT content FROM retained_checkpoint').get().content, 'synthetic checkpoint');
+    retained.close();
+  }
+  assert.ok(fs.existsSync(live.files));
+  q.db.exec('UPDATE sessions SET archived_at = NULL; UPDATE workspaces SET archived_at = NULL');
+  const restoredRows = await q.real.sessionRows();
+  for (const s of [project, standalone, both, mixed, activeWorkspace]) {
+    assert.ok(restoredRows.live.has(s.id));
+    assert.ok(!restoredRows.filesArchived.has(s.id));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'checkpoints', 'one.json'))).content, 'synthetic checkpoint');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'events.jsonl'))).data.sessionId, s.id);
+  }
+});
+
+test('archive files 2091: both stages keep running, automated, open, recent, locked and embedded unpushed work', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const openFiles = new Set();
+  for (const idle of [false, true]) {
+    const running = q.make({ workspaceArchive: archived, running: 1 });
+    const automated = q.make({ workspaceArchive: archived }), owner = q.make({ workspaceArchive: archived });
+    q.db.prepare('INSERT INTO session_automations VALUES (?, ?)').run(automated.id, owner.id);
+    const open = q.make({ workspaceArchive: archived }), recent = q.make({ workspaceArchive: archived });
+    openFiles.add(open.files);
+    fs.utimesSync(path.join(recent.files, 'note.txt'), new Date(), new Date());
+    const locked = q.make({ workspaceArchive: archived });
+    fs.writeFileSync(path.join(locked.dir, `inuse.${process.pid}.lock`), '');
+    q.age(locked.dir);
+    const checkout = q.make({ workspaceArchive: archived });
+    const repo = path.join(checkout.files, 'a', 'b', 'c', 'd', 'e', 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd: repo, encoding: 'utf8', timeout: 10000, stdio: 'pipe' });
+    git('init', '-q');
+    fs.writeFileSync(path.join(repo, 'unpublished.txt'), 'synthetic work');
+    git('add', 'unpublished.txt'); git('commit', '-qm', 'Synthetic unpublished work');
+    assert.match(git('rev-list', '--all', '--not', '--remotes'), /[a-f0-9]{40}/);
+    q.age(checkout.dir);
+    const linked = q.make({ sessionArchive: archived });
+    fs.writeFileSync(path.join(linked.files, '.git'), 'gitdir: synthetic-absent-checkout');
+    q.age(linked.dir);
+    const r = await q.run({ idle, low: true, overrides: { openFresh: (p) => openFiles.has(p) } });
+    assert.deepEqual(r.log.cache, [], `no removal through ${idle ? 'idle' : 'archived'} stage`);
+    for (const s of [running, automated, owner, open, recent, locked, checkout, linked]) assert.ok(fs.existsSync(s.files));
+  }
+});
+
+test('archive files 2091: either unreadable table or safeguard fails closed through every removal path', async (t) => {
+  const q = archivedFilesFixture(t);
+  const s = q.make({ workspaceArchive: '2026-12-01T00:00:00Z' });
+  for (const idle of [false, true]) {
+    for (const overrides of [
+      { openFresh: () => null },
+      { openFresh: () => { throw new Error('unreadable open files'); } },
+      { scratchHeld: () => 'checkout state unreadable' },
+      { scratchHeld: () => undefined },
+      { quietFor: () => NaN },
+    ]) {
+      const r = await q.run({ idle, low: true, overrides });
+      assert.deepEqual(r.log.cache, []);
+    }
+  }
+  q.failFind();
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'nonzero find exit is not quiet');
+  q.failFind(false);
+  for (const table of ['sessions', 'workspaces', 'session_automations']) {
+    q.db.exec(`ALTER TABLE ${table} RENAME TO saved_${table}`);
+    for (const dry of [false, true]) {
+      const r = await q.run({ dry, low: true });
+      assert.deepEqual(r.log.cache, [], `${table} unreadable retains files, images and whole session`);
+      assert.equal(r.result.reclaimedBytes, 0);
+    }
+    q.db.exec(`ALTER TABLE saved_${table} RENAME TO ${table}`);
+  }
+  assert.ok(fs.existsSync(s.files));
+});
+
+test('archive files 2091: unknown archive dates, running state, open files and checkout reads retain data', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z';
+  const malformedWorkspace = q.make({ workspaceArchive: 'not a date' });
+  const malformedSession = q.make({ sessionArchive: '', workspaceArchive: archive });
+  const unknownRunning = q.make({ workspaceArchive: archive, running: null });
+  const unreadable = q.make({ workspaceArchive: archive }), boundary = q.make({ workspaceArchive: archive });
+  const orphan = q.make({ workspaceArchive: archive }), unknownLock = q.make({ workspaceArchive: archive });
+  q.db.prepare('DELETE FROM sessions WHERE id = ?').run(orphan.id);
+  fs.writeFileSync(path.join(unknownLock.dir, 'inuse.unknown.lock'), '');
+  q.age(unknownLock.dir);
+  fs.utimesSync(path.join(boundary.files, 'note.txt'), new Date(Date.now() - 72 * 3600000 + 60000), new Date(Date.now() - 72 * 3600000 + 60000));
+  const read = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (p, ...args) => {
+    if (p === unreadable.files && args[0]?.withFileTypes) throw Object.assign(new Error('synthetic unreadable checkout'), { code: 'EACCES' });
+    return read(p, ...args);
+  });
+  assert.deepEqual((await q.run({ low: true })).log.cache, []);
+  for (const s of [malformedWorkspace, malformedSession, unknownRunning, unreadable, boundary, orphan, unknownLock]) assert.ok(fs.existsSync(s.files));
+  q.db.exec('ALTER TABLE workspaces RENAME COLUMN archived_at TO unknown_archive');
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'an unreadable archive column is not an empty archive table');
+  q.db.exec('ALTER TABLE workspaces RENAME COLUMN unknown_archive TO archived_at');
+  q.db.exec('ALTER TABLE sessions RENAME COLUMN is_running TO unknown_running');
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'the running query must be readable');
+});
+
+test('archive files 2091: both stages recheck archive, running, automation and checkout after sizing', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z';
+  for (const idle of [false, true]) {
+    for (const kind of ['unarchive', 'running', 'automation', 'checkout']) {
+      const s = q.make({ workspaceArchive: archive });
+      const r = await q.run({ idle, change: (p) => {
+        if (p !== s.files) return;
+        if (kind === 'unarchive') q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(s.id);
+        if (kind === 'running') q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+        if (kind === 'automation') q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(s.id);
+        if (kind === 'checkout') { fs.writeFileSync(path.join(s.files, '.git'), 'gitdir: synthetic'); q.age(s.dir); }
+      } });
+      assert.deepEqual(r.log.cache, [], `${kind} changed after enumeration, before ${idle ? 'idle' : 'archived'} removal`);
+      assert.ok(fs.existsSync(s.files));
+    }
+  }
+});
+
+test('archive files 2091: both stages retain transitions and uncertainty during the checkout walk', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z', openFiles = new Set();
+  for (const idle of [false, true]) {
+    for (const kind of ['unarchive', 'running', 'automation', 'open', 'write', 'unreadable']) {
+      const s = q.make({ workspaceArchive: archive });
+      const r = await q.run({ idle, overrides: {
+        openFresh: (p) => openFiles.has(p),
+        scratchHeld: (candidate) => {
+          const held = q.real.scratchHeld(candidate);
+          if (candidate.files !== s.files || held) return held;
+          if (kind === 'unarchive') q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(s.id);
+          if (kind === 'running') q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+          if (kind === 'automation') q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(s.id);
+          if (kind === 'open') openFiles.add(s.files);
+          if (kind === 'write') fs.writeFileSync(path.join(s.files, 'note.txt'), 'synthetic new work');
+          if (kind === 'unreadable') q.db.exec('ALTER TABLE workspaces RENAME TO saved_workspaces');
+          return null;
+        },
+      } });
+      if (kind === 'unreadable') {
+        q.db.exec('ALTER TABLE saved_workspaces RENAME TO workspaces');
+        q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+      }
+      assert.deepEqual(r.log.cache, [], `${kind} during the last walk must retain ${idle ? 'idle' : 'archived'} scratch`);
+      assert.ok(fs.existsSync(s.files));
+    }
+  }
+});
+
 test('retention: old gh cache entries go and fresh ones stay (the dep lists only old ones)', async () => {
   const { d, log } = fake({ freeGib: 600, ghOld: [{ path: '/h/.cache/gh/0a/old1', size: GIB }, { path: '/h/.cache/gh/ff/old2', size: GIB }] });
   const r = await pass({}, d);
@@ -1081,7 +1352,7 @@ test('retention: old gh cache entries go and fresh ones stay (the dep lists only
   assert.equal(r.reclaimedBytes, 2 * GIB);
 });
 
-test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48 h); known/archived waits 14 days; listed, open, protected or recent stay', async () => {
+test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48 h); all listed archives, open, protected or recent stay', async () => {
   const s = (id, ageMs, cwd = '/private/tmp') => ({ id, dir: `/s/${id}`, changedAt: NOW - ageMs, cwd });
   const { d, log } = fake({ freeGib: 600, archived: ['arch'], live: ['listed'], openFiles: ['/s/open'], protect: ['/s/prot'] });
   const rows = await d.sessionRows();
@@ -1091,7 +1362,7 @@ test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48
     s('ancient', 15 * DAY, '/Users/x/code/repo')];
   const r = await pass({}, d);
   assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/code', '/s/nocwd', '/s/ancient']);
-  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 2, 'changed within 14 days': 1, 'changed within 48 h': 1, 'a process has it open': 1, 'it is protected': 1 });
+  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 3, 'changed within 48 h': 1, 'a process has it open': 1, 'it is protected': 1 });
   log.cache.length = 0;
   d.openSnapshot = () => (p) => p === '/s/tmpdir';
   await pass({ force: true }, d);
