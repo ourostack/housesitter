@@ -139,7 +139,9 @@ def worker():
 
 def load(ready):
     end = time.monotonic() + 500
-    ready.write_text(json.dumps({"pid": os.getpid()}))
+    pending = ready.with_suffix(".pending")
+    pending.write_text(json.dumps({"pid": os.getpid()}))
+    pending.replace(ready)
     while time.monotonic() < end:
         start = time.monotonic()
         while time.monotonic() - start < 0.08:

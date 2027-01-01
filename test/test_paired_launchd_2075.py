@@ -23,6 +23,33 @@ def pair(a=(1, 4), b=(1, 2)):
 
 
 class PairedProbeTests(unittest.TestCase):
+    def test_load_reader_cannot_observe_partial_readiness(self):
+        ready = Path("synthetic-load.ready")
+        files = {}
+        child = Mock(pid=42)
+        child.poll.return_value = None
+        identity = Mock(return_value="42 stable-python paired-probe.py load synthetic-load.ready")
+
+        def write(path, text):
+            files[path] = ""
+            with self.assertRaisesRegex(RuntimeError, "deadline"):
+                probe.load_identity(child, ready, identity, "paired-probe.py", timeout=0)
+            files[path] = text
+
+        def replace(path, target):
+            files[target] = files.pop(path)
+
+        with patch.object(Path, "exists", autospec=True, side_effect=lambda path: path in files), \
+                patch.object(Path, "read_text", autospec=True, side_effect=lambda path: files[path]), \
+                patch.object(Path, "write_text", autospec=True, side_effect=write), \
+                patch.object(Path, "replace", autospec=True, side_effect=replace), \
+                patch.object(probe.os, "getpid", return_value=42), \
+                patch.object(probe.time, "monotonic", side_effect=[0, 0, 0, 501, 501]):
+            probe.load(ready)
+            self.assertEqual(probe.load_identity(child, ready, identity, "paired-probe.py"),
+                             identity.return_value)
+        self.assertEqual(files, {ready: '{"pid": 42}'})
+
     def test_load_identity_is_recorded_after_interpreter_startup(self):
         child = Mock(pid=42)
         child.poll.return_value = None
