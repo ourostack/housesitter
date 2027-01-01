@@ -177,10 +177,13 @@ import XCTest
     func scrollAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         let box = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
-        for _ in 0..<4 where window.frame.midY > box.frame.minY - 10 {
-            let from = box.frame.minY - 20, by = min(window.frame.midY - box.frame.minY / 2, from - 60)
+        for _ in 0..<4 {
+            let target = window.frame, asking = box.frame
+            if target.midY <= asking.minY - 10 { break }
+            let from = asking.minY - 20, by = min(target.midY - asking.minY / 2, from - 60)
             let screen = app.windows.firstMatch
-            let finger = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.frame.midX - screen.frame.minX, dy: from - screen.frame.minY))
+            let frame = screen.frame
+            let finger = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: target.midX - frame.minX, dy: from - frame.minY))
             // Held at the end, so the house stops where the finger does.
             finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -by)), withVelocity: .default, thenHoldForDuration: 0.3)
         }

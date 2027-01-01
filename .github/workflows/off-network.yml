@@ -28,6 +28,13 @@ jobs:
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
           cd app && "$RUNNER_TEMP/xcodegen/bin/xcodegen" -q
+      # Build before the first boot: compiling beside a new simulator's first boot makes both slower.
+      - name: Build the native tests once
+        run: |
+          xcodebuild build-for-testing -quiet -project app/Housesitter.xcodeproj -scheme Housesitter \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/off-network-build" \
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/off-network-build.log" 2>&1 \
+            || { tail -60 "$RUNNER_TEMP/off-network-build.log"; exit 1; }
       - name: Run the real native screens with fictional off-network events
         run: |
           node scripts/off-network-sample.mjs > "$RUNNER_TEMP/sealed-sample.log" 2>&1 & sample=$!
@@ -35,8 +42,11 @@ jobs:
           for attempt in $(seq 20); do curl -fsS http://127.0.0.1:4192/fresh > /dev/null && break; sleep 1; done
           curl -fsS http://127.0.0.1:4192/fresh > /dev/null
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild test -quiet -project app/Housesitter.xcodeproj -scheme Housesitter \
-            -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/off-network.xcresult" \
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b
+          xcodebuild test-without-building -quiet -project app/Housesitter.xcodeproj -scheme Housesitter \
+            -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/off-network-build" \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/off-network.xcresult" \
             -only-testing:HousesitterUITests/OffNetworkTests CODE_SIGNING_ALLOWED=NO
       - name: Save surrounding-context native screenshots
         if: always()
@@ -48,7 +58,9 @@ jobs:
         if: always()
         with:
           name: synthetic-off-network-evidence
+          compression-level: 0
           path: |
             ${{ runner.temp }}/off-network.xcresult
             ${{ runner.temp }}/off-network-pictures
+            ${{ runner.temp }}/off-network-build.log
             ${{ runner.temp }}/sealed-sample.log

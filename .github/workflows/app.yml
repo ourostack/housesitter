@@ -41,14 +41,25 @@ jobs:
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
-      - name: Test the app
+      - name: Build the app's tests once
         working-directory: app
         run: |
-          python3 ../scripts/page-sample.py 4173 &
-          node ../scripts/off-network-sample.mjs &
           xcodegen -q
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           mkdir -p "$RUNNER_TEMP/app"
+          echo "$phone" > "$RUNNER_TEMP/app/phone"
+          xcodebuild build-for-testing -quiet -project Housesitter.xcodeproj -scheme Housesitter \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/app-build" CODE_SIGNING_ALLOWED=NO \
+            > "$RUNNER_TEMP/app/build.log" 2>&1 || { tail -60 "$RUNNER_TEMP/app/build.log"; exit 1; }
+      - name: Test the app
+        working-directory: app
+        run: |
+          python3 ../scripts/page-sample.py 4173 & page=$!
+          node ../scripts/off-network-sample.mjs & sealed=$!
+          trap 'kill "$page" "$sealed" 2>/dev/null || true; wait "$page" "$sealed" 2>/dev/null || true' EXIT
+          phone=$(cat "$RUNNER_TEMP/app/phone")
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b
           for script in ci-quiet-watch.sh ci-stalls.py; do
             curl -fsSL --retry 5 -o "$RUNNER_TEMP/$script" "https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9f4f4d1229ff967ab4dd484e20e13df4e447e255/scripts/$script"
           done
@@ -57,7 +68,9 @@ jobs:
           tests() { # <recording> [-only-testing:...]
             local log="$RUNNER_TEMP/app/$1.log" ended=0 looks
             OURO_QUIET_WATCH_LOOK=10 OURO_RUN_LIMIT=3300 sh "$RUNNER_TEMP/ci-quiet-watch.sh" 900 "$log" \
-              xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" || ended=$?
+              xcodebuild test-without-building -project Housesitter.xcodeproj -scheme Housesitter \
+                -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/app-build" -parallel-testing-enabled NO \
+                -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" || ended=$?
             grep -E "error:|Test Case.*(passed|failed)|\*\* |^ci-quiet-watch:" "$log" || true
             python3 -I "$RUNNER_TEMP/ci-stalls.py" report "The $1 try" "$log" "$RUNNER_TEMP/app/$1.xcresult" | tee -a "$GITHUB_STEP_SUMMARY" || true
             looks=$(find "$RUNNER_TEMP/app" -name "$1-look-[0-9]*.txt" | wc -l | tr -d ' ')
@@ -77,19 +90,23 @@ jobs:
       # Mac is well, in app-pictures, to watch before changing them. The simulator records no sound.
       - name: Record the midnight show
         working-directory: app
-        # About 80 s on a well runner. A slow one can stall it, and a missing recording never fails the tests.
+        # About 80 s on a well runner. Keep its own limit, and require the movie along with the test results.
         timeout-minutes: 5
-        continue-on-error: true
         run: |
           said() { echo "$(date -u +%T) $*"; }
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          nc -z 127.0.0.1 4182 || { python3 ../scripts/page-sample.py 4173 > /dev/null 2>&1 & sleep 5; }
+          phone=$(cat "$RUNNER_TEMP/app/phone")
+          if ! nc -z 127.0.0.1 4182; then
+            python3 ../scripts/page-sample.py 4173 > /dev/null 2>&1 & page=$!
+            trap 'kill "$page" 2>/dev/null || true; wait "$page" 2>/dev/null || true' EXIT
+          fi
+          for _ in $(seq 20); do nc -z 127.0.0.1 4182 && break; sleep 1; done
+          nc -z 127.0.0.1 4182
           xcrun simctl boot "$phone" 2> /dev/null || true
           xcrun simctl bootstatus "$phone" -b > /dev/null
           said "booted"
           # The tests left it installed; if not, it is in what they built.
           xcrun simctl get_app_container "$phone" bot.ouro.housesitter > /dev/null 2>&1 ||
-            xcrun simctl install "$phone" "$(find ~/Library/Developer/Xcode/DerivedData -maxdepth 5 -path '*/Debug-iphonesimulator/Housesitter.app' | head -1)"
+            xcrun simctl install "$phone" "$RUNNER_TEMP/app-build/Build/Products/Debug-iphonesimulator/Housesitter.app"
           xcrun simctl launch --terminate-running-process "$phone" bot.ouro.housesitter -fresh YES -looked YES \
             -kvms '("http://127.0.0.1:4182")' -date 2027-01-01T00:00
           said "launched"
@@ -111,7 +128,7 @@ jobs:
           said "recorded $(stat -f%z "$RUNNER_TEMP/pictures/midnight-every-mac-well.mp4") bytes"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: app-tests, path: "${{ runner.temp }}/app" }
+        with: { name: app-tests, path: "${{ runner.temp }}/app", compression-level: 0 }
       # The pictures alone, a few MB, for whoever only wants to look: the recordings above are hundreds.
       - if: always()
         run: |
@@ -124,7 +141,7 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: app-pictures, path: "${{ runner.temp }}/pictures" }
+        with: { name: app-pictures, path: "${{ runner.temp }}/pictures", compression-level: 0 }
   # Two jobs, because one often runs out of time: its tests get about 46 minutes, and these take about that long.
   duo:
     strategy:

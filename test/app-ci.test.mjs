@@ -185,3 +185,37 @@ test('required ci includes the whole App workflow without a second PR or main ru
   assert.doesNotMatch(app, /^  (push|pull_request):/m);
   assert.match(app, /group: app-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}/);
 });
+
+test('native app retries reuse one build and the midnight movie uses the tested phone and products', () => {
+  const app = readFileSync(new URL('../.github/workflows/app.yml', import.meta.url), 'utf8');
+  assert.equal((app.match(/xcodebuild build-for-testing/g) ?? []).length, 1);
+  assert.match(app, /build-for-testing[\s\S]*xcrun simctl boot "\$phone"[\s\S]*tests\(\)/);
+  assert.match(app, /xcodebuild test-without-building[\s\S]*-derivedDataPath "\$RUNNER_TEMP\/app-build" -parallel-testing-enabled NO/);
+  assert.match(app, /tests second \$failed/);
+  assert.match(app, /echo "\$phone" > "\$RUNNER_TEMP\/app\/phone"/);
+  assert.match(app, /phone=\$\(cat "\$RUNNER_TEMP\/app\/phone"\)/);
+  assert.match(app, /simctl install "\$phone" "\$RUNNER_TEMP\/app-build\/Build\/Products\/Debug-iphonesimulator\/Housesitter\.app"/);
+  assert.doesNotMatch(app, /find ~\/Library\/Developer\/Xcode\/DerivedData/);
+  const movie = app.slice(app.indexOf('- name: Record the midnight show'), app.indexOf('- uses: actions/upload-artifact@v4'));
+  assert.doesNotMatch(movie, /continue-on-error/);
+  assert.match(movie, /grep -q "Wrote video"/);
+  assert.match(app, /trap 'kill "\$page" "\$sealed"/);
+  for (const name of ['app-tests', 'app-pictures']) {
+    assert.match(app, new RegExp(`name: ${name},[^\\n]*compression-level: 0`));
+  }
+});
+
+test('off-network proof builds before booting and retains both native cases and all producer evidence', () => {
+  const proof = readFileSync(new URL('../.github/workflows/off-network.yml', import.meta.url), 'utf8');
+  assert.equal((proof.match(/xcodebuild build-for-testing/g) ?? []).length, 1);
+  assert.match(proof, /build-for-testing[\s\S]*simctl boot "\$phone"[\s\S]*test-without-building/);
+  assert.equal((proof.match(/-derivedDataPath "\$RUNNER_TEMP\/off-network-build"/g) ?? []).length, 2);
+  assert.match(proof, /-parallel-testing-enabled NO/);
+  assert.match(proof, /-only-testing:HousesitterUITests\/OffNetworkTests/);
+  assert.match(proof, /node --test test\/sealed-asked\.test\.mjs/);
+  assert.match(proof, /HS_SYNTHETIC_SEALED_FIXTURE=[^\n]+swift test[^\n]+--filter SealedAskedTests/);
+  assert.match(proof, /name: synthetic-off-network-evidence\s+compression-level: 0/);
+  for (const path of ['off-network.xcresult', 'off-network-pictures', 'sealed-sample.log']) {
+    assert.ok(proof.includes(path), path);
+  }
+});

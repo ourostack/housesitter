@@ -288,7 +288,8 @@ import XCTest
     private func scroll(to element: XCUIElement) {
         let window = app.windows.firstMatch
         for _ in 0..<6 where !element.isHittable {
-            let height = window.frame.height, side = window.frame.minX
+            let frame = window.frame
+            let height = frame.height, side = frame.minX
             let finger = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: element.frame.midX - side, dy: height * 0.7))
             finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -height * 0.35)), withVelocity: .slow, thenHoldForDuration: 0.2)
         }
@@ -303,7 +304,6 @@ import XCTest
     private func walk(_ posture: String, hour: String, shot: (String) throws -> Void = { _ in }) async throws {
         let feel = OuroFeel(app)
         func look(_ screen: String) throws {
-            sleep(2)
             try shot(screen)
             XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
         }
