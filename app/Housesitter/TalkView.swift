@@ -22,6 +22,7 @@ struct TalkView: View {
     @Environment(\.ouroFoldSheetClose) private var close
     @Environment(\.colorScheme) private var scheme
 
+    private struct Following: Equatable { var here: Bool, strands: [URL] }
     private let sitter: Fleet.Sitter
 
     init(sitter: Fleet.Sitter, about: String? = nil, starting: String = "") {
@@ -112,9 +113,27 @@ struct TalkView: View {
         }
         .onDisappear {
             alerts.talking = false
+            goOn()
         }
+        .onChange(of: here, initial: true) { if $1 { alerts.clearUnsent() } else { goOn() } }
         .onChange(of: fleet.sitterDown, initial: true) { talk.down = $1 }
-        .task(id: here) { if here { await talk.follow() } }
+        .onChange(of: fleet.lost, initial: true) { talk.lost = $1 }
+        .task(id: Following(here: here, strands: fleet.strands)) {
+            talk.others = fleet.strands.filter { $0 != sitter.kvm }.compactMap { KVM($0.absoluteString) }
+            if here { await talk.follow() }
+        }
+    }
+
+    /// A message on its way when you leave goes on for as long as iOS allows. If it hasn't gone by then, you are told.
+    private func goOn() {
+        guard !talk.others.isEmpty, talk.unfinished else { return }
+        let talk = talk, alerts = alerts, app = UIApplication.shared
+        var work: Task<Void, Never>?
+        let time = app.beginBackgroundTask { work?.cancel() }
+        work = Task {
+            if await !talk.finish(), app.applicationState != .active || !alerts.talking { await alerts.unsent() }
+            app.endBackgroundTask(time)
+        }
     }
 
     private func answer(_ ask: Talk.Ask, allow: Bool) {
@@ -130,7 +149,7 @@ struct TalkView: View {
     /// Why a new message can't go yet.
     private var wait: String? {
         switch talk.outgoing?.state {
-        case .failed: "Retry, edit or delete the one that didn’t go"
+        case .failed: talk.outgoing?.mayBeDone == true ? "Send again, edit or delete the one that may be done" : "Retry, edit or delete the one that didn’t go"
         case .unsure: "Checking whether your last message arrived"
         case .sending: "Sending your last message"
         case nil: talk.canSend ? nil : "Housesitter is waiting for your answer"
@@ -219,6 +238,7 @@ struct TalkView: View {
         OuroMessage(role: .user) { Text(sent.text) } footer: { about(sent.about) }
             .pending(sent.state == .sending, since: sent.triedAt)
             .unconfirmed(sent.state == .unsure)
-            .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() })
+            .failed(sent.state == .failed, onRetry: { Task { await talk.retry() } }, onEdit: { talk.edit() }, onDelete: { talk.drop() },
+                    labels: sent.mayBeDone == true ? OuroMessageLabels(failed: "Housesitter may have done this, but has no record of it", retry: "Send again") : nil)
     }
 }

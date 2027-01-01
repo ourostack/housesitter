@@ -109,6 +109,19 @@ import UIKit
     }
 }
 
+extension Alerts {
+    /// You left the chat, and your message still hasn't reached Housesitter.
+    public func unsent() async {
+        let words = UNMutableNotificationContent()
+        words.title = "Housesitter"
+        words.body = "Your last message may not have arrived. Open the chat to check."
+        words.userInfo = ["kind": Kind.answer.rawValue]
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "unsent", content: words, trigger: nil))
+    }
+
+    public func clearUnsent() { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["unsent"]) }
+}
+
 /// With completion handlers: the `async` forms finish off the main thread, and iOS 27 closes the app for that (#1790).
 extension Alerts: UNUserNotificationCenterDelegate {
     public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,

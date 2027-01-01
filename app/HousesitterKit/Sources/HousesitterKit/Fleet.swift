@@ -21,6 +21,8 @@ import Observation
     /// Where the one Housesitter you talk to is: on the KVM you added first, if it has one, or else the first there is. It stays
     /// while its KVM doesn't answer, so its row doesn't come and go.
     public private(set) var sitter: Sitter?
+    /// Every KVM that one Housesitter lives on, the one you talk to first. One stays while it doesn't answer.
+    public private(set) var strands: [URL] = []
     /// What each KVM's Housesitter says it is working on, for itself rather than on a Mac.
     private var desks: [URL: Work] = [:]
     /// The one you talk to: what it is working on. Nil when it has written nothing down, or isn't yours.
@@ -52,6 +54,8 @@ import Observation
     public struct Sitter: Codable, Hashable, Sendable {
         public var kvm: URL
         public var mac: String
+        /// The agent's name there, which is how it is known on another KVM. Nil from an older build.
+        var agent: String?
     }
 
     /// `find` is the KVMs that may be on the tailnet, or nil with Tailscale off. None at all: the network's name can't be learned.
@@ -63,6 +67,7 @@ import Observation
         macs = store.data(forKey: "macs").flatMap { try? JSONDecoder().decode([Mac].self, from: $0) } ?? []
         for i in macs.indices { (macs[i].reached, macs[i].answered) = (false, false) } // only remembered so far
         sitter = store.data(forKey: "sitter").flatMap { try? JSONDecoder().decode(Sitter.self, from: $0) }
+        strands = Self.strands(sitter, macs, was: (store.stringArray(forKey: "strands") ?? []).compactMap(URL.init(string:)))
     }
 
     /// Adds a KVM once it has answered, so a wrong address is never kept.
@@ -143,6 +148,7 @@ import Observation
         }
         guard !answers.isEmpty else { return }
         store.set(try? JSONEncoder().encode(sitter), forKey: "sitter")
+        store.set(strands.map(\.absoluteString), forKey: "strands")
         store.set(try? JSONEncoder().encode(macs), forKey: "macs")
         if -askedLeave.timeIntervalSinceNow > 30 { askedLeave = .now; Task { await refreshAsks() } } // it may be slow, so nothing waits for it
         if -askedWanted.timeIntervalSinceNow > 30 { askedWanted = .now; Task { await refreshWanted() } }
@@ -190,10 +196,19 @@ import Observation
             struct Ask: Decodable, Sendable {}
             var asks: [Ask]
         }
-        guard let kvm = sitter.flatMap({ KVM($0.kvm.absoluteString) }) else { return asks = 0 }
-        let record = try? await kvm.ask("/api/talk?notice", timeout: 25, as: Record.self) // the KVM gives its agent 15
-        asks = record?.asks.count ?? (asks == 0 ? nil : asks)
+        guard !strands.isEmpty else { return asks = 0 }
+        let kvms = strands.filter { !lost.contains($0) }.compactMap { KVM($0.absoluteString) }
+        let counts = await withTaskGroup(of: Int?.self) { group in
+            for kvm in kvms { group.addTask { (try? await kvm.ask("/api/talk?notice", timeout: 25, as: Record.self))?.asks.count } } // the KVM gives its agent 15
+            var all: [Int?] = []
+            for await count in group { all.append(count) }
+            return all
+        }
+        asks = counts.isEmpty || counts.contains(nil) ? (asks == 0 ? nil : asks) : counts.compactMap(\.self).reduce(0, +)
     }
+
+    /// The KVMs that have been silent for ``patience``.
+    public var lost: Set<URL> { Set(macs.filter(\.lost).compactMap(\.kvm)) }
 
     /// The first KVM to answer by the name they all ask for. It names the rest.
     private func look() async -> [KVM] {
@@ -247,6 +262,7 @@ import Observation
         // Those that need a person come first; the rest keep their order.
         macs = list.filter { $0.needsYou || $0.plugOff } + list.filter { !$0.needsYou && !$0.plugOff }
         sitter = Self.sitter(added, list, was: sitter)
+        strands = Self.strands(sitter, list, was: strands)
     }
 
     nonisolated static func identityFailure(_ error: KVMError?) -> Bool {
@@ -267,7 +283,10 @@ import Observation
     }
 
     /// The Mac Housesitter runs beside, when nothing there has answered for ``patience`` and another KVM does: the phone's own line is fine then.
-    public var sitterDown: String? { Self.down(sitter, macs) }
+    /// Nil too while Housesitter answers on another of its KVMs.
+    public var sitterDown: String? {
+        strands.contains { strand in strand != sitter?.kvm && macs.contains { $0.kvm == strand && $0.reached } } ? nil : Self.down(sitter, macs)
+    }
 
     static func down(_ sitter: Sitter?, _ macs: [Mac]) -> String? {
         guard let sitter, macs.contains(where: { $0.kvm != nil && $0.kvm != sitter.kvm && $0.reached }),
@@ -279,7 +298,16 @@ import Observation
         if let was, let mac = macs.first(where: { $0.kvm == was.kvm }), !mac.reached { return was }
         let have = macs.filter { $0.housesitter != nil && $0.kvm != nil }
         guard let mac = have.first(where: { $0.kvm == added.first?.url }) ?? have.first, let kvm = mac.kvm else { return nil }
-        return Sitter(kvm: kvm, mac: mac.name)
+        return Sitter(kvm: kvm, mac: mac.name, agent: mac.housesitter)
+    }
+
+    /// Only the same Housesitter: another agent on a KVM is somebody else. What a KVM doesn't answer changes nothing.
+    static func strands(_ sitter: Sitter?, _ macs: [Mac], was: [URL]) -> [URL] {
+        guard let sitter else { return [] }
+        let here = macs.filter(\.reached), agent = here.first { $0.kvm == sitter.kvm }?.housesitter ?? sitter.agent ?? macs.first { $0.kvm == sitter.kvm }?.housesitter
+        let known = was.filter { kvm in !here.contains { $0.kvm == kvm } }
+        let have = here.filter { agent != nil && $0.housesitter == agent }.compactMap(\.kvm)
+        return ([sitter.kvm] + (known + have).sorted { $0.absoluteString < $1.absoluteString }).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
     /// Each KVM speaks for its own Mac; the rest of the list is what the first to answer has heard, and what only another knows.

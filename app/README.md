@@ -33,7 +33,7 @@ The configured source supplements machines absent from the KVMs' answers. When a
 
 **Looking never touches the Mac.** The live picture is its own connection. The one that carries the pointer and keys opens when you ask for control, and closes when you stop.
 
-**A message is sent once.** It has an ID, saved with its words before the first try, and the KVM ignores a repeat. When the phone loses touch midway, the app says it may not have been sent and asks the KVM, which either has the message or makes sure it can never arrive. Only then can you send it again.
+**A message is sent once.** It has an ID, saved with its words before the first try, and the KVM ignores a repeat. When the phone loses touch midway, the app says it may not have been sent and asks the KVM, which either has the message or makes sure it can never arrive. Only then can you send it again. With several KVMs the app does that itself, once, if you sent it less than two minutes ago. If Housesitter lives on several KVMs and the one you wrote to goes silent for 15 seconds, the app takes the message back, or remembers to, and sends it to another (`Talk.swift`). A message the first KVM's agent may have begun stays there, and you can go on within a minute. If that KVM turns out to have no record of it, the chat says Housesitter may have done it, and "Send again" is up to you. Each KVM is told what was said on the others, and the chat shows it all as one. If you leave the chat first, the app goes on for as long as iOS lets it, about half a minute, and notifies you unless a KVM has shown that it has the message, provided you allow its notifications.
 
 ## Run it
 
