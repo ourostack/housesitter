@@ -335,7 +335,7 @@ async function addStrand() {
   const to = reach(name);
   if (!to.host) throw new Refusal('input-invalid', `the config doesn't say which hostname ${to.name} has, and Housesitter knows a Mac's messages and heartbeat by it. Set macs.${to.name}.watch.by to what \`hostname -s\` prints on that Mac`);
   const r = await strand({ ...to, from: opt.from ? reach(opt.from) : null, dryRun: !!opt['dry-run'], say: json ? undefined : say });
-  if (json) emit(r); else say(`${r.ok ? '✓' : '✗'} ${r.text}`);
+  if (json) emit(r.ok ? r : { ...r, code: 'action-failed', message: r.text }); else say(`${r.ok ? '✓' : '✗'} ${r.text}`);
   return r.ok ? 0 : 1;
 }
 
