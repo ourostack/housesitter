@@ -1,7 +1,7 @@
 name: Larger-state paired launchd probe (non-merging)
 on:
   push:
-    branches: [probe/larger-backlog-2075-attempt-1]
+    branches: [probe/scheduled-measurement-2075-attempt-1]
 permissions:
   contents: read
 jobs:

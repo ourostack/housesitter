@@ -2,7 +2,7 @@ name: Synthetic prompt delivery
 on:
   workflow_dispatch:
   push:
-    branches-ignore: [main, probe/scheduled-smoke-repair-2075-attempt-1]
+    branches-ignore: [main, probe/scheduled-smoke-repair-2075-attempt-1, probe/scheduled-measurement-2075-attempt-1]
     paths: &paths [src/prompt-delivery.mjs, src/prompt-job.mjs, src/prompts.mjs, src/recovery.mjs, src/calendar-jobs.mjs, bin/housesitter.mjs, test/prompt-delivery.test.mjs, test/prompts.test.mjs, test/recovery.test.mjs, test/house-agent.test.mjs, .github/workflows/prompt-delivery.yml]
   pull_request:
     paths: *paths

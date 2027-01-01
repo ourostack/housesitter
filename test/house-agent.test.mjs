@@ -1,13 +1,13 @@
 // The real `fleet check-in` against a made-up launchd, Tailscale, KVM, agent and Worker: who reports a copy, and who retires it.
-import './setup.mjs';
+import { sandbox } from './setup.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
+import { commandBarrier } from './paired-launchd-2075.mjs';
 
 const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.repeat(32)}.${'c'.repeat(64)}`;
 const loader = `
@@ -301,7 +301,7 @@ const loader = `
   };`;
 
 function mac(t, fleet, configFields = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-house-agent-')), seen = path.join(dir, 'seen');
+  const dir = fs.mkdtempSync(path.join(sandbox, 'hs-house-agent-')), seen = path.join(dir, 'seen');
   const settings = fleet ? dir : path.join(dir, '.config', 'housesitter');
   const config = path.join(settings, 'config.json'), phones = path.join(settings, 'house.json');
   const set = (f) => fs.writeFileSync(config, JSON.stringify({ macs: {}, ...configFields, fleet: f }));
@@ -322,11 +322,15 @@ function mac(t, fleet, configFields = {}) {
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
     for (const folder of Object.keys(made.folders || {})) fs.mkdirSync(path.join(dir, folder.slice(2)), { recursive: true });
     fs.writeFileSync(seen, '');
+    const barrierSeconds = made.backlogFile ? commandBarrier() : 0;
+    const commandStart = Number(process.hrtime.bigint()) / 1e9;
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
       encoding: 'utf8', timeout: made.backlogFile ? 20000 : 60000, maxBuffer: made.backlogFile ? 16 * 1024 * 1024 : undefined, env: { ...process.env, HOME: dir, USERPROFILE: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
+    const commandEnd = Number(process.hrtime.bigint()) / 1e9;
+    if (made.backlogFile && process.env.PROBE_PID_FILE) fs.writeFileSync(process.env.PROBE_PID_FILE, JSON.stringify({ pid: r.pid }));
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    return { ...r, all, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
+    return { ...r, all, commandStart, commandEnd, barrierSeconds, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
   };
   return { dir, config, phones, plist: path.join(dir, 'Library', 'LaunchAgents', `${LABEL}.plist`), set, run, job: (made) => run(['--quiet'], { job: true, ...made }) };
 }
@@ -450,7 +454,7 @@ for (const count of [1000, 10000]) test(`larger scheduled backlog ${count} read-
   const backlogFile = path.join(m.dir, 'synthetic-backlog.ndjson');
   const rows = [];
   for (let i = 0; i < count; i++) {
-    rows.push(JSON.stringify({ t: 'ask', b: { id: `ask-${i}`, words: `Synthetic requested work ${i}`, origin: { friendId: 'owner' },
+    rows.push(JSON.stringify({ t: 'ask', b: { id: `ask-${i}`, status: 'asked', words: `Synthetic requested work ${i}`, origin: { friendId: 'owner' },
       steps: Array.from({ length: 4 }, (_, part) => ({ step: `Synthetic part ${part}`, done: false })) } }));
     rows.push(JSON.stringify({ t: 'task', b: { id: `task-${i}`, enabled: true, status: 'running', trust: 'family',
       prompt: Array.from({ length: 4 }, (_, part) => `Promise-Step: ask-${i}#${part + 1}`).join('\n') }, m: null }));
@@ -469,7 +473,10 @@ for (const count of [1000, 10000]) test(`larger scheduled backlog ${count} read-
   console.log('PROBE_TIMING ' + JSON.stringify({ fixture: `backlog-${count}`, records: rows.length,
     bytes: fs.statSync(backlogFile).size, child_pid: r.pid, child_deadline_seconds: 20,
     build_seconds: (built - build) / 1000,
-    command_seconds: (ran - built) / 1000, assertion_seconds: (performance.now() - ran) / 1000 }));
+    command_start: r.commandStart, command_end: r.commandEnd, command_seconds: r.commandEnd - r.commandStart,
+    barrier_seconds: r.barrierSeconds,
+    harness_seconds: (ran - built) / 1000 - (r.commandEnd - r.commandStart) - r.barrierSeconds,
+    assertion_seconds: (performance.now() - ran) / 1000 }));
 });
 
 test('the minute job refreshes requested work while windows are stuck and the full check-in fails', (t) => {

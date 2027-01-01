@@ -3,6 +3,7 @@
 // writes the sessions owed a resume; it stands down if the Mac does not restart. The agent is asked to install it, and to fix
 // whatever management says is wrong, as soon as either shows.
 import './setup.mjs';
+import { commandBarrier } from './paired-launchd-2075.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -47,7 +48,10 @@ for (const [count, logMiB] of [[20, 1], [200, 8]]) test(`larger pending updates 
     open: forbidden, kill: forbidden, hk: forbidden, sql: forbidden,
   };
   const built = performance.now();
+  const barrierSeconds = commandBarrier();
+  const commandStart = Number(process.hrtime.bigint()) / 1e9;
   const result = await pass({ dry_run: true }, deps);
+  const commandEnd = Number(process.hrtime.bigint()) / 1e9;
   const ran = performance.now();
   assert.deepEqual(reads, ['listing', 'log']);
   assert.equal(result.decision.code, 'before-deadline');
@@ -55,7 +59,9 @@ for (const [count, logMiB] of [[20, 1], [200, 8]]) test(`larger pending updates 
   assert.equal(result.update.label, 'macOS 27.2.2-synthetic-0');
   assert.equal(result.enforced.at, Date.parse('2027-01-03T12:00:00Z'));
   console.log('PROBE_TIMING ' + JSON.stringify({ fixture: `updates-${count}`, updates: count, log_bytes: Buffer.byteLength(log),
-    build_seconds: (built - build) / 1000, command_seconds: (ran - built) / 1000,
+    build_seconds: (built - build) / 1000, command_seconds: commandEnd - commandStart,
+    command_start: commandStart, command_end: commandEnd,
+    barrier_seconds: barrierSeconds,
     assertion_seconds: (performance.now() - ran) / 1000 }));
 });
 

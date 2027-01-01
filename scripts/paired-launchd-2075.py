@@ -1,5 +1,6 @@
 """Disposable-runner-only evidence; never install or operate a Housesitter job."""
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -7,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -20,7 +22,11 @@ CASES = [
 
 def safe_text(text):
     text = str(text)
-    for private in [os.environ.get("PROBE_OUTPUT"), str(Path.cwd()), str(Path.home())]:
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", "", text)
+    text = "".join(c for c in text if c in "\n\t" or ord(c) >= 32 and not 127 <= ord(c) <= 159)
+    for private in [os.environ.get("PROBE_OUTPUT"), str(Path.cwd()), str(Path.home()),
+                    tempfile.gettempdir(), str(Path(tempfile.gettempdir()).resolve())]:
         if private:
             text = text.replace(private, "<temporary>")
     return text[:8000]
@@ -42,7 +48,10 @@ def worker():
     command = [os.environ["PROBE_NODE"], "--test", "--test-timeout=30000",
                "--test-name-pattern=" + pattern, "test/" + file + ".test.mjs"]
     try:
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as child:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              env={**os.environ, "PROBE_PID_FILE": output + ".fixture-pid.json",
+                                   "PROBE_COMMAND_READY": output + ".command-ready",
+                                   "PROBE_COMMAND_GATE": gate + ".command"}) as child:
             Path(output + ".pid").write_text(str(child.pid))
             try:
                 text, _ = child.communicate(timeout=35)
@@ -86,6 +95,63 @@ def load():
         time.sleep(0.02)
 
 
+def command_span(arm):
+    timing = arm["timing"]
+    if len(timing) != 1:
+        raise ValueError("The selected case must report exactly one command interval")
+    timing = timing[0]
+    start, end, seconds = [timing[k] for k in ["command_start", "command_end", "command_seconds"]]
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in [start, end, seconds]):
+        raise ValueError("The command interval must contain finite numeric timestamps")
+    if seconds <= 0 or end <= start or not math.isclose(end - start, seconds, abs_tol=1e-6):
+        raise ValueError("The command-only duration does not match its interval")
+    return start, end, seconds
+
+
+def command_pair(pair):
+    a, b = [command_span(pair["arms"][str(arm)]) for arm in [False, True]]
+    if min(a[1], b[1]) <= max(a[0], b[0]):
+        raise ValueError("The matched commands did not overlap; the pair is not comparable")
+    return a[2], b[2], a[2] / b[2], a[2] - b[2]
+
+
+def cleanup_verified(cleanup):
+    return bool(cleanup) and all(r.get("absent", r.get("exited", False)) for r in cleanup)
+
+
+def material_slowdown(pairs, gap, cleanup):
+    if len(pairs) != 4 or gap or not cleanup_verified(cleanup):
+        return None
+    return all(command_pair(p)[2] >= 1.5 and command_pair(p)[3] >= 1 for p in pairs)
+
+
+def pid_exit(pid, key, identity, wait=0):
+    try:
+        if type(pid) is not int or pid <= 0:
+            raise ValueError("No valid owned PID was recorded")
+        limit = time.monotonic() + wait
+        current = identity(pid)
+        while current and time.monotonic() < limit:
+            time.sleep(0.1)
+            current = identity(pid)
+        return {key: pid, "exited": not current}
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
+        return {key: pid, "exited": False, "error": safe_text(error)}
+
+
+def recorded_pid_exit(file, key, identity, wait=0, json_record=False):
+    try:
+        pid = json.loads(file.read_text()).get("pid") if json_record else int(file.read_text())
+        return pid_exit(pid, key, identity, wait)
+    except (OSError, ValueError, AttributeError) as error:
+        return {"pid_file": file.name, "exited": False, "error": safe_text(error)}
+
+
+def recorded_pid_exits(root, launched, suffix, key, identity, wait=0):
+    files = set(root.glob("*" + suffix)) | {Path(str(f) + suffix) for f in launched}
+    return [recorded_pid_exit(f, key, identity, wait) for f in sorted(files)]
+
+
 def main():
     if (os.environ.get("GITHUB_ACTIONS") != "true" or sys.platform != "darwin"
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"):
@@ -102,6 +168,8 @@ def main():
     rows = []
     gap = None
     cleanup = []
+    fixture_children = []
+    launched_results = []
     deadline = time.monotonic() + 480
     def timed_out(_signum, _frame):
         raise TimeoutError("The hard 480-second measurement deadline expired")
@@ -235,6 +303,9 @@ def main():
                     if request.returncode:
                         raise RuntimeError("launchctl kickstart %s: %s" % (label, diagnostic(request)))
                     launched.append((label, interactive, result_file, at))
+                    launched_results.append(result_file)
+                    if file == "house-agent":
+                        fixture_children.append(Path(str(result_file) + ".fixture-pid.json"))
                 labels = launched
                 ready_limit = time.monotonic() + 10
                 while not all(Path(str(f) + ".ready").exists() for _, _, f, _ in labels) and time.monotonic() < ready_limit:
@@ -242,6 +313,12 @@ def main():
                 if not all(Path(str(f) + ".ready").exists() for _, _, f, _ in labels):
                     raise RuntimeError(name + ": both launchd workers did not reach the shared start barrier")
                 gate.write_text("go")
+                command_ready_limit = time.monotonic() + 25
+                while not all(Path(str(f) + ".command-ready").exists() for _, _, f, _ in labels) and time.monotonic() < command_ready_limit:
+                    time.sleep(0.05)
+                if not all(Path(str(f) + ".command-ready").exists() for _, _, f, _ in labels):
+                    raise RuntimeError(name + ": both fixtures did not reach the command barrier")
+                Path(str(gate) + ".command").write_text("go")
                 limit = time.monotonic() + 40
                 while not all(f.exists() for _, _, f, _ in labels) and time.monotonic() < limit:
                     time.sleep(0.1)
@@ -259,6 +336,7 @@ def main():
                 a, b = pair["arms"].values()
                 if min(a["work_end"], b["work_end"]) <= max(a["work_start"], b["work_start"]):
                     raise RuntimeError(name + ": matched stand-ins did not overlap; pair is not comparable")
+                command_pair(pair)
                 pair["after"] = measured_load()
                 rows.append(pair)
                 (root / "pairs.json").write_text(json.dumps(rows, indent=2))
@@ -288,42 +366,46 @@ def main():
                 cleanup.append({"load_pid": child.pid, "exited": child.poll() is not None})
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 cleanup.append({"load_pid": child.pid, "exited": False, "error": safe_text(error)})
-        for pid_file in root.glob("*.pid"):
-            pid = int(pid_file.read_text())
-            cleanup.append({"test_pid": pid, "exited": not identity(pid)})
-        for pid_file in root.glob("*.worker-pid"):
-            pid = int(pid_file.read_text())
-            limit = time.monotonic() + 5
-            while identity(pid) and time.monotonic() < limit:
-                time.sleep(0.1)
-            cleanup.append({"worker_pid": pid, "exited": not identity(pid)})
-        for pair in rows:
-            for arm in pair["arms"].values():
-                pid = arm["timing"][0].get("child_pid")
-                if pid:
-                    cleanup.append({"fixture_child_pid": pid, "exited": not identity(pid)})
+        cleanup.extend(recorded_pid_exits(root, launched_results, ".pid", "test_pid", identity))
+        cleanup.extend(recorded_pid_exits(root, launched_results, ".worker-pid", "worker_pid", identity, wait=5))
+        for file in fixture_children:
+            if not file.exists():
+                cleanup.append({"fixture_child": file.name, "exited": False,
+                                "error": "No fixture-child exit record; cleanup is unverified"})
+                continue
+            cleanup.append(recorded_pid_exit(file, "fixture_child_pid", identity, json_record=True))
         (root / "cleanup.json").write_text(json.dumps(cleanup, indent=2))
         lines = [
             "# Larger-state launchd probe",
             "Read-only synthetic test stand-ins, not real installed observations. "
-            "Durations include launch-to-worker latency plus the test harness and fixture; barrier waiting is excluded. No production classifications changed.",
+            "Command-only intervals exclude construction, assertions and both barriers. Outer durations include launch-to-worker "
+            "latency, the test harness, fixture and command-barrier waiting; the initial worker barrier is excluded. No production classifications changed.",
             "Two bounded 80%-duty CPU workers; four concurrent matched pairs per job, alternating launch order.",
             "Measurement has a hard 480-second deadline; load self-expires at 500 seconds; each worker has a 60-second alarm, "
-            "a 20-second barrier limit and a 35-second test deadline. The workflow has a twelve-minute hard deadline.",
+            "20-second worker and command barrier limits and a 35-second test deadline. The workflow has a twelve-minute hard deadline.",
             "Material slowdown requires all four command-only pairs >=1.5x and >=1 second saved. "
             "Any deadline, incomplete pair or unverified cleanup is inconclusive. Earlier small fixtures are not rerun, so scaling cannot be attributed.",
-            "| Job | Omitted ProcessType, s | Interactive, s |",
-            "| --- | --- | --- |",
+            "| Job | Round | Omitted command, s | Interactive command, s | Ratio | Saved, s | Outer omitted / Interactive, s |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
         ]
+        verdicts = []
         for name, _, _ in CASES:
             pairs = [r for r in rows if r["job"] == name]
-            arms = [", ".join("%.3f" % r["arms"][str(arm)]["seconds"] for r in pairs) or "unmeasured" for arm in [False, True]]
-            lines.append("| %s | %s | %s |" % (name, *arms))
+            for pair in pairs:
+                a, b, ratio, saved = command_pair(pair)
+                outer = [pair["arms"][str(arm)]["seconds"] for arm in [False, True]]
+                lines.append("| %s | %d | %.6f | %.6f | %.3f | %.6f | %.3f / %.3f |" %
+                             (name, pair["round"], a, b, ratio, saved, *outer))
+            material = material_slowdown(pairs, gap, cleanup)
+            verdicts.append("%s: %s." % (name, "inconclusive" if material is None else
+                                     "meets the material-slowdown criterion" if material else
+                                     "does not meet the material-slowdown criterion"))
+        lines.extend(["", *verdicts, ""])
         lines.append("Capability/measurement gap: " + (gap or "none"))
-        lines.append("Cleanup: " + ("verified" if all(r.get("absent", r.get("exited", False)) for r in cleanup) else "unverified"))
+        lines.append("Cleanup: " + ("verified" if cleanup_verified(cleanup) else "unverified"))
         (root / "summary.md").write_text("\n".join(lines) + "\n")
         print("\n".join(lines))
-        if gap or len(rows) != len(CASES) * 4 or not all(r.get("absent", r.get("exited", False)) for r in cleanup):
+        if gap or len(rows) != len(CASES) * 4 or not cleanup_verified(cleanup):
             sys.exit(1)
 
 
