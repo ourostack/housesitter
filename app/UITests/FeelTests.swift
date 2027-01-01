@@ -237,7 +237,7 @@ import XCTest
         start("13")
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 60), "just after the hinge moves, a tap can miss")
-        ask.tap()
+        tapTheMiddle(of: ask, in: app)
         let kinds = [XCUIElement.ElementType.textView, .textField].map(\.rawValue)
         let box = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", kinds)).firstMatch
         XCTAssertTrue(box.waitForExistence(timeout: 20))
@@ -339,7 +339,7 @@ import XCTest
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start(hour)
         let list = "Conversation with Housesitter"
-        feel.expect(feel.listStaysFilled(list, for: 5) { [app] in app.buttons["Ask Housesitter"].firstMatch.tap() })
+        feel.expect(feel.listStaysFilled(list, for: 5) { [self] in tapTheMiddle(of: app.buttons["Ask Housesitter"].firstMatch, in: app) })
         try look("the chat")
         feel.expect(feel.listReachesTheSides(list))
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
