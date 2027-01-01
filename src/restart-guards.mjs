@@ -65,7 +65,7 @@ const NEXT = /\bnext (?:update|look|check|report)\b/i;
 const NEXT_EVENT = /\bnext (?:update|look|check|report)(?: from me)?(?: is| comes| will (?:be|come))?[:,]? (?:when|once|as soon as|until|after)\b/i;
 const RETURN = /^\W*(?:back(?! (?:to|on)\b(?! (?:this|it|that|the)\b| #\d))|looking|checking|retrying|returning|reporting|resuming|continuing)\b/i;
 const WILL = /\bwill (?:look|check|retry|report|follow up|come back|be back|resume|revisit|try|start|ship|merge)\b/i;
-const SCHEDULED = /^\W*(?:let me (?:check|look|retry|follow up)|(?:(?:an? )?(?:reminder|alarm|timer) set|set (?:an?|the|my) (?:reminder|alarm|timer)) for|(?:the (?:[\w-]+ ){0,2})?(?:CI|checks?|tests?|build) will run)\b/i;
+const SCHEDULED = /^\W*(?:let me (?:check|look|retry|follow up)|(?:(?:(?:an?|the) )?(?:reminder|alarm|timer)(?: is)? set|set (?:an?|the|my) (?:reminder|alarm|timer)) for|(?:the (?:[\w-]+ ){0,2})?(?:CI|checks?|tests?|build) will run)\b/i;
 // "Nothing more to do until the certificate arrives": what follows is still to come. "Nothing happens until you click" is how a thing works.
 const IDLE_UNTIL = /^\W*(?:there is |there['’]s )?nothing (?:(?:more|else|left|further) )*(?:(?:for (?:me|us)|I can|we can|here) )?(?:to )?do\b.*\buntil\b/i;
 const WAITS = /\b(?:waiting|awaiting) (?:for|on|until)\b|\bawaiting\b|\bpending\b|\bblocked (?:on|by)\b|\b(?:on hold|parked) until\b|^\W*paused until\b|\b(?:CI|checks?|tests?|build|release|deploy(?:ment)?|rollout) (?:is|are) still (?:running|going|building|under ?way|in progress)\b|\bstill to come\b|(?:^\W*|\bbut |\b(?:have|has|need|needs|left|is) to |\bplease |['’]ll |\bwill |\b(?:I|we) (?:\w+ )?)wait (?:for|on|until)\b|\bwaits (?:for|on)\b(?=.*\b(?:you|your|review|approval|release|merge|CI|checks?|answer|reply)\b)/gi;
@@ -75,7 +75,8 @@ const OFFER = /\bif you\b|\blet me know\b|\bsay the word\b|\bhappy to\b/i;
 const CLOSING = /\b(?:['’]ll|will|going to) (?:stop|end) (?:here|there)\b|\b(?:['’]ll|will|going to) (?:leave|(?:mark|call|consider)\b.*\b(?:done|complete|completed|finished|closed|resolved))\b/i;
 // Before a wait's words: there is none ("no checks are pending") or it is over ("it was only waiting"). After them: "pending: none".
 const NO_WAIT = /(?:\b(?:nothing|none|nobody|no one)(?: (?!but\b)[\w'’]+){0,3}|(?:\b(?:no longer|not|never)|(?:is|are|do|does)n['’]t)(?: (?:currently|now|actually|just|still|really))?|(?<![\d.])0(?: \w+){0,2}|\b(?:no|zero|any)(?: \w+){0,2}|\b(?:was|were|been|stopped|kept)(?: (?:only|just))?) $/i;
-const NONE_AFTER = /^(?:[^.:]{0,20}:)?\s*(?:none|nothing|nobody|no one|no|0|n\/a)(?=[.!;,]?\s*$|[.!;,]\s)|^[^.:]{0,20}:\s*(?:done|complete|finished|passed|green|succeeded|approved|merged|released|shipped)[.!]?\s*$/i;
+const DONE_WAIT = String.raw`(?:done|complete|finished|passed|green|succeeded|approved|merged|released|shipped)`;
+const NONE_AFTER = new RegExp(String.raw`^(?:[^.:]{0,20}:)?\s*(?:none|nothing|nobody|no one|no|0|n\/a)(?=[.!;,]?\s*$|[.!;,]\s)|^[^.:]{0,20}:\s*${DONE_WAIT}(?:\s+and\s+${DONE_WAIT})*[.!]?\s*$`, 'i');
 // "the pending badge", "tests for pending jobs": the word describes a thing that was built, not a wait.
 const BUILT = /^\W*\w+ed\b[^,;:]*\b(?:the|an?|this|that|its|for|of|with|to|in|on|about) $/i;
 const REPAIRED = /^\W*(?:fixed|resolved|handled|removed|added|tested|covered|documented|cleared|unblocked)\b(?!.*\b(?:and|but|while|still)\b)[^,;:]* $/i;
