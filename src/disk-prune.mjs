@@ -97,6 +97,7 @@ export const DP = {
   oldSessionQuiet: 14 * 86400000, // a whole session folder goes after this long untouched (no live pid, not running, no automation, no checkout in it)
   unlistedSessionQuiet: 48 * 3600000, // ...or after this long when the app never knew the session (no live pid, no open files, no checkout, no AgentBundles/protected files)
   scratchSessionQuiet: 72 * 3600000, // ...or after this long when the app never knew the session and its working folder was a temp folder (a headless run)
+  scratchFilesBudget: 5 * 60000, // each stage that removes a session's `files/` ends after this; the next pass goes on from there
   oldSessionBudget: 8 * 60000, // the old-session stage ends after this; the rest wait for the next pass
   openSnapshotAge: 15000, // the old-session stage takes a fresh lsof of the whole machine when its last one is older than this
   idleScratchQuiet: 72 * 3600000, // files/ of any session (listed or not) with no git checkout in it goes after this long untouched
@@ -554,35 +555,68 @@ export async function pass(opts, deps, say = () => {}) {
   // for 72 hours: events.jsonl(.gz), session.db, images/ and checkpoints stay, so the app can still restore the session.
   // In safe mode a consumer is looked for again, with a fresh lsof, right before each mutation; an lsof that fails counts as open.
   const isOpen = (p) => (t.safeMode ? (deps.openFresh ? deps.openFresh(p) : true) : deps.open(p));
+  // Why files/ of a session may not go, or null. What the app says comes first, since it costs nothing.
+  const sessionWhy = (rows, id, archived) => {
+    if (!rows?.known || !rows.filesArchived || !rows.running || !rows.auto) return 'session state could not be read';
+    if ((archived || rows.known.has(id)) && !rows.filesArchived.has(id)) return 'the app still lists it';
+    if (rows.running.has(id)) return 'the session is running';
+    if (rows.auto.has(id)) return 'the session has an automation';
+    return null;
+  };
+  // Asked again right before each removal, with the app's rows and the open files read afresh. What can't be read keeps the folder.
+  const scratchWhy = async (s, quiet, archived) => {
+    try {
+      const held = deps.scratchHeld?.(s);
+      if (held !== null) return held || 'checkout and lock state could not be read';
+      const ms = Math.max(DP.archivedQuiet, quiet);
+      if (!(deps.quietFor(s.dir, ms) >= ms)) return 'changed within 72 h or quiet time is unknown';
+      if (!deps.openFresh || deps.openFresh(s.dir) !== false || deps.openFresh(s.files) !== false) return 'a process has it open or open files are unknown';
+      return sessionWhy(await deps.sessionRows?.(), s.id, archived); // the quickest to read, so nothing slow comes after it
+    } catch (e) { return `scratch safeguards could not be read: ${e.message}`; }
+  };
   const retained = { archivedFiles: 0, ghCache: 0, agencyLogs: 0, buildOutput: 0, spotlight: 0 };
   const spotlight = [];
   let retainedTotal = 0;
   const retain = async () => {
     if (!opts.dry_run && !t.safeMode) await timed('lean hooks', async () => { try { deps.ensureLeanHooks?.(); } catch { /* a courtesy; the pass goes on */ } });
     const rows = await timed('session rows', getRows);
+    const dropScratch = async (s, { quiet, archived, cat, what }) => {
+      const first = sessionWhy(rows, s.id, archived) || deps.scratchHeld?.(s);
+      if (first) { keep(cat, first); return; }
+      const n = deps.size(s.files); // before the checks: sizing a big folder takes a while, and they must be the last thing read
+      const why = await scratchWhy(s, quiet, archived);
+      if (why) { keep(cat, why); return; }
+      // No look at the clock here: a folder that has passed every check goes, or one whose checks are slow never would.
+      if (!opts.dry_run) { try { deps.remove(s.files); } catch (e) { out(`could not remove files/ of ${what} session ${s.id.slice(0, 8)}: ${e.message}`); return; } }
+      retained.archivedFiles += n; out(`${opts.dry_run ? 'would remove' : 'removed'} files/ of ${what} session ${s.id.slice(0, 8)}: ${gib(n)}`);
+    };
+    // Goes through these ids for at most `scratchFilesBudget`. The next pass starts where this one stopped, so folders that
+    // have to stay can't keep the ones after them from ever being looked at.
+    const scratchTurn = async (stage, ids, take) => {
+      const stageEnd = Date.now() + t.scratchFilesBudget, stop = () => late() || Date.now() > stageEnd;
+      const from = st0.scratchFrom?.[stage], order = [...ids].sort();
+      const at = Math.max(0, order.findIndex((id) => id >= from));
+      const todo = [...order.slice(at), ...order.slice(0, at)];
+      let next = 0;
+      while (next < todo.length && !stop()) await take(todo[next++]);
+      stamp({ scratchFrom: { ...(deps.readState()?.scratchFrom || {}), [stage]: todo[next] } });
+      if (next < todo.length) out(`${stage} stage ended early; ${todo.length - next} session(s) wait for the next pass`);
+    };
     await timed('archived files/', async () => {
-      for (const id of t.safeMode ? [] : rows?.archived || []) {
-        if (late()) break;
-        if (rows.live.has(id)) continue;
+      if (t.safeMode) return;
+      await scratchTurn('archived files/', rows?.filesArchived || [], async (id) => {
         const s = deps.archivedScratch?.(id);
-        if (!s) continue;
-        if (deps.open(s.dir) || deps.open(s.files)) { keep('archived scratch', 'a process has it open'); continue; }
-        if (!(deps.quietFor(s.dir, t.archivedQuiet) >= t.archivedQuiet)) { keep('archived scratch', 'changed within 72 h'); continue; }
-        const n = deps.size(s.files);
-        if (!opts.dry_run) { try { deps.remove(s.files); } catch (e) { out(`could not remove files/ of archived session ${id.slice(0, 8)}: ${e.message}`); continue; } }
-        retained.archivedFiles += n; out(`${opts.dry_run ? 'would remove' : 'removed'} files/ of archived session ${id.slice(0, 8)}: ${gib(n)}`);
-      }
+        if (s) await dropScratch({ ...s, id }, { quiet: t.archivedQuiet, archived: true, cat: 'archived scratch', what: 'archived' });
+      });
     });
     await timed('idle session files/', async () => {
-      for (const s of rows ? deps.idleSessionScratch?.(now - t.idleScratchQuiet) || [] : []) {
-        if (late()) break;
-        if (rows.live.has(s.id)) { keep('idle session scratch', 'the app still lists it'); continue; }
-        if (isOpen(s.dir) || isOpen(s.files)) { keep('idle session scratch', 'a process has it open'); continue; }
-        if (!(deps.quietFor(s.files, t.idleScratchQuiet) >= t.idleScratchQuiet)) { keep('idle session scratch', 'changed within 72 h'); continue; }
-        const n = deps.size(s.files);
-        if (!opts.dry_run) { try { deps.remove(s.files); } catch (e) { out(`could not remove files/ of idle session ${s.id.slice(0, 8)}: ${e.message}`); continue; } }
-        retained.archivedFiles += n;
-      }
+      // Out of safe mode the stage above has had the archived ones. In safe mode it is off, and this one takes them.
+      const found = (rows ? deps.idleSessionScratch?.(now - t.idleScratchQuiet) || [] : []).filter((s) => t.safeMode || !rows.filesArchived?.has(s.id));
+      const byId = new Map(found.map((s) => [s.id, s]));
+      await scratchTurn('idle session files/', byId.keys(), async (id) => {
+        const archived = Boolean(rows.filesArchived?.has(id));
+        await dropScratch(byId.get(id), { quiet: t.idleScratchQuiet, archived, cat: 'idle session scratch', what: archived ? 'archived' : 'idle' });
+      });
     });
     await timed('old sessions', async () => {
       if (!rows?.running || !rows.auto || !rows.live || !rows.known) return; // unknown means not safe
@@ -597,7 +631,7 @@ export async function pass(opts, deps, say = () => {}) {
       let gone = 0, bytes = 0, waiting = 0;
       for (const s of deps.oldSessions?.(now - minQuiet) || []) {
         if (late()) break;
-        if (rows.live.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
+        if (rows.live.has(s.id) || rows.orphans?.has(s.id) || rows.running.has(s.id) || rows.auto.has(s.id)) { keep('old session', 'the app still lists it'); continue; }
         if (s.held || PROTECTED_PATH.test(s.dir) || (deps.protectedDirect || deps.protectedBy)?.(s.dir)) { keep('old session', 'it is protected'); continue; }
         const known = rows.known.has(s.id);
         const need = known ? t.oldSessionQuiet : (TEMP_CWD.test(s.cwd || '') ? Math.min(t.unlistedSessionQuiet, t.scratchSessionQuiet) : t.unlistedSessionQuiet);
@@ -1684,6 +1718,33 @@ function holdsCheckout(dir, depth = 4) {
   return false;
 }
 
+// Unlike build-output walks, removing all scratch must rule out checkouts at any depth. Links aren't followed: a removal takes
+// the link, never what it points at.
+function sessionScratchHeld({ dir, files }) {
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return 'its session folder is a link'; // find and lsof don't look behind one
+    for (const name of fs.readdirSync(dir)) {
+      const lock = name.match(/^inuse\.(\d+)\.lock$/);
+      if (/^inuse\..*\.lock$/.test(name) && !lock) return 'a session lock could not be read';
+      if (lock && pidNumAlive(Number(lock[1]))) return 'a session process holds its lock';
+    }
+    const todo = [files], until = Date.now() + 30000;
+    while (todo.length) {
+      if (Date.now() >= until) return 'checkout walk ran out of time';
+      const p = todo.pop();
+      if (!fs.lstatSync(p).isDirectory()) return 'scratch is not a directory';
+      const names = new Set();
+      for (const e of fs.readdirSync(p, { withFileTypes: true })) {
+        names.add(e.name);
+        if (e.name === '.git') return 'it holds a git checkout';
+        if (e.isDirectory()) todo.push(path.join(p, e.name));
+      }
+      if (['HEAD', 'objects', 'refs'].every((n) => names.has(n))) return 'it holds a bare git repository';
+    }
+    return null;
+  } catch (e) { return `checkout and lock state could not be read: ${e.message}`; }
+}
+
 function holdsProtected(dir, depth = 4) {
   let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
   for (const e of ents) {
@@ -2005,6 +2066,33 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const sessions = path.join(copilotHome, 'session-state');
   const rescueRoot = path.join(home, 'AgentBundles', 'disk-rescue');
   const q = async (sql) => { try { return await base.sql(sql); } catch { return null; } };
+  const readSessionRows = async () => {
+    const r = await q('SELECT id, archived_at FROM sessions');
+    const w = await q('SELECT session_id, archived_at FROM workspaces');
+    if (!r || !w) return null;
+    const run = await q('SELECT id FROM sessions WHERE is_running IS NOT 0');
+    const au = await q('SELECT session_id, owner_session_id FROM session_automations');
+    const workspaces = new Map();
+    for (const row of w) {
+      const dates = workspaces.get(row.session_id) || [];
+      dates.push(row.archived_at); workspaces.set(row.session_id, dates);
+    }
+    const valid = (at) => at === null || (typeof at === 'string' && at.trim() !== '' && Number.isFinite(Date.parse(at)));
+    const ids = new Set(r.map((x) => x.id));
+    const filesArchived = new Set(r.filter((row) => {
+      const dates = workspaces.get(row.id) || [];
+      return valid(row.archived_at) && dates.every(valid)
+        && (row.archived_at !== null || (dates.length > 0 && dates.every((at) => at !== null)));
+    }).map((row) => row.id));
+    return {
+      archived: r.filter((x) => x.archived_at).map((x) => x.id), filesArchived,
+      live: new Set(r.filter((x) => !x.archived_at).map((x) => x.id)),
+      orphans: new Set(w.map((x) => x.session_id).filter((id) => id && !ids.has(id))), // a workspace whose session row is gone is odd, so its files stay
+      known: new Set([...r.map((x) => x.id), ...w.map((x) => x.session_id).filter(Boolean)]),
+      running: run ? new Set(run.map((x) => x.id)) : null,
+      auto: au ? new Set(au.flatMap((x) => [x.session_id, x.owner_session_id].filter(Boolean))) : null,
+    };
+  };
   const fetched = new Map();
   let ghLookups = 0;
   // Every git runs without fsmonitor (a worktree's daemon that stops answering blocks `status` and `diff` for ever) and under a
@@ -2117,7 +2205,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
   const ghBin = ghPath || [path.join(home, '.local', 'bin', 'gh'), '/opt/homebrew/bin/gh', '/usr/local/bin/gh'].find((p) => fs.existsSync(p)) || 'gh';
   let hygieneDeps = null;
   let loaded = false, poolPaths = null;
-  let drainIds = new Set(), idleKnown = false, runningIds = new Set(), autoIds = new Set(), appPaths = null, liveIds = null, openNow = null, appRows = null, idleIds = null;
+  let drainIds = new Set(), idleKnown = false, runningIds = new Set(), autoIds = new Set(), appPaths = null, liveIds = null, orphanIds = new Set(), openNow = null, appRows = null, idleIds = null;
   const LEAN = '.github/scripts/lean-worktree.sh';
   // Linked worktrees agents make inside a session's files/ (a worktree's .git is a file).
   const sessionWorktrees = () => {
@@ -2537,7 +2625,8 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     linked: (d) => { try { return fs.statSync(path.join(d, '.git')).isFile(); } catch { return false; } },
     open: (p) => (openNow ||= realOpenSnapshot())(p), // one lsof per pass
-    quietFor: (d, ms = DP.deadQuiet) => { const r = sh('/usr/bin/find', [d, '-mmin', `-${Math.ceil(ms / 60000)}`, '-print', '-quit'], { timeout: 300000 }); return r.error || r.stdout.trim() ? 0 : Infinity; },
+    quietFor: (d, ms = DP.deadQuiet) => { const r = sh('/usr/bin/find', [d, '-mmin', `-${Math.ceil(ms / 60000)}`, '-print', '-quit'], { timeout: 300000 }); return r.error || r.status !== 0 || r.stdout.trim() ? 0 : Infinity; },
+    scratchHeld: sessionScratchHeld,
     clonesIn: (dirs) => dirs.flatMap((d) => { const r = sh('/usr/bin/find', [d, '-maxdepth', '5', '-name', '.git', '-prune', '-print'], { timeout: 120000 }); return r.stdout.split('\n').filter(Boolean).map((g) => path.dirname(g)); }),
     // Listed sessions that are not running, own no automation and have had nothing change for days, with their files/ folder.
     idleSessionFiles: () => {
@@ -2571,7 +2660,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const out = [];
       try {
         for (const id of fs.readdirSync(sessions)) {
-          if (liveIds.has(id)) continue;
+          if (liveIds.has(id) || orphanIds.has(id)) continue;
           const dir = path.join(sessions, id);
           const heavy = ['files', 'images'].map((n) => path.join(dir, n)).filter((p) => fs.existsSync(p));
           if (!heavy.length) continue;
@@ -3112,16 +3201,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Shepherd's compressHistory: the one compress path, and the one ledger row (in this same disk-ledger.jsonl).
     compress: (id, o) => compressHistory(shepherd, id, o),
     // The app's sessions: archived ones, live ones, and every id it lists. null when the database cannot be read.
-    sessionRows: async () => {
-      const r = await q('SELECT id, archived_at FROM sessions');
-      if (!r) return null;
-      const run = await q('SELECT id FROM sessions WHERE is_running = 1');
-      const au = await q('SELECT session_id, owner_session_id FROM session_automations');
-      return {
-        archived: r.filter((x) => x.archived_at).map((x) => x.id), live: new Set(r.filter((x) => !x.archived_at).map((x) => x.id)), known: new Set(r.map((x) => x.id)),
-        running: run ? new Set(run.map((x) => x.id)) : null, auto: au ? new Set(au.flatMap((x) => [x.session_id, x.owner_session_id].filter(Boolean))) : null,
-      };
-    },
+    sessionRows: readSessionRows,
     tell: realTell({ state, home }),
     readState: () => readJson(path.join(state, 'disk-prune.json'), {}),
     writeState: (o) => writeJson(path.join(state, 'disk-prune.json'), o),
@@ -3140,20 +3220,19 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       openNow = null; protectedPaths = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
       const w = await q('SELECT w.path AS p FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
       const pool = await q('SELECT path FROM reusable_worktree_pool');
-      const s = await q('SELECT id FROM sessions WHERE archived_at IS NULL');
+      const s = await readSessionRows();
       const wr = await q('SELECT w.path AS p, k.session_id AS sid FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL AND k.session_id IS NOT NULL');
       appRows = wr || null;
-      const run = await q('SELECT id FROM sessions WHERE is_running = 1');
-      const au = await q('SELECT session_id, owner_session_id FROM session_automations');
       // Unknown means not safe: with either read failing, no session counts as idle.
-      runningIds = new Set((run || []).map((r) => r.id));
-      autoIds = new Set((au || []).flatMap((r) => [r.session_id, r.owner_session_id].filter(Boolean)));
-      idleKnown = Boolean(run && au);
+      runningIds = s?.running || new Set();
+      autoIds = s?.auto || new Set();
+      idleKnown = Boolean(s?.running && s.auto);
       drainIds = drainTargets(home);
       try { idleIds = new Set((await snapshot(base)).filter((x) => x.state === 'idle').map((x) => x.id)); } catch { idleIds = null; }
       appPaths = w ? canonSet(w.map((r) => r.p)) : null;
       poolPaths = pool ? canonSet(pool.map((r) => r.path).filter(Boolean)) : null;
-      liveIds = s ? new Set(s.map((r) => r.id)) : null;
+      liveIds = s?.live || null;
+      orphanIds = s?.orphans || new Set();
     },
     // The worktree-hygiene stage's deps (worktree-hygiene.mjs), sharing this pass's git, lsof snapshot and fetches. The CLI sets
     // them as `hygiene`; a pass without `hygiene` skips the stage.
