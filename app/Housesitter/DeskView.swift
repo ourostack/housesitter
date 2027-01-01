@@ -49,6 +49,8 @@ struct DeskView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     if let trouble { Entry(text: trouble, why: "This is the last it said.", alarm: true) }
                     speaker
+                    Text("Notes are kept as written. If a note doesn’t name the machine or files involved, those details weren’t recorded. “My disk” doesn’t identify a Mac.")
+                        .font(.subheadline).foregroundStyle(Paint(scheme).soft)
                     if let now = fleet.desk?.now { Entry(text: now.text, why: now.why, when: gone ? now.start?.short.capitalizedFirst : "Now", current: !gone) }
                     ForEach(Array((fleet.desk?.held ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, needs: $1.needs, when: "On hold") }
                     ForEach(Array((fleet.desk?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst) }

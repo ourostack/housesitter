@@ -24,6 +24,7 @@ jobs:
         HousesitterUITests/AppUITests/testAnApprovalOpensADetailsQuestionNotAnApproval
         HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart
         HousesitterUITests/AppUITests/testHistoricalPasswordReasonAndRequesterStayRecorded
+        HousesitterUITests/AppUITests/testOldDeskNotesDoNotInventAMachineOrWhichFilesWereRemoved
         HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook
       phones: '["iPhone 17"]'
       prepare: cd app && xcodegen -q

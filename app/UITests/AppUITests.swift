@@ -584,7 +584,7 @@ private extension XCUIElementQuery {
         _ = see("Can’t check who you are", 60)
         picture("no KVM can check who you are")
         tapAboveTheBox(see("Garage mini"), in: app)
-        _ = see("Its KVM answers, but can’t check who you are")
+        _ = see("Its box answers, but can’t check who you are")
         _ = see("Last known: frozen")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
         picture("its KVM can’t check who you are")
@@ -735,20 +735,45 @@ private extension XCUIElementQuery {
     }
 
     func testAnApprovalOpensADetailsQuestionNotAnApproval() async throws {
-        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
-        launch(adding: true, ["-looked", "YES"])
-        tapAboveTheBox(see("What you asked for", 40), in: app)
-        _ = see("Review it in the conversation with Build agent that asked for your OK, not here")
-        let before = try await conversation()
-        app.buttons["Ask for request details"].firstMatch.tap()
-        XCTAssertTrue(words.waitForExistence(timeout: 20))
-        let draft = words.value as? String ?? ""
-        XCTAssertTrue(draft.contains("Build agent") && draft.contains("shell") && draft.contains("Kitchen iMac with a rather long name"), draft)
-        XCTAssertTrue(draft.contains("not giving approval"), draft)
-        XCTAssertTrue(app.buttons["Don’t ask about Kitchen iMac with a rather long name"].firstMatch.exists)
-        let after = try await conversation()
-        XCTAssertEqual(after.count, before.count, "opening details sends no message or approval")
-        picture("asking for approval details, not approving")
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("What you asked for", 40), in: app)
+            _ = see("Review it in the conversation with Build agent that asked for your OK, not here")
+            let details = app.buttons["Ask for request details"].firstMatch
+            for _ in 0..<8 where !details.isHittable { app.swipeUp() }
+            XCTAssertTrue(details.isHittable)
+            picture("approval request and details route, \(name), full phone")
+            let before = try await conversation()
+            details.tap()
+            XCTAssertTrue(words.waitForExistence(timeout: 20))
+            let draft = words.value as? String ?? ""
+            XCTAssertTrue(draft.contains("Build agent") && draft.contains("shell") && draft.contains("Kitchen iMac with a rather long name"), draft)
+            XCTAssertTrue(draft.contains("not giving approval"), draft)
+            XCTAssertTrue(app.buttons["Don’t ask about Kitchen iMac with a rather long name"].firstMatch.exists)
+            let after = try await conversation()
+            XCTAssertEqual(after.count, before.count, "opening details sends no message or approval")
+            picture("asking for approval details, not approving, \(name)")
+        }
+    }
+
+    func testOldDeskNotesDoNotInventAMachineOrWhichFilesWereRemoved() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/notes/legacy")!)
+        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/notes/current")!)) }
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("Housesitter is working on", 40), in: app)
+            _ = see("those details weren’t recorded")
+            _ = see("“My disk” doesn’t identify a Mac")
+            picture("legacy notes with explicit uncertainty, \(name), full phone")
+            let disk = see("My disk was nearly full"), clock = see("It said 1970")
+            for entry in [disk, clock] {
+                for _ in 0..<8 where !entry.isHittable { app.swipeUp() }
+                XCTAssertTrue(entry.isHittable)
+                picture("original legacy note, \(entry == disk ? "disk" : "clock"), \(name), full phone")
+            }
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not files on your Macs'")).firstMatch.exists, "old notes get no invented deletion assurance")
+        }
     }
 
     func testHistoricalPasswordReasonAndRequesterStayRecorded() {
@@ -758,14 +783,25 @@ private extension XCUIElementQuery {
             _ = see("Control Studio")
             let deed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Typed a password for it'")).firstMatch
             let controls = app.buttons["Restart Studio"].firstMatch
-            for _ in 0..<8 where !deed.exists || !deed.isHittable || deed.frame.maxY >= controls.frame.minY { app.swipeUp() }
+            let top = app.navigationBars.firstMatch.frame.maxY
+            for _ in 0..<12 {
+                if deed.exists && deed.isHittable && deed.frame.minY > top && deed.frame.maxY < controls.frame.minY { break }
+                if deed.exists && deed.frame.minY <= top { app.swipeDown() } else { app.swipeUp() }
+            }
             XCTAssertTrue(deed.exists && deed.isHittable)
+            XCTAssertGreaterThan(deed.frame.minY, top, "the entire record is below navigation, \(name)")
             XCTAssertLessThan(deed.frame.maxY, controls.frame.minY, "the last record is fully above the controls, \(name)")
             XCTAssertTrue(deed.label.contains("Recorded reason: “Allow the screen recorder in Privacy & Security”."), deed.label)
             XCTAssertTrue(deed.label.contains("The agent named “builder” asked for it."), deed.label)
             XCTAssertFalse(deed.label.contains("Build agent") || deed.label.contains("Builder asked") || deed.label.contains("permission granted"), deed.label)
             XCTAssertTrue(app.buttons["Ask about it"].firstMatch.isHittable && app.buttons["Control Studio"].firstMatch.isHittable)
             picture("historical password reason and exact requester, \(name), full phone")
+            let last = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Housesitter last looked'")).firstMatch
+            for _ in 0..<8 where !last.exists || !last.isHittable || last.frame.maxY >= controls.frame.minY { app.swipeUp() }
+            XCTAssertTrue(last.exists && last.isHittable)
+            XCTAssertGreaterThan(last.frame.minY, top)
+            XCTAssertLessThan(last.frame.maxY, controls.frame.minY, "the final line can be read through scroll end, \(name)")
+            picture("Mac history at its end, \(name), full phone")
         }
     }
 

@@ -75,7 +75,7 @@ public struct Wanted: Equatable, Sendable {
             let event = state == "waiting" ? "Waiting began" : state == "ready" ? "Wait ended" : "Wait state recorded"
             let time: String
             if let since {
-                time = since > now ? "The recorded time is ahead of this phone’s clock." : "\(event) \(since.formatted(date: .abbreviated, time: .shortened))."
+                time = "\(event) \(since.formatted(date: .abbreviated, time: .shortened))." + (since > now ? " The recorded time is ahead of this phone’s clock." : "")
             } else {
                 time = "\(event) time not recorded."
             }

@@ -188,7 +188,7 @@ import Observation
             silent = silent ?? asked
             if -(silent?.timeIntervalSinceNow ?? 0) >= Fleet.patience {
                 let error = error as? KVMError
-                trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. Its KVM is busy or restarting. Still trying." : unreachable)
+                trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. The box it runs on is busy or restarting. Still trying." : unreachable)
             }
         }
     }

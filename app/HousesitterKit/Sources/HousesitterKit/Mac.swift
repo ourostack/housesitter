@@ -73,6 +73,7 @@ public struct Mac: Codable, Equatable, Identifiable, Sendable {
     }
     /// Whose it is, where its name doesn't say.
     public var whose: String? {
+        guard !empty else { return nil }
         guard displayNames.isEmpty, let agent = agent?.replacing("'", with: "’"), !title.localizedCaseInsensitiveContains(agent) else { return nil }
         return "\(agent)’s Mac"
     }

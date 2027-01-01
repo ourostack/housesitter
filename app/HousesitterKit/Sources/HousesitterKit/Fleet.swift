@@ -263,7 +263,7 @@ import Observation
     /// Why Housesitter's own word is old, or nil while its KVM answers.
     public var sitterTrouble: String? {
         guard reachedAny == false || sitterDown != nil else { return nil }
-        return (sitter.map { identityTrouble.contains($0.kvm) } ?? identityTroubleEverywhere) ? "Its KVM answers, but can’t check who you are" : "Can’t reach Housesitter right now"
+        return (sitter.map { identityTrouble.contains($0.kvm) } ?? identityTroubleEverywhere) ? "Its box answers, but can’t check who you are" : "Can’t reach Housesitter right now"
     }
 
     /// The Mac Housesitter runs beside, when nothing there has answered for ``patience`` and another KVM does: the phone's own line is fine then.
@@ -384,7 +384,7 @@ import Observation
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first ?? macs.first(where: \.inTrouble) {
             if one.empty { return Gable(words: "Can’t reach the empty box") }
-            if one.lost, let kvm = one.kvm, identityTrouble.contains(kvm) { return Gable(words: "\(one.title)’s KVM can’t check who you are", lines: "\(one.title)’s KVM can’t\ncheck who you are", short: "Can’t check who you are") }
+            if one.lost, let kvm = one.kvm, identityTrouble.contains(kvm) { return Gable(words: "\(one.title)’s box can’t check who you are", lines: "\(one.title)’s box can’t\ncheck who you are", short: "Can’t check who you are") }
             if one.lost { return Gable(words: "Can’t reach \(one.title)", lines: "Can’t reach\n\(one.title)", short: "Can’t reach one Mac") }
             return Gable(words: "\(one.title): \(one.how)", lines: one.empty ? nil : "Look in on\n\(one.title)", short: one.empty ? nil : "One Mac: \(one.how)")
         }

@@ -529,14 +529,14 @@ private struct Arrival: View {
 
     private var what: String {
         if fleet.tailscaleOff { return "Tailscale isn’t on this phone." }
-        if !fleet.identityTrouble.isEmpty { return "Your KVM answers, but can’t check who you are." }
+        if !fleet.identityTrouble.isEmpty { return "The box beside your Mac answers, but can’t check who you are." }
         guard long else { return "Looking for your Macs…" }
         return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
     }
 
     private var more: String {
         if fleet.tailscaleOff { return "Housesitter runs on a small box connected to your Mac’s screen and keyboard, called a KVM. Install Tailscale on this phone, sign in to the same network as that box, and turn it on." }
-        if !fleet.identityTrouble.isEmpty { return "Tailscale on the KVM isn’t saying who’s asking. This keeps trying." }
+        if !fleet.identityTrouble.isEmpty { return "Tailscale on that box isn’t saying who’s asking. This keeps trying." }
         guard long else { return "They’re found through Tailscale." }
         return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying."
             : "Tailscale is on, but no box beside a Mac has answered. Check that the box has power, Housesitter is running on it, and its Tailscale is signed in to the same network as this phone. This keeps looking."

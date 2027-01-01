@@ -61,7 +61,7 @@ import Testing
         macs[1].lost = true
         let unsure: Set = [URL(string: "https://b.example")!]
         #expect(Fleet.gable(macs, reachedAny: true, identityTrouble: unsure).words == "2 Macs need a look")
-        #expect(Fleet.gable([macs[1]], reachedAny: true, identityTrouble: unsure).words == "B’s KVM can’t check who you are")
+        #expect(Fleet.gable([macs[1]], reachedAny: true, identityTrouble: unsure).words == "B’s box can’t check who you are")
         #expect(Fleet.gable([macs[1]], reachedAny: true).words == "Can’t reach B")
         #expect(Fleet.gable(macs, reachedAny: false, identityTrouble: unsure).words == "Can’t check who you are")
     }
@@ -394,6 +394,13 @@ import Testing
         #expect(Wanted.Wait(state: "waiting", reason: "a review", since: nil).explanation(now: now).contains("Waiting began time not recorded"))
         #expect(Wanted.Wait(state: "ready", reason: "done", since: nil).explanation(now: now).contains("Wait ended time not recorded"))
         #expect(Wanted.Wait(state: "waiting", reason: "a review", since: now + 1).explanation(now: now).contains("ahead of this phone’s clock"))
+        for state in ["waiting", "ready", "unknown"] {
+            for date in [now + 1, now + 86400] {
+                let line = Wanted.Wait(state: state, reason: "a review", since: date).explanation(old: true, now: now)
+                #expect(line.contains(date.formatted(date: .abbreviated, time: .shortened)) && line.contains("ahead of this phone’s clock"))
+                #expect(line.contains(state == "waiting" ? "Waiting began" : state == "ready" ? "Wait ended" : "Wait state recorded"))
+            }
+        }
         #expect(Wanted.Wait(state: "unknown", reason: "reports disagree", since: nil).explanation(now: now).contains("Wait state recorded time not recorded"))
     }
 

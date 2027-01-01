@@ -204,15 +204,26 @@ os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro"))
 with open(os.path.join(page.AGENTS, "Housesitter.ouro", "agent.json"), "w") as f:
     json.dump({"enabled": True}, f)
 stamp = lambda minutes: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ago(minutes) / 1000))
-for slug, title, status, minutes, why in (
+DESK_NOTES = (
     ("room", "Making room for my own records", "processing", 12, "The box beside Studio was nearly full. I am clearing old copies of my own records on that box, not files on your Macs."),
     ("cord", "Setting up the kitchen iMac", "blocked", 3 * 60, "It can't be restarted from here if it freezes.\n\nBlocker: Its power cord has to go in the smart plug."),
     ("clock", "Found out why the clock was wrong after a restart", "done", 26 * 60, "The box beside Studio thought the year was 1970 after it restarted. It needs the right time to check requests to unlock Studio."),
     ("camera", "Started looking after the garage Mac", "done", 5 * 1440, ""),
-):
-    os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug))
-    with open(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug, "task.md"), "w") as f:
-        f.write("---\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\n---\n\n%s\n" % (title, status, stamp(minutes + 30), stamp(minutes), why))
+)
+
+
+def desk_notes(legacy=False):
+    for slug, title, status, minutes, why in DESK_NOTES:
+        if legacy and slug == "room":
+            why = "My disk was nearly full, and a full one stops me from keeping records."
+        if legacy and slug == "clock":
+            why = "It said 1970, and the unlock depends on the right time."
+        os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug), exist_ok=True)
+        with open(os.path.join(page.AGENTS, "Housesitter.ouro", "desk", "house", slug, "task.md"), "w") as f:
+            f.write("---\ntitle: %s\nstatus: %s\ncreated: '%s'\nupdated: '%s'\n---\n\n%s\n" % (title, status, stamp(minutes + 30), stamp(minutes), why))
+
+
+desk_notes()
 page.HANDS[:] = [config.get("kvmd_socket") or listen("hands", Hands), "admin", "Fake-admin-pw-1"]
 
 
@@ -330,6 +341,9 @@ def get(self):
     `/sample/macs/go`, and after `/sample/macs/unsure` none can check who asks until `/sample/macs/sure`. `/sample/push/<simulator>/<how>` sends that simulator the notification of an answer, which a UI test
     can't: only the Mac has `simctl`. After `/sample/late` the next message
     that begins a job is taken 3 s after it is sent, and `/sample/took-late` says how many were; `/sample/chat` and `/sample/chat/long` start both over."""
+    if self.path in ("/sample/notes/legacy", "/sample/notes/current"):
+        desk_notes(legacy=self.path.endswith("legacy"))
+        return self.answer(200, {"ok": True})
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
         return self.answer(200, {"ok": True})

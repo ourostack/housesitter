@@ -181,6 +181,16 @@ import XCTest
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
         picture("an empty box, not a Mac fault")
+        for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+            XCUIDevice.shared.orientation = orientation
+            let explanation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch
+            XCTAssertTrue(explanation.waitForExistence(timeout: 20))
+            for _ in 0..<4 where !explanation.isHittable { app.swipeUp() }
+            XCTAssertTrue(explanation.isHittable, "empty-box guidance remains in landscape")
+            XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
+            picture("an empty box in \(orientation)")
+        }
+        XCUIDevice.shared.orientation = .portrait
     }
 
     /// What you would see at midnight on New Year's Eve with every Mac well: the show over the house, and it goes on.

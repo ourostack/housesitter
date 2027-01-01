@@ -27,7 +27,7 @@ struct MacView: View {
     var body: some View {
         Group {
             if let mac {
-                if posture.tabletop != nil, mac.hasHousesitter {
+                if posture.tabletop != nil, mac.hasHousesitter, !mac.empty {
                     // Half folded, the window stands above the fold and the rest lies below it.
                     OuroFoldReader { half, _ in
                         let split = half.tabletop
@@ -36,7 +36,7 @@ struct MacView: View {
                             ScrollView { story(mac) }.scrollBounceBehavior(.basedOnSize).safeAreaInset(edge: .bottom) { actions(mac) }
                         }
                     }
-                } else if height == .compact, mac.hasHousesitter {
+                } else if height == .compact, mac.hasHousesitter, !mac.empty {
                     // Turned sideways, there is room for its screen and nothing else.
                     if seen { FullScreen(mac: mac, screen: screens[id]).toolbarBackgroundVisibility(.hidden, for: .navigationBar) } else { window(mac).padding(8).frame(maxWidth: .infinity) }
                 } else {
@@ -67,7 +67,7 @@ struct MacView: View {
         }
     }
 
-    private var watching: Bool { here && controlling == nil && mac.map { $0.mayControl } ?? false }
+    private var watching: Bool { here && controlling == nil && mac.map { $0.mayControl && !$0.empty } ?? false }
 
     private var seen: Bool { mac?.mayControl == true && screens[id].seen != nil }
 
@@ -107,10 +107,10 @@ struct MacView: View {
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
                 if mac.empty {
-                    Entry(text: mac.state, why: "This is a small box for a Mac’s screen and keyboard, not another Mac. Set up Housesitter on the box and connect a Mac.")
+                    Entry(text: mac.lost || fleet.reachedAny == false ? "Last known: No Mac connected" : mac.state, why: "This is a small box for a Mac’s screen and keyboard, not another Mac. Set up Housesitter on the box and connect a Mac.")
                 }
                 // What was wrong when it last answered may not be now.
-                if fleet.identityTrouble(mac) { Entry(text: "Its KVM answers, but can’t check who you are", why: ["Tailscale on the KVM isn’t saying who’s asking. This keeps trying.", mac.needsYou ? "Last known: \(mac.how)." : nil].compactMap(\.self).joined(separator: " "), alarm: true) } else if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
+                if fleet.identityTrouble(mac) { Entry(text: "Its box answers, but can’t check who you are", why: ["Tailscale on the box isn’t saying who’s asking. This keeps trying.", mac.needsYou ? "Last known: \(mac.how)." : nil].compactMap(\.self).joined(separator: " "), alarm: true) } else if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou, !mac.unheard { Entry(text: "Its smart plug is off", alarm: true) }
                 if !fleet.identityTrouble(mac), let news = news(mac) { Entry(text: news) }
                 if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, recordedReason: true, current: !mac.lost) }
