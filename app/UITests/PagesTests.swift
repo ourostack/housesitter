@@ -25,14 +25,12 @@ import XCTest
         save("The chat")
 
         start()
-        let work = see("Housesitter is working on")
-        for _ in 0..<4 where !work.isHittable { app.swipeUp() }
-        work.tap()
+        tapAboveTheBox(see("Housesitter is working on"), in: app)
         _ = see("Setting up the kitchen iMac")
         save("Its own work")
 
         start()
-        see("What you asked for").tap()
+        tapAboveTheBox(see("What you asked for"), in: app)
         _ = see("Needs you")
         save("What you asked for")
         let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
@@ -83,7 +81,7 @@ import XCTest
         // Somebody new: a phone without Tailscale on, then the house with its hint still showing.
         app.launchArguments = ["-fresh", "YES", "-hour", "13", "-tailnet", "()"]
         app.launch()
-        _ = see("Tailscale is off on this phone")
+        _ = see("Tailscale isn’t on this phone")
         save("First run 1: Tailscale is off")
         start(looked: "NO")
         save("First run 2: The house")

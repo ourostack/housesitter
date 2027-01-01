@@ -76,6 +76,9 @@ class Words(PageCase):
 
 
 class CheckIn(PageCase):
+    ID = "11111111-1111-4111-8111-111111111111"
+    OTHER_ID = "22222222-2222-4222-8222-222222222222"
+
     def test_a_mac_that_checks_in_is_listed_and_goes_quiet_when_it_stops(self):
         self.assertIsNone(page.check_in({"name": "Studio", "kind": "personal", "agent": "Slugger", "problems": []}, "s", NOW))
         self.assertEqual([m["name"] for m in page.macs(NOW)], ["Mac mini", "Studio"])
@@ -104,6 +107,127 @@ class CheckIn(PageCase):
         self.assertEqual([m["name"] for m in page.other_macs(NOW)], ["New name"])
         page.check_in({"name": "New name", "gone": True}, "100.64.0.9", NOW)
         self.assertEqual(page.other_macs(NOW), [])
+
+    def test_a_rejoined_mac_has_only_its_new_health_reading_even_after_the_old_one_goes_quiet(self):
+        for device, when, problems in (("old", NOW, ["disk 3 GB free"]), ("new", NOW + 60000, [])):
+            self.assertIsNone(page.check_in({"name": "Studio", "agent": "Ada", "problems": problems}, device, when))
+        for when in (NOW + 60000, NOW + page.QUIET_MS + 60000):
+            self.assertEqual([(m["name"], m["at"], m["word"]) for m in page.other_macs(when)],
+                             [("Studio", NOW + 60000, "Awake")])
+        self.assertEqual(set(page.load("macs.json", {})), {"old", "new"}, "a later check-in can prove they are distinct")
+        page.check_in({"name": "Studio", "agent": "Ada"}, "old", NOW + 120000)
+        self.assertEqual(len(page.other_macs(NOW + 120000)), 2)
+
+    def test_distinct_same_name_macs_keep_their_health_when_their_evidence_overlaps(self):
+        for device, when in (("one", NOW), ("two", NOW + 60000), ("one", NOW + 120000)):
+            page.check_in({"name": "Studio", "agent": "Ada"}, device, when)
+        self.assertEqual(len(page.other_macs(NOW + 120000)), 2)
+        late = NOW + page.QUIET_MS + 120001
+        page.check_in({"name": "Studio", "agent": "Ada"}, "two", late)
+        self.assertEqual(sorted(m["word"] for m in page.other_macs(late)), ["Awake", "Not answering"])
+        page.check_in({"name": "Studio", "agent": "Bea"}, "three", late + 1)
+        self.assertEqual(len(page.other_macs(late + 1)), 3)
+
+    def test_only_an_admitted_current_owners_list_proves_overlapping_presence_without_refreshing_health(self):
+        self.put("config.json", {"owner": "ada@example.com"})
+        for takes, owner, expected in ((True, "ada@example.com", 2), (False, "ada@example.com", 1), (True, "former@example.com", 1)):
+            with self.subTest(takes=takes, owner=owner):
+                self.put("macs.json", {})
+                page.check_in({"name": "Studio", "agent": "Ada", "takes": takes}, "old", NOW, owner=True)
+                page.check_in({"name": "Studio", "agent": "Ada", "takes": True}, "new", NOW + 60000, owner=True)
+                self.put("asked.json", {"old": {"for": owner}})
+                self.put("asked-at.json", {"old": NOW + 120000})
+                rows = page.other_macs(NOW + page.QUIET_MS + 60000)
+                self.assertEqual(len(rows), expected)
+                if expected == 2:
+                    self.assertEqual(rows[0]["word"], "Not answering", "a list is evidence of presence, not a health reading")
+
+    def test_equal_times_and_unknown_legacy_first_seen_times_do_not_hide_distinct_macs(self):
+        page.check_in({"name": "Studio"}, "one", NOW)
+        page.check_in({"name": "Studio"}, "two", NOW)
+        self.assertEqual(len(page.other_macs(NOW)), 2)
+        known = page.load("macs.json", {})
+        del known["one"]["since"]
+        known["two"]["since"] = 0
+        self.put("macs.json", known)
+        self.assertEqual(len(page.other_macs(NOW)), 2)
+        page.check_in({"name": "Studio"}, "new", NOW + 1)
+        self.assertEqual([m["at"] for m in page.other_macs(NOW + 1)], [NOW + 1])
+
+    def test_a_list_only_arrival_does_not_erase_the_last_health_reading(self):
+        for mac_id in (None, self.ID):
+            with self.subTest(mac_id=mac_id):
+                self.put("macs.json", {})
+                body = {"name": "Studio", "agent": "Ada", "takes": True, "mac_id": mac_id}
+                page.check_in(body, "old", NOW, owner=True)
+                page.check_in(body, "new", NOW + 60000, owner=True, asked_only=True)
+                self.assertEqual([m["at"] for m in page.other_macs(NOW + 60000)], [NOW])
+
+    def test_known_identities_distinguish_sequential_twins_and_a_later_rejoin_even_when_renamed(self):
+        body = {"name": "Studio", "agent": "Ada", "mac_id": self.ID}
+        page.check_in(body, "one", NOW)
+        page.check_in(dict(body, mac_id=self.OTHER_ID, sleeps=True), "two", NOW + 60000)
+        self.assertEqual(len(page.other_macs(NOW + 60000)), 2, "different identities need no overlapping heartbeat")
+        page.check_in(dict(body, name="Workshop", agent="Bea"), "three", NOW + 120000)
+        self.assertEqual([(m["name"], m["at"]) for m in page.other_macs(NOW + 120000)], [("Studio", NOW + 60000), ("Workshop", NOW + 120000)])
+        self.assertNotIn("mac_id", page.other_macs(NOW + 120000)[0])
+        page.check_in({"name": "Workshop", "agent": "Bea"}, "three", NOW + 180000)
+        self.assertEqual(page.load("macs.json", {})["three"]["mac_id"], self.ID, "an older client on the same address keeps its identity")
+        self.assertEqual(len(page.other_macs(NOW + 180000)), 2)
+
+    def test_a_bad_identity_is_refused_without_changing_the_health_store(self):
+        for value in ("", 1, "ABCDEFAB-ABCD-4ABC-8ABC-ABCDEFABCDEF", "../mac", "00000000-0000-0000-0000-000000000000"):
+            with self.subTest(value=value):
+                self.assertIsNotNone(page.check_in({"name": "Studio", "mac_id": value}, "one", NOW))
+                self.assertEqual(page.load("macs.json", {}), {})
+
+    def test_a_delayed_old_address_list_cannot_restore_its_stale_health(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        body = {"name": "Studio", "agent": "Ada", "takes": True, "mac_id": self.ID}
+        page.check_in(body, "old", NOW, owner=True)
+        page.check_in(body, "new", NOW + 60000, owner=True)
+        self.assertIsNone(page.hear_asked({"agent": "Ada", "asks": [], "leave": []}, "old", NOW + 70000))
+        self.assertEqual([(m["at"], m["word"]) for m in page.other_macs(NOW + page.QUIET_MS + 60000)], [(NOW + 60000, "Awake")])
+
+    def test_departure_retires_all_addresses_of_that_identity_without_removing_its_twin(self):
+        body = {"name": "Studio", "agent": "Ada", "mac_id": self.ID}
+        page.check_in(body, "old", NOW)
+        page.check_in(dict(body, mac_id=self.OTHER_ID), "twin", NOW)
+        page.check_in(body, "new", NOW + 60000)
+        page.check_in(dict(body, gone=True), "new", NOW + 120000)
+        self.assertEqual(set(page.load("macs.json", {})), {"twin"})
+        self.assertEqual([m["at"] for m in page.other_macs(NOW + 120000)], [NOW])
+
+    def test_address_reuse_by_another_identity_cannot_inherit_health_or_asked_words(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        body = {"name": "Studio", "agent": "Ada", "takes": True, "mac_id": self.ID}
+        cases = ((True, 120000, False), (False, 120000, False), (True, page.GONE_MS, False), (False, page.GONE_MS, False),
+                 (True, page.GONE_MS + 1, True), (False, page.GONE_MS + 1, True))
+        for asked_only, offset, pruned in cases:
+            with self.subTest(asked_only=asked_only, offset=offset, pruned=pruned):
+                self.put("macs.json", {})
+                self.put("asked.json", {})
+                self.put("asked-at.json", {})
+                page.check_in(body, "old", NOW, owner=True)
+                page.hear_asked(Asked.ASKED, "old", NOW)
+                self.put("asked-at.json", {"old": NOW, "old machine": NOW})
+                page.check_in(body, "new", NOW + 60000, owner=True)
+                if pruned:
+                    page.check_in({"name": "Attic"}, "unrelated", NOW + page.GONE_MS)
+                page.check_in(dict(body, name="Workshop", agent="Bea", mac_id=self.OTHER_ID), "old", NOW + offset, owner=True, asked_only=asked_only)
+                old = page.load("macs.json", {})["old"]
+                self.assertEqual((old["name"], old["since"], old["at"]), ("Workshop", NOW + offset, 0 if asked_only else NOW + offset))
+                self.assertNotIn("old", page.load("asked.json", {}))
+                self.assertNotIn("old", page.load("asked-at.json", {}))
+                self.assertNotIn("old machine", page.load("asked-at.json", {}))
+                studios = [m for m in page.other_macs(NOW + page.QUIET_MS + 60000) if m["name"] == "Studio"]
+                self.assertEqual([(m["at"], m["word"]) for m in studios], [(NOW + 60000, "Awake")])
+
+    def test_same_name_twins_are_not_both_swallowed_by_an_ambiguous_kvm_name(self):
+        self.put("config.json", {"about": {"name": "Studio"}})
+        for device, mac_id in (("one", self.ID), ("two", self.OTHER_ID)):
+            page.check_in({"name": "Studio", "mac_id": mac_id}, device, NOW)
+        self.assertEqual(len(page.macs(NOW)), 3, "keep the KVM and both check-ins when nothing says which Mac it watches")
 
     def test_this_kvms_own_mac_has_one_row_with_what_the_mac_says_is_wrong(self):
         page.check_in({"name": "Mac mini", "problems": ["disk 3 GB free"]}, "m", NOW)
@@ -1084,6 +1208,120 @@ class Asked(ServerCase):
         self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
         self.assertEqual(self.tell_asked()[0], 200)
         self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER], "both still send lists")
+
+    def test_rejoin_crosses_the_real_check_in_store_and_both_reads_without_a_stale_offline_row(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        with patch.object(page.time, "time", return_value=NOW / 1000):
+            self.assertEqual(self.check_in()[0], 200)
+            self.assertEqual(self.tell_asked()[0], 200)
+        with patch.object(page.time, "time", return_value=(NOW + 60000) / 1000):
+            self.assertEqual(self.check_in(self.OTHER)[0], 200)
+            self.assertEqual(self.tell_asked(self.OTHER)[0], 200)
+        with patch.object(page.time, "time", return_value=(NOW + page.QUIET_MS + 60000) / 1000):
+            self.see("healthy", at=NOW + page.QUIET_MS + 60000)
+            code, out, _ = self.ask("GET", "/api/macs")
+            self.assertEqual(code, 200)
+            studio = [m for m in json.loads(out)["macs"] if m["name"] == "Studio"]
+            self.assertEqual([(m["at"], m["word"], m["note"]) for m in studio], [(NOW + 60000, "Awake", None)])
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER])
+            self.assertEqual(self.tell_asked()[0], 200)
+            self.assertEqual(len([m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]), 2,
+                             "a fresh list proves that the old address is another Mac, without refreshing its health")
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER])
+            self.assertEqual(sorted(m["word"] for m in page.other_macs(NOW + page.QUIET_MS + 60000)), ["Awake", "Not answering"])
+
+    def test_identified_same_name_macs_keep_separate_lists_when_one_rejoins_again(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        new = "100.64.0.7"
+        for device, mac_id, when in ((self.MAC, CheckIn.ID, NOW), (self.OTHER, CheckIn.OTHER_ID, NOW + 60000), (new, CheckIn.ID, NOW + 120000)):
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, name="Studio", agent="Ada", takes=True, mac_id=mac_id)[0], 200)
+                self.assertEqual(self.tell_asked(device, asks=[] if device == self.OTHER else self.ASKED["asks"])[0], 200)
+        with patch.object(page.time, "time", return_value=(NOW + 120000) / 1000):
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER, new])
+            self.assertEqual([len(m["asks"]) for m in self.asked_for()], [0, 1], "no list crosses between twins")
+            rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+            self.assertEqual(sorted(m["at"] for m in rows), [NOW + 60000, NOW + 120000])
+            self.assertTrue(all("mac_id" not in m for m in rows + self.asked_for()), "the stable ID is not a public identifier")
+
+    def test_a_legacy_rejoin_cannot_hide_known_twins_even_after_identity_recovers(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        legacy, new = "100.64.0.7", "100.64.0.6"
+        for device, mac_id, when in ((self.MAC, CheckIn.ID, NOW), (self.OTHER, CheckIn.OTHER_ID, NOW + 60000),
+                                     (legacy, None, NOW + 120000), (new, CheckIn.ID, NOW + 180000)):
+            body = {"name": "Studio", "agent": "Ada", "takes": True}
+            if mac_id:
+                body["mac_id"] = mac_id
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, **body)[0], 200)
+                self.assertEqual(self.tell_asked(device, asks=[] if device == self.OTHER else self.ASKED["asks"])[0], 200)
+                if device in (legacy, new):
+                    expected_at = [NOW, NOW + 60000, NOW + 120000] if device == legacy else [NOW + 60000, NOW + 180000]
+                    expected_ids = [self.MAC, self.OTHER, legacy] if device == legacy else [self.OTHER, new]
+                    with self.subTest(address=device, read="health"):
+                        rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+                        self.assertEqual(sorted(m["at"] for m in rows), expected_at)
+                    with self.subTest(address=device, read="asked"):
+                        self.assertEqual([m["id"] for m in self.asked_for()], expected_ids)
+        late = NOW + page.QUIET_MS + 180000
+        with patch.object(page.time, "time", return_value=late / 1000):
+            self.see("healthy", at=late)
+            self.assertEqual(self.post("/api/check-in", self.OTHER, name="Studio", agent="Ada", takes=True, mac_id=CheckIn.OTHER_ID)[0], 200)
+            self.assertEqual(self.tell_asked(self.OTHER, asks=[])[0], 200)
+            rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+            self.assertEqual([m["word"] for m in rows], ["Awake", "Awake"])
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER, new])
+
+    def test_a_list_only_twin_cannot_let_a_legacy_address_erase_known_health(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        legacy = "100.64.0.7"
+        for device, when, body in (
+                (self.MAC, NOW, {"name": "Studio", "agent": "Ada", "takes": True, "mac_id": CheckIn.ID}),
+                (self.OTHER, NOW + 60000, {"asked_from": "Studio", "agent": "Ada", "takes": True, "mac_id": CheckIn.OTHER_ID}),
+                (legacy, NOW + 120000, {"name": "Studio", "agent": "Ada", "takes": True})):
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, **body)[0], 200)
+                self.assertEqual(self.tell_asked(device)[0], 200)
+        with patch.object(page.time, "time", return_value=(NOW + 120000) / 1000):
+            rows = [m for m in json.loads(self.ask("GET", "/api/macs")[1])["macs"] if m["name"] == "Studio"]
+            self.assertEqual(sorted(m["at"] for m in rows), [NOW, NOW + 120000], "a list is not fabricated health")
+            self.assertEqual([m["id"] for m in self.asked_for()], [self.MAC, self.OTHER, legacy])
+
+    def test_a_legacy_bridge_cannot_hide_a_known_twin_after_renaming_and_pruning(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"], "about": {"name": "House"}})
+        day = 86400000
+        legacy, new, late = "100.64.0.7", "100.64.0.6", NOW + page.GONE_MS + 1
+        for device, mac_id, when, name in (
+                (self.MAC, CheckIn.ID, NOW, "Studio"), (self.OTHER, CheckIn.OTHER_ID, NOW + 20 * day, "Studio"),
+                (legacy, None, NOW + 21 * day, "Studio"), (new, CheckIn.ID, late, "Workshop")):
+            body = {"name": name, "agent": "Ada", "takes": True}
+            if mac_id:
+                body["mac_id"] = mac_id
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, **body)[0], 200)
+                self.assertEqual(self.tell_asked(device, asks=[] if device == self.OTHER else self.ASKED["asks"])[0], 200)
+        self.assertNotIn(self.MAC, page.load("macs.json", {}), "the earlier name no longer binds the legacy address")
+        with patch.object(page.time, "time", return_value=late / 1000):
+            rows = json.loads(self.ask("GET", "/api/macs")[1])["macs"]
+            with self.subTest(read="health"):
+                self.assertIn(("Studio", NOW + 20 * day), [(m["name"], m["at"]) for m in rows])
+                self.assertIn(("Workshop", late), [(m["name"], m["at"]) for m in rows])
+            with self.subTest(read="asked"):
+                asked = {m["id"]: m for m in self.asked_for()}
+                self.assertIn(self.OTHER, asked)
+                self.assertEqual(asked[self.OTHER]["asks"], [])
+                self.assertIn(new, asked)
+
+    def test_list_only_rejoin_keeps_its_identity_through_handler_normalization(self):
+        self.put("config.json", {"owner": ME["Tailscale-User-Login"]})
+        new = "100.64.0.7"
+        for device, mac_id, when in ((self.MAC, CheckIn.ID, NOW), (self.OTHER, CheckIn.OTHER_ID, NOW + 60000), (new, CheckIn.ID, NOW + 120000)):
+            with patch.object(page.time, "time", return_value=when / 1000):
+                self.assertEqual(self.post("/api/check-in", device, asked_from="Studio", agent="Ada", takes=True, mac_id=mac_id)[0], 200)
+                self.assertEqual(self.tell_asked(device)[0], 200)
+        self.assertEqual(page.load("macs.json", {})[new]["mac_id"], CheckIn.ID)
+        self.assertEqual([m["id"] for m in self.asked_for()], [self.OTHER, new])
+        self.assertEqual(page.other_macs(NOW + 120000), [], "list-only admission still reports no health")
 
     def test_a_mac_whose_agent_does_not_say_is_never_taken_for_one_with_nothing(self):
         self.put("config.json", {"owner": ME["Tailscale-User-Login"]})

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
+import { macId, TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
 
 const LABEL = 'bot.ouro.housesitter.check-in', KEY = `${'a'.repeat(64)}.${'b'.repeat(32)}.${'c'.repeat(64)}`;
 const loader = `
@@ -70,6 +70,12 @@ const loader = `
   fs.mkdirSync = (p, opts) => {
     if (made.denySettings && isMainThread && p === (process.env.HOUSESITTER_CONFIG ? path.dirname(process.env.HOUSESITTER_CONFIG) : path.join(process.env.HOME, '.config', 'housesitter'))) throw Object.assign(new Error('settings directory refused'), { code: 'EACCES' });
     return mkdir(p, opts);
+  };
+  const link = fs.linkSync;
+  fs.linkSync = (from, to) => {
+    if (made.identityIo && to === path.join(process.env.HOME, '.local', 'state', 'housesitter', 'mac-id'))
+      throw Object.assign(new Error('identity store is inaccessible'), { code: 'EACCES' });
+    return link(from, to);
   };
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   Object.defineProperty(process, 'getuid', { value: () => 501 });
@@ -320,6 +326,8 @@ function mac(t, fleet, configFields = {}) {
     require('node:fs').appendFileSync(process.env.SEEN, JSON.stringify({ agent, text }) + '\\n');
   `, { mode: 0o700 });
   const run = (args, { job = false, launchd = job, ...made } = {}) => {
+    // The installed minute job's identity belongs to setup, before its no-deletion guard.
+    if (made.minute != null && !made.noSpace) macId(dir);
     for (const folder of Object.keys(made.folders || {})) fs.mkdirSync(path.join(dir, folder.slice(2)), { recursive: true });
     fs.writeFileSync(seen, '');
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), 'fleet', 'check-in', ...args], {
@@ -332,6 +340,18 @@ function mac(t, fleet, configFields = {}) {
 }
 const on = { name: 'Studio', kind: 'personal', agent: 'Ferry', house: 'on' };
 const installHouse = ['--install', '--kind', 'personal', '--house', 'on', '--agent', 'ferry'];
+
+test('a manual check-in reports a full disk even when identity storage is inaccessible', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
+  const r = mac(t, on).run([], { identityIo: true, free: 10 });
+  assert.equal(r.status, 0, r.stderr);
+  const health = r.all.find((x) => x.page === 'on')?.record;
+  assert.equal(health?.name, 'Studio');
+  assert.deepEqual(diskSpace(r), ['disk 11 GB free, below 20 GB']);
+  assert.equal('mac_id' in health, false);
+  const warning = r.stderr.split('\n').find((line) => line.startsWith('Could not keep this Mac'));
+  assert.match(warning, /identity store is inaccessible.*Checking in without it.*housesitter fleet check-in/);
+  console.log(JSON.stringify({ command: 'housesitter fleet check-in', warning, health: { name: health.name, problems: health.problems } }));
+});
 
 test('check-in and disk reporting finish while the prompt worker has a pending login lookup', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
   const result = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, pendingPromptLookup: true, free: 10 });
@@ -376,8 +396,10 @@ test("the check-in and its worker together read a crash box's words no more ofte
 });
 
 test('delivery transactions do not relax the check-in disk-deletion guard', { skip: process.platform === 'win32' && 'the disposable fake CLI requires POSIX' }, (t) => {
-  const r = mac(t, { ...on, tell: 'ferry' }).job({ minute: 0, foreignLock: true });
+  const m = mac(t, { ...on, tell: 'ferry' });
+  const r = m.job({ minute: 0, foreignLock: true });
   assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.all.find((x) => x.page === 'on')?.record.mac_id, macId(m.dir));
   const attempts = r.all.filter((x) => x.deleted), held = r.all.filter((x) => x.foreignLockHeld);
   assert.ok(attempts.length > 0 && attempts.every((x) => x.deleted === 'unlinkSync'));
   assert.equal(held.length, attempts.length, 'every unrelated same-name unlink stays refused, including the measuring child');

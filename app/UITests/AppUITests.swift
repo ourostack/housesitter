@@ -69,7 +69,9 @@ private extension XCUIElementQuery {
     /// A new phone finds every Mac with nothing typed, and says what is wrong when Tailscale is off.
     func testANewPhoneFindsYourMacs() {
         launch(adding: false, ["-tailnet", "()"])
-        _ = see("Tailscale is off on this phone")
+        _ = see("Tailscale isn’t on this phone")
+        _ = see("same network as your Mac’s KVM")
+        _ = see("Housesitter must be running on that KVM")
         XCTAssertTrue(app.buttons["Open Tailscale"].firstMatch.exists)
         XCTAssertFalse(app.textFields.firstMatch.exists, "nothing to type")
         picture("tailscale off")
@@ -90,7 +92,7 @@ private extension XCUIElementQuery {
 
     func testAFrozenMacAsksBeforeItRestarts() {
         launch()
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         let restart = app.buttons["Restart Garage mini"].firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 20))
         picture("mac")
@@ -373,7 +375,9 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/brief")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
         launch(["-looked", "YES", "-hour", "13"])
-        app.buttons["Ask Housesitter"].firstMatch.tap()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        ask.tap()
         XCTAssertTrue(app.staticTexts["Word 39"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30))
         XCTAssertFalse(app.staticTexts["Word 27"].exists)
         let more = app.buttons["Show earlier messages"].firstMatch
@@ -577,7 +581,7 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/macs/unsure")!)
         _ = see("Can’t check who you are", 60)
         picture("no KVM can check who you are")
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         _ = see("Its KVM answers, but can’t check who you are")
         _ = see("Last known: frozen")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
@@ -642,7 +646,7 @@ private extension XCUIElementQuery {
         launch(adding: true, ["-looked", "YES"])
         let note = see("Housesitter is working on")
         XCTAssertTrue(note.label.contains("Making room") && note.label.contains("on hold"))
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        scrollAboveTheBox(note, in: app)
         sleep(1)
         picture("the note on the house")
         note.tap()
@@ -665,7 +669,7 @@ private extension XCUIElementQuery {
         let note = see("What you asked for", 40)
         XCTAssertTrue(note.label.contains("2 things need you"), note.label)
         picture("what you asked for, on the house")
-        note.tap()
+        tapAboveTheBox(note, in: app)
         _ = see("Pick a colour for the garden shed")
         _ = see("Build agent needs your OK to use shell")
         picture("what needs you")
@@ -706,7 +710,7 @@ private extension XCUIElementQuery {
     /// Actual feed records keep wait reasons distinct from missing ownership and completed work.
     func testRecordedWaitsStaySeparateFromWhoHasThePart() {
         launch(adding: true, ["-looked", "YES"])
-        see("What you asked for", 40).tap()
+        tapAboveTheBox(see("What you asked for", 40), in: app)
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
         for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.exists && row.isHittable)
@@ -727,13 +731,46 @@ private extension XCUIElementQuery {
     func testWhatYouAskedForAfterDarkInLargeType() {
         launch(adding: true, ["-looked", "YES", "-hour", "23", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
         let note = see("What you asked for", 40)
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
-        note.tap()
+        tapAboveTheBox(note, in: app)
         _ = see("Needs you")
         picture("what needs you, after dark in large type")
     }
 
-    /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
+    func testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
+        launch(adding: true, ["-looked", "NO"])
+        tapAboveTheBox(see("Studio"), in: app)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
+
+        see("Ask Housesitter").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        words.tap()
+        words.typeText("How is it?")
+        app.buttons["Send"].firstMatch.tap()
+
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        XCTAssertFalse(no.waitForExistence(timeout: 5), "sending a question does not interrupt the answer")
+        let answer = see("Studio froze at 9:16")
+        XCTAssertTrue(answer.isHittable, "the answer is on screen before the opt-in appears")
+        app.buttons["Close"].firstMatch.tap()
+
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        let settings = app.buttons["Open Settings"].firstMatch
+        if offer.waitForExistence(timeout: 20) {
+            for _ in 0..<8 where !offer.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(offer.isHittable, "the notification offer can be reached from the house")
+            _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+            offer.tap()
+            if no.waitForExistence(timeout: 10) { no.tap() }
+        } else {
+            XCTAssertTrue(settings.waitForExistence(timeout: 20), "a visible answer leaves either the notification offer or the existing Settings route")
+            for _ in 0..<8 where !settings.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(settings.isHittable, "a previous no leaves the existing Settings route")
+        }
+    }
+
+    /// Which Mac you ask about goes with the message and stays out of your words. Notifications are offered after an answer, from the house.
     func testHousesitterAnswers() async throws {
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch()
@@ -750,10 +787,7 @@ private extension XCUIElementQuery {
         let were = about.count // a second try finds the first one's message
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        if no.waitForExistence(timeout: 10) { // once in a simulator's life
-            picture("may it tell you")
-            no.tap() // so a simulator never signs up for real notifications
-        }
+        XCTAssertFalse(no.waitForExistence(timeout: 5), "permission waits until the person chooses it")
         _ = see("Studio froze at 9:16")
         try await delivered("How is it?", about: "Studio", after: beforeStudio, answer: "Studio froze at 9:16")
         XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
@@ -762,13 +796,19 @@ private extension XCUIElementQuery {
         off.tap()
         XCTAssertFalse(off.exists, "it can be taken off")
         app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        if offer.exists {
+            _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+            offer.tap()
+            if no.waitForExistence(timeout: 10) { no.tap() }
+        }
 
         // About another Mac it is Housesitter all the same, whoever else lives there.
-        app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
         let mini = app.buttons.firstLabel(containing: "Kitchen iMac")
-        for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
-        mini.tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 20))
+        tapAboveTheBox(mini, in: app)
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
@@ -795,7 +835,8 @@ private extension XCUIElementQuery {
         picture("slow")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 20), "a no can be changed in Settings")
+        let settings = app.buttons["Open Settings"].firstMatch
+        XCTAssertTrue(settings.exists || !app.buttons["Get told when a Mac needs you"].exists, "notifications are either enabled or have a Settings route")
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")

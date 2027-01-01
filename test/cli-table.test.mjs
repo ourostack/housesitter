@@ -63,6 +63,25 @@ test('an unknown command exits 2 with one line on stderr and nothing on stdout',
   assert.match(r.stderr, /there is no command "no-such-command"/);
 });
 
+test('an unknown command does not suggest a strict-prefix false friend', () => {
+  const plain = run(['plugin-updates']);
+  assert.equal(plain.status, 2);
+  assert.match(plain.stderr, /Fix: housesitter restart-copilot --plugin-updates/);
+
+  const json = run(['plugin-updates', '--json']);
+  assert.equal(json.status, 2);
+  assert.match(json.stderr, /Fix: housesitter restart-copilot --plugin-updates/);
+  assert.equal(JSON.parse(json.stdout).error.fix, 'housesitter restart-copilot --plugin-updates');
+
+  const notAFlag = run(['plugin-update']);
+  assert.equal(notAFlag.status, 2);
+  assert.match(notAFlag.stderr, /Fix: housesitter --help/);
+
+  const typo = run(['stat']);
+  assert.equal(typo.status, 2);
+  assert.match(typo.stderr, /Fix: housesitter status/);
+});
+
 test('help and a command\'s own help go to the kit; a command word runs the dispatcher', () => {
   assert.equal(isCommand(['help', 'status']), false);
   assert.equal(isCommand(['status', '--help']), false);

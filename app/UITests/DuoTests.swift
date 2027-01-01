@@ -148,8 +148,8 @@ import XCTest
             try hinge.shot("b-chat-\(name)-typing")
             close.tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 10))
-            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter is working on'")).firstMatch.tap()
-            XCTAssertTrue(close.waitForExistence(timeout: 10))
+            tapAboveTheBox(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Housesitter is working on'")).firstMatch, in: app)
+            XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Setting up the kitchen iMac'")).firstMatch.waitForExistence(timeout: 10), "its work opens")
             sleep(2)
             try hinge.shot("c-work-\(name)")
             close.tap()
@@ -159,7 +159,7 @@ import XCTest
 }
 
 @MainActor extension XCTestCase {
-    /// Taps a window as a person does, once its middle is clear of "Ask Housesitter". XCTest calls a window under that box tappable, and its tap opens the chat.
+    /// Taps a window or a row on the house as a person does, once its middle is clear of "Ask Housesitter". XCTest calls one under that box tappable, and its tap opens the chat (#2078).
     /// The drag is measured from the app's window: an open Duo counts as turned, and one from the app's own corner moves nothing there.
     func tapAboveTheBox(_ window: XCUIElement, in app: XCUIApplication) {
         scrollAboveTheBox(window, in: app)
@@ -176,7 +176,7 @@ import XCTest
             // Held at the end, so the house stops where the finger does.
             finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -by)), withVelocity: .default, thenHoldForDuration: 0.3)
         }
-        XCTAssertLessThan(window.frame.midY, box.frame.minY, "the window can be scrolled clear of the box")
+        XCTAssertLessThan(window.frame.midY, box.frame.minY, "\(window.label) can be scrolled clear of the box")
     }
 }
 

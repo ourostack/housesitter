@@ -137,12 +137,7 @@ import XCTest
         // Taken 3 s late, as on a slow network: a message list once stopped watching its end by then (ouro-ui-apple#529).
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/late")!)
         app.buttons["Send"].firstMatch.tap()
-        // The first message asks whether answers may be sent as notifications. iOS keeps the answer, and `testTappingANotification` needs a yes.
-        let yes = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"].firstMatch
-        let answered = app.newAnswer, end = Date(timeIntervalSinceNow: 30)
-        while !answered.exists, .now < end { if yes.waitForExistence(timeout: 0.5) { yes.tap() } }
-        XCTAssertTrue(answered.exists, "the answer comes")
-        if yes.waitForExistence(timeout: 2) { yes.tap() }
+        XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "the answer comes")
         let (late, _) = try await URLSession.shared.data(from: URL(string: sample + "/sample/took-late")!)
         XCTAssertEqual(try JSONDecoder().decode([String: Int].self, from: late), ["late": 1], "the message was taken late")
         check("once it answers") { app.seesNewAnswer(over: box) }
@@ -166,13 +161,16 @@ import XCTest
     func testTappingANotification() async throws {
         let phone = try XCTUnwrap(ProcessInfo.processInfo.environment["SIMULATOR_UDID"], "the sample sends to a simulator")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
-        start("13")
+        let box = try await openALongChat()
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'say what it stopped on'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20), "the answer is shown before the notification offer")
+        app.seesLastAnswer(over: box)
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 20))
         // iOS keeps the answer when CI tries this again on the same phone, and then there is no offer.
         let offer = app.buttons["Get told when a Mac needs you"].firstMatch
         if offer.waitForExistence(timeout: 10) {
-            scroll(to: offer)
-            offer.tap()
+            tapAboveTheBox(offer, in: app)
             let allow = springboard.alerts.buttons["Allow"].firstMatch
             XCTAssertTrue(allow.waitForExistence(timeout: 20), "iOS asks")
             allow.tap()
@@ -285,7 +283,7 @@ import XCTest
         _ = see("Studio")
     }
 
-    /// Drags the page up under what isn't on the screen yet. The drag is aimed at the window, because on an open Duo
+    /// Drags a sheet up under what isn't on the screen yet; on the house, use `tapAboveTheBox`. The drag is aimed at the window, because on an open Duo
     /// `app.swipeUp()` moved nothing: XCTest then scrolled the row up itself, and its tap could miss (ouro-ui-apple#486).
     private func scroll(to element: XCUIElement) {
         let window = app.windows.firstMatch
@@ -297,9 +295,7 @@ import XCTest
     }
 
     private func openItsWork() {
-        let note = see("Housesitter is working on")
-        scroll(to: note)
-        note.tap()
+        tapAboveTheBox(see("Housesitter is working on"), in: app)
         _ = see("Setting up the kitchen iMac")
     }
 
@@ -317,9 +313,7 @@ import XCTest
         try look("its own work")
 
         start(hour)
-        let wanted = see("What you asked for")
-        scroll(to: wanted)
-        wanted.tap()
+        tapAboveTheBox(see("What you asked for"), in: app)
         _ = see("Needs you")
         try look("what you asked for")
         let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
