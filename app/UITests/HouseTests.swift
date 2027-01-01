@@ -181,6 +181,7 @@ import XCTest
         empty.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Restart A box without a Mac"].firstMatch.exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
         readWholeRecord(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch, in: app, above: app.buttons["Ask about it"].firstMatch, named: "standalone empty-box setup in portrait")
         picture("an empty box, not a Mac fault")
@@ -192,6 +193,7 @@ import XCTest
             XCTAssertTrue(explanation.isHittable, "empty-box guidance remains in landscape")
             readWholeRecord(explanation, in: app, above: app.buttons["Ask about it"].firstMatch, named: "standalone empty-box setup in \(orientation)")
             XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["Restart A box without a Mac"].firstMatch.exists)
             XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
             picture("an empty box in \(orientation)")
         }
