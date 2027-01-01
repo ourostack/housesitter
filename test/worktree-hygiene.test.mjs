@@ -560,6 +560,14 @@ test('hygiene: a fresh read notices an archived session reopened during the pass
   assert.equal(r.keeps['hygiene worktrees']['an unarchived app session uses it'], 1);
 });
 
+test('hygiene: a rejected fresh session read keeps each removal candidate', async () => {
+  const { d, log } = fakeDeps();
+  d.readUsers = async () => { throw new Error('app unavailable'); };
+  const r = await hygiene(HYGIENE, d, { now: NOW, dry: false });
+  assert.deepEqual(log.removed, []);
+  assert.equal(r.keeps['hygiene worktrees']["the app's sessions could not be read"], 2);
+});
+
 test('realHygieneDeps: fresh users are read separately and a failed query stays unknown', async () => {
   let rows = [{ p: '/wt/a', sid: 's' }, { p: null, sid: 'other' }], calls = 0;
   const d = realHygieneDeps({ state: os.tmpdir(), q: async (sql) => {
