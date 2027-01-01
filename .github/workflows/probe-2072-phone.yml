@@ -1,7 +1,7 @@
-name: Independent reported first-use comparison 2072
+name: Independent released waits and Tailscale comparison 2072
 on:
   push:
-    branches: ["probe/independent-release-phone-2072"]
+    branches: ["probe/independent-release-waits-2072"]
 permissions:
   contents: read
 jobs:
@@ -13,18 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - build: 32
-            commit: e1d715f7d9f0848d889568c5f17af60451bf709c
-            walk: reported
+          - build: 30
+            commit: f9711a92774e24fa1725766a9a3cf301f0b5673c
+            walk: waits-tailscale
           - build: 33
             commit: e164445666ded08f2befa829fbed670f1784aa93
-            walk: reported
-          - build: 32
-            commit: e1d715f7d9f0848d889568c5f17af60451bf709c
-            walk: visited-control
-          - build: 33
-            commit: e164445666ded08f2befa829fbed670f1784aa93
-            walk: visited-control
+            walk: waits-tailscale
     steps:
       - uses: actions/checkout@v5
         with:
@@ -131,18 +125,10 @@ jobs:
           fi
           xcrun simctl bootstatus "$phone" -b
           echo "Owned disposable simulator=$phone; no real device, signing or upload"
-          if [ "${{ matrix.walk }}" = visited-control ]; then
-            tests=(-only-testing:HousesitterUITests/Probe2072UITests/testFirstAnswerIsNotInterruptedByNotifications)
-          else
-            tests=(
-              -only-testing:HousesitterUITests/Probe2072UITests/testEmptyHouseCountsOnlyMacs
-              -only-testing:HousesitterUITests/Probe2072UITests/testFirstStatusIsNotBehindAsk
-              -only-testing:HousesitterUITests/Probe2072UITests/testLargestInitialCaptionsAreNotBehindAsk
-              -only-testing:HousesitterUITests/Probe2072UITests/testLargestTextCanReadStatusAboveAsk
-              -only-testing:HousesitterUITests/Probe2072UITests/testMixedHouseCaptionsAreNotBehindAsk
-              -only-testing:HousesitterUITests/Probe2072UITests/testQuestionOnFirstUseWithoutVisitingAMac
-            )
-          fi
+          tests=(
+            -only-testing:HousesitterUITests/Probe2072UITests/testNoTailscaleGuidanceExplainsInstallationAndKVM
+            -only-testing:HousesitterUITests/Probe2072UITests/testRecordedWaitAndMissingOwnerRemainDifferent
+          )
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter \
             -configuration Release -parallel-testing-enabled NO \
             -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/2072-derived" \
@@ -172,6 +158,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: released-first-use-${{ matrix.walk }}-build-${{ matrix.build }}
+          name: released-waits-tailscale-build-${{ matrix.build }}
           path: ${{ runner.temp }}/2072-phone
           retention-days: 14
