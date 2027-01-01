@@ -7,6 +7,10 @@ on:
   merge_group:
   workflow_dispatch:
     inputs:
+      node-comparison:
+        description: Compare the complete Node suite with the existing split on isolated hosted runners
+        type: boolean
+        default: false
       peer-proof:
         description: Run the isolated Mac peer proof against the head commit or a published v0.x.y tag
         type: string
@@ -18,7 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   app-changes:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.node-comparison
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: { contents: read, actions: read }
@@ -41,12 +45,14 @@ jobs:
     uses: ./.github/workflows/app.yml
   node:
     if: inputs.peer-proof == ''
-    name: node ${{ matrix.node }}
+    name: node ${{ matrix.node }}${{ matrix.mode == 'unsplit' && ' unsplit comparison' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         node: [22]
+        mode: ${{ fromJSON(inputs.node-comparison && '["split","unsplit"]' || '["split"]') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -77,18 +83,67 @@ jobs:
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
       - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
       - name: Test large synthetic folder forests
+        if: matrix.mode == 'split'
         shell: bash
-        run: node --test test/idle-agents.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-forest-tests.tap"
+        run: |
+          set -o pipefail
+          node --test test/idle-agents.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-forest-tests.tap"
       - name: Test other Node behavior
+        if: matrix.mode == 'split'
         shell: bash
-        run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
+        run: |
+          set -o pipefail
+          git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
+      - name: Compare the complete unsplit Node suite
+        if: matrix.mode == 'unsplit'
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test test/*.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-unsplit-tests.tap"
+      - name: Record bounded synthetic comparison totals
+        if: always() && inputs.node-comparison
+        env:
+          MODE: ${{ matrix.mode }}
+        shell: bash
+        run: |
+          expected=$(git ls-files ':(glob)test/*.test.mjs' | wc -l)
+          other=$(git ls-files ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | wc -l)
+          test "$(git ls-files 'test/idle-agents.test.mjs' | wc -l)" -eq 1
+          test "$expected" -eq "$((other + 1))"
+          echo "::notice title=Node comparison source::commit=$GITHUB_SHA mode=$MODE tracked_test_files=$expected"
+          {
+            echo "### Node comparison: $MODE"
+            echo "Source: $GITHUB_SHA"
+            echo "Tracked test files: $expected; forest: 1; other: $other."
+            echo "Warnings and test assertions are unchanged. The existing Python matrix runs separately."
+            echo '| Invocation | Tests | Pass | Fail | Cancelled | Skipped | Todo | Duration ms |'
+            echo '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MODE" == split ]]; then
+            files=(node-forest-tests.tap node-tests.tap)
+          else
+            files=(node-unsplit-tests.tap)
+          fi
+          for file in "${files[@]}"; do
+            test -s "$RUNNER_TEMP/$file"
+            totals=$(awk '
+              /^# (tests|pass|fail|cancelled|skipped|todo|duration_ms) [0-9]+(\.[0-9]+)?$/ { value[$2]=$3; seen[$2]++ }
+              END {
+                split("tests pass fail cancelled skipped todo duration_ms", keys, " ")
+                for (i=1; i<=7; i++) if (seen[keys[i]] != 1) exit 1
+                for (i=1; i<=7; i++) printf "%s%s", i == 1 ? "" : " | ", value[keys[i]]
+              }' "$RUNNER_TEMP/$file")
+            echo "| $file | $totals |" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Node comparison totals::$file | $totals"
+          done
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: node-tests
+          name: node-tests${{ matrix.mode == 'unsplit' && '-unsplit' || '' }}
           path: |
             ${{ runner.temp }}/node-forest-tests.tap
             ${{ runner.temp }}/node-tests.tap
+            ${{ runner.temp }}/node-unsplit-tests.tap
       - run: node bin/housesitter.mjs demo
   sitter:
     if: inputs.peer-proof == ''
@@ -148,7 +203,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
   actions:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.node-comparison
     # The generator runs TypeScript as it is, which needs Node 22.18 or later.
     name: actions
     runs-on: ubuntu-latest
@@ -160,7 +215,7 @@ jobs:
           node-version: 22
       - run: node tools/ouro-actions/ouro-actions.mts check actions/housesitter.actions.mts actions/generated
   reports:
-    if: inputs.peer-proof == ''
+    if: inputs.peer-proof == '' && !inputs.node-comparison
     name: synthetic failure-report recipients
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -188,7 +243,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
   peer-reply:
     name: original peer reply on an isolated Mac
-    if: inputs.peer-proof != ''
+    if: inputs.peer-proof != '' && !inputs.node-comparison
     runs-on: macos-26
     timeout-minutes: 8
     steps:
@@ -249,7 +304,7 @@ jobs:
             ${{ runner.temp }}/peer-proof/result.tap
   ci:
     name: ${{ inputs.peer-proof && 'PR gate not requested' || 'ci' }}
-    if: always() && inputs.peer-proof == ''
+    if: always() && inputs.peer-proof == '' && !inputs.node-comparison
     needs: [node, sitter, first-check-in, browser-copies, actions, reports, app-changes, app]
     runs-on: ubuntu-latest
     timeout-minutes: 2
