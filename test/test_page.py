@@ -24,6 +24,7 @@ page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
 sys.path.insert(0, os.path.join(ROOT, "device"))
 import sitter  # noqa: E402
+from fake_v2 import FakeV2  # noqa: E402
 
 NOW = 1800000000000
 ME = {"Tailscale-User-Login": "ada@example.com"}
@@ -1390,6 +1391,108 @@ class Asked(ServerCase):
         self.assertEqual(self.tell_asked(self.OTHER, {"Tailscale-User-Login": new})[0], 200)
         self.assertEqual([m["mac"] for m in page.asked_for()["macs"] if m["asks"]], ["Studio B"])
         self.assertNotIn(self.MAC, page.load("asked.json", {}), "nor is it kept")
+
+
+class TalkOnV2(PageCase):
+    """The conversation when Housesitter lives on ouro-v2, whose daemon keeps no times or ids of what was said."""
+    def setUp(self):
+        super().setUp()
+        bundle = os.path.join(TMP, self.id() + "-bundles", "Housesitter.ouro")
+        self.v2 = FakeV2(os.path.join(bundle, "state"))
+        with open(os.path.join(bundle, "agent.json"), "w") as f:
+            f.write("{}")
+        self.told = []
+        for name, value in (("AGENTS", os.path.dirname(bundle)), ("tell_phones", lambda *a, **k: self.told.append(a)), ("AGENT_SOCKET", "/nowhere")):
+            p = patch.object(page, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        for t in self.v2.turns.values():
+            t["over"].set()
+        self.until(lambda: not page.TALKING)
+
+    def until(self, so):
+        for _ in range(200):
+            if so():
+                return
+            time.sleep(0.05)
+        self.fail("it never came to that")
+
+    def rows(self):
+        return [(r["from"], r["text"], r.get("state")) for r in page.conversation()["said"]]
+
+    def test_a_message_is_asked_once_and_its_answer_shows(self):
+        self.assertEqual(page.say({"text": "Is it awake?", "id": "a" * 32})[0], 200)
+        self.assertEqual(page.say({"text": "Is it awake?", "id": "a" * 32})[0], 200)
+        self.until(lambda: self.v2.turns)
+        self.assertTrue(page.conversation()["working"])
+        self.v2.finish("a" * 32, "Yes, at its desktop.")
+        self.until(lambda: self.told)
+        self.assertEqual(self.rows(), [("me", "Is it awake?", None), ("agent", "Yes, at its desktop.", None)])
+        self.assertEqual((page.conversation()["working"], len(self.v2.turns), self.told), (False, 1, [("answer", "a" * 32)]))
+
+    def test_a_message_sent_meanwhile_is_read_by_the_turn_under_way(self):
+        page.say({"text": "Is it awake?", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        page.say({"text": "And the other one?", "id": "b" * 32})
+        self.assertEqual(self.rows()[1], ("me", "And the other one?", "waiting"))
+        self.v2.finish("a" * 32, "Both are.")
+        self.until(lambda: self.told)
+        self.assertEqual(self.rows(), [("me", "Is it awake?", None), ("me", "And the other one?", "read"), ("agent", "Both are.", None)])
+        self.assertEqual(list(self.v2.turns), ["a" * 32])
+
+    def test_one_the_turn_ended_without_reading_starts_the_next(self):
+        page.say({"text": "Is it awake?", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        page.say({"text": "And the other one?", "id": "b" * 32})
+        self.v2.said.pop()
+        self.v2.finish("a" * 32, "It is.")
+        self.until(lambda: "b" * 32 in self.v2.turns)
+        self.v2.finish("b" * 32, "That one too.")
+        self.until(lambda: len(self.told) == 2)
+        self.assertEqual([r[1] for r in self.rows()], ["Is it awake?", "It is.", "And the other one?", "That one too."])
+
+    def test_a_turn_goes_on_through_a_restart_of_the_page_and_its_answer_is_found(self):
+        page.note("a" * 32, "user_message", text=page.asked("Is it awake?", None))
+        self.v2.turns["a" * 32] = {"over": threading.Event(), "report": {}}
+        self.v2.said.append({"role": "user", "text": "Is it awake?"})
+        self.v2.finish("a" * 32, "Yes.")  # while no page was there to hear it
+        page.catch_up(wait=0.05)
+        self.until(lambda: self.told)
+        self.assertEqual(self.rows(), [("me", "Is it awake?", None), ("agent", "Yes.", None)])
+
+    def test_a_restart_of_the_agent_in_the_middle_loses_nothing(self):
+        page.say({"text": "Is it awake?", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        with patch.object(page.time, "sleep", lambda _s, real=time.sleep: real(0.02)):
+            self.v2.stop()
+            self.assertEqual(page.say({"text": "Hello?", "id": "b" * 32})[0], 503)
+            self.v2.said.append({"role": "assistant", "text": "Yes."})  # the next one goes on with it
+            self.v2.turns["a" * 32]["over"].set()
+            self.v2.start()
+            self.until(lambda: self.told)
+        self.assertEqual(self.rows()[-1][:2], ("agent", "Yes."))
+
+    def test_the_owner_is_the_person_the_agent_knows_and_their_leave_goes_back(self):
+        os.makedirs(os.path.join(page.AGENTS, "Housesitter.ouro", "friends"))
+        with open(os.path.join(page.AGENTS, "Housesitter.ouro", "friends", "f1.json"), "w") as f:
+            json.dump({"externalIds": [{"provider": "local", "externalId": page.getpass.getuser()}]}, f)
+        page.say({"text": "Restart it", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        self.assertEqual({k: self.v2.asked[0][1].get(k) for k in ("friend_id", "trust")}, {"friend_id": "f1", "trust": "family"})
+        self.v2.approvals = [{"id": "p1", "session_id": page.TALK, "digest": "d1", "title": "Approve `shell`"}, {"id": "p2", "session_id": "another", "digest": "d2", "title": "no"}]
+        self.v2.finish("a" * 32, "", approval={"id": "p1"})
+        self.until(lambda: self.told)
+        self.assertEqual((self.told, page.conversation()["asks"]), ([("leave", "a" * 32)], [{"id": "p1", "text": "Approve `shell`"}]))
+        self.assertEqual(page.say({"ask": "p1", "allow": True})[0], 200)
+        self.until(lambda: len(self.told) == 2)
+        self.assertEqual((self.v2.decided, self.rows()[-1][:2]), ([("p1", "d1", True)], ("agent", "Done, as you said.")))
+
+    def test_while_the_agent_is_down_the_app_hears_so(self):
+        self.v2.stop()
+        self.assertEqual(page.say({"text": "Hello?", "id": "a" * 32})[0], 503)
+        self.assertEqual(page.noted(), [])
 
 
 class Shared(unittest.TestCase):

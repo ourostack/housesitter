@@ -1,6 +1,7 @@
 """The plugin's MCP server (plugins/housesitter/mcp/server.py) over real stdio, with a fake sitter and a fake gist API."""
 from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
 import base64
+import importlib.util
 import json
 import os
 import re
@@ -13,8 +14,17 @@ import unittest
 from plugin_base import jsonl, slurp, FLEET, IN, OUT, PLUGIN, ROOT, PluginCase, iso
 
 SERVER = os.path.join(PLUGIN, "mcp", "server.py")
+
+
+def load_page():
+    spec = importlib.util.spec_from_file_location("page_for_cards", os.path.join(ROOT, "device", "page.py"))
+    page = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(page)
+    return page
+
+
 TOOLS = {"sitter_status", "sitter_look", "sitter_screenshot", "sitter_unlock", "sitter_want_desktop", "sitter_power_cycle", "sitter_power_on",
-         "sitter_click", "sitter_type", "sitter_type_secret", "sitter_setup_mode", "sitter_notify", "sitter_key", "sitter_scroll", "peer_send", "peer_bring_back_ouroboros", "peer_inbox", "kvm_health", "macs", "mac_run"}
+         "sitter_click", "sitter_type", "sitter_type_secret", "sitter_setup_mode", "sitter_notify", "sitter_key", "sitter_scroll", "peer_send", "peer_bring_back_ouroboros", "peer_inbox", "kvm_health", "macs", "mac_run", "house_card"}
 JPEG = (bytes.fromhex("ffd8ffdb004300") + b"\x01" * 64 + bytes.fromhex("ffc0000b080010001001011100")
         + bytes.fromhex("ffc400140001") + bytes(16) + bytes.fromhex("ffc400141001") + bytes(16)
         + bytes.fromhex("ffda0008010100003f0000ffd9"))
@@ -106,6 +116,25 @@ class McpTest(PluginCase):
             self.assertFalse(rep["isError"])
             self.assertEqual(got, {"ok": True, "result": {"op": op, "args": sent}}, tool)
             self.assertEqual([(c["argv1"], c["op"], c["args"]) for c in self.sitter_calls()], [("do", op, sent)], tool)
+
+    def test_a_card_it_keeps_is_what_the_app_shows(self):
+        page = load_page()
+        page.AGENTS = os.path.join(self.dir, "bundles")
+        bundle = os.path.join(page.AGENTS, "Housesitter.ouro")
+        os.makedirs(bundle)
+        with open(os.path.join(bundle, "agent.json"), "w") as f:
+            f.write("{}")
+        os.environ["HOUSESITTER_AGENT_STATE"] = os.path.join(bundle, "state")
+        shown = lambda: page.own_work(int(time.time() * 1000))
+        card = {"id": "room-for-records", "title": "Making room: my own \"records\"", "why": "My storage was nearly full.", "state": "working"}
+        self.assertEqual(self.call("house_card", card)[0]["result"]["state"], "working")
+        self.assertEqual((shown()["now"]["text"], shown()["now"]["why"]), (card["title"], card["why"]))
+        self.call("house_card", dict(card, state="waiting", needs="Say which photos can go."))
+        self.assertEqual((shown()["now"], shown()["waiting"][0]["needs"]), (None, "Say which photos can go."))
+        self.call("house_card", dict(card, title="Made room for my own records", state="done", note="Looked: 300 MB free."))
+        self.assertEqual([(c["text"], c["why"]) for c in shown()["past"]], [("Made room for my own records", card["why"])])
+        for wrong in (dict(card, id="../elsewhere"), dict(card, state="waiting"), dict(card, title=" ")):
+            self.assertTrue(self.call("house_card", wrong)[1]["isError"], wrong)
 
     def house(self, asks=True):
         def put(name, value):

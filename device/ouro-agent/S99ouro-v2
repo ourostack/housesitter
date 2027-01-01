@@ -1,0 +1,58 @@
+#!/bin/sh
+# Housesitter's agent on ouro-v2. This firmware has no systemd, so boot-start.sh runs `keep` every minute: it starts the daemon when it
+# isn't running, has `ouro-v2 mind` restart one that has frozen, and once a day looks for a new release. The sitter comes first: the
+# agent starts only with room to spare, and goes first when memory runs out.
+D=${HOUSESITTER_DATA:-/userdata}/ouro
+. "$D/env.sh"
+B=$(ls -d "$HOME"/AgentBundles/*.ouro 2>/dev/null | head -1)
+STOPPED=$D/stopped-on-purpose
+UPDATED=$D/samples/ouro-v2-updated
+DUE=$D/samples/ouro-v2-restart-due
+MIN_KB=${MIN_KB:-256000}
+say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ouro-v2: $*"; }
+free_kb() { awk '/^MemAvailable:/{print $2}' "${HOUSESITTER_PROC:-/proc}/meminfo"; }
+running() {
+  pid=$(sed -n 's/.*"pid": *\([0-9]*\).*/\1/p' "$B/state/daemon.json" 2>/dev/null)
+  [ -n "$pid" ] && grep -q ouro-v2 "${HOUSESITTER_PROC:-/proc}/$pid/cmdline" 2>/dev/null
+}
+end() { # it finishes the step it is on; a turn goes on from there at the next start
+  ouro-v2 down --bundle "$B" >/dev/null 2>&1
+  n=0; while running && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done
+  ! running || kill -9 "$pid"
+}
+# How he uses his hands is in the plugin; ouro-v2 reads skills only from his own folder, which every KVM shares. The newest one stays.
+skills() {
+  P=$HOME/.ouro-cli/plugins/housesitter
+  new=$(sed -n 's/.*"version": *"\([0-9.]*\)".*/\1/p' "$P/.claude-plugin/plugin.json" 2>/dev/null | head -1)
+  had=$(cat "$B/skills/housesitter/.release" 2>/dev/null)
+  [ -n "$new" ] && [ "$new" != "$had" ] && [ "$(printf '%s\n%s\n' "$had" "$new" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$new" ] || return 0
+  mkdir -p "$B/skills" && cp -r "$P"/skills/* "$B/skills/" && echo "$new" >"$B/skills/housesitter/.release"
+}
+begin() {
+  skills
+  echo 900 2>/dev/null >/proc/self/oom_score_adj
+  [ "$(free_kb)" -ge "$MIN_KB" ] || { say "not started: $(free_kb) kB available, and it waits for $MIN_KB"; return 1; }
+  nice -n 5 ouro-v2 up --bundle "$B" >/dev/null 2>"$D/samples/ouro-v2-start.err" && say "started" || { say "did not start: $(tail -c 300 "$D/samples/ouro-v2-start.err")"; return 1; }
+}
+case "$1" in
+  start) rm -f "$STOPPED"; running || begin ;;
+  stop) : >"$STOPPED"; ! running || end ;;
+  keep)
+    [ -f "$STOPPED" ] && exit 0
+    if ! running; then begin; exit; fi
+    ouro-v2 mind --bundle "$B" >/dev/null 2>"$D/samples/ouro-v2-mind.err" || say "mind: $(tail -c 300 "$D/samples/ouro-v2-mind.err")"
+    if [ -z "$(find "$UPDATED" -mtime -1 2>/dev/null)" ] && [ "$(free_kb)" -ge "$MIN_KB" ]; then
+      touch "$UPDATED"
+      was=$(ouro-v2 --version)
+      nice -n 15 ouro-v2 update >/dev/null 2>"$D/samples/ouro-v2-update.err" || say "not updated: $(tail -c 300 "$D/samples/ouro-v2-update.err")"
+      [ "$was" = "$(ouro-v2 --version)" ] || { say "installed $(ouro-v2 --version), was $was"; : >"$DUE"; }
+    fi
+    # `update` can restart only what launchd or systemd runs. Wait for a moment with no turn; one that won't start goes back.
+    if [ -f "$DUE" ] && ouro-v2 status --bundle "$B" --json 2>/dev/null | grep -q '"active_turns":\[\]'; then
+      rm -f "$DUE"
+      end
+      begin || { ouro-v2 rollback >/dev/null 2>&1; say "went back to $(ouro-v2 --version)"; begin; }
+    fi ;;
+  status) if running; then echo "ouro-v2 running (pid $pid)"; else echo "ouro-v2 not running"; exit 3; fi ;;
+  *) echo "usage: $0 start|stop|keep|status"; exit 2 ;;
+esac
