@@ -171,7 +171,8 @@ import XCTest
     }
 
     func testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook() {
-        house(4193, ["-hour", "13"], looked: false)
+      for size in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+        house(4193, ["-hour", "13"] + size, looked: false)
         says("3 Macs need a look")
         let empty = button("A box without a Mac")
         for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
@@ -181,6 +182,7 @@ import XCTest
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+        readWholeRecord(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch, in: app, above: app.buttons["Ask about it"].firstMatch, named: "standalone empty-box setup in portrait")
         picture("an empty box, not a Mac fault")
         for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             XCUIDevice.shared.orientation = orientation
@@ -188,15 +190,18 @@ import XCTest
             XCTAssertTrue(explanation.waitForExistence(timeout: 20))
             for _ in 0..<4 where !explanation.isHittable { app.swipeUp() }
             XCTAssertTrue(explanation.isHittable, "empty-box guidance remains in landscape")
+            readWholeRecord(explanation, in: app, above: app.buttons["Ask about it"].firstMatch, named: "standalone empty-box setup in \(orientation)")
             XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
             XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
             picture("an empty box in \(orientation)")
         }
         XCUIDevice.shared.orientation = .portrait
+      }
     }
 
     func testAnEmptyBoxKeepsItsSetupStateWhenUnreachable() async throws {
-        house(4194, ["-hour", "13"])
+      for size in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+        house(4194, ["-hour", "13"] + size)
         says("No Mac connected yet")
         let empty = button("A box without a Mac")
         XCTAssertTrue(empty.waitForExistence(timeout: 20))
@@ -205,17 +210,20 @@ import XCTest
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
         picture("connected empty box has setup, not Mac controls")
+        let setup = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch
+        readWholeRecord(setup, in: app, above: app.buttons["Ask about it"].firstMatch, named: "connected empty-box setup in portrait")
         for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             XCUIDevice.shared.orientation = orientation
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
             XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+            readWholeRecord(setup, in: app, above: app.buttons["Ask about it"].firstMatch, named: "connected empty-box setup in \(orientation)")
             picture("connected empty box in \(orientation)")
         }
         XCUIDevice.shared.orientation = .portrait
         app.terminate()
         _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/hold")!)
         defer { _ = try? Data(contentsOf: URL(string: "http://127.0.0.1:4173/sample/macs/go")!) }
-        app.launchArguments = ["-looked", "YES", "-hour", "13", "-patience", "1", "-kvms", "(\"http://127.0.0.1:4194\")", "-tailnet", "(\"http://127.0.0.1:9\")"]
+        app.launchArguments = ["-looked", "YES", "-hour", "13", "-patience", "1", "-kvms", "(\"http://127.0.0.1:4194\")", "-tailnet", "(\"http://127.0.0.1:9\")"] + size
         app.launch()
         XCTAssertTrue(empty.waitForExistence(timeout: 30))
         empty.tap()
@@ -223,14 +231,18 @@ import XCTest
         XCTAssertTrue(last.waitForExistence(timeout: 30))
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
         picture("unreachable empty box keeps last known setup state")
+        readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box setup in portrait")
         for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             XCUIDevice.shared.orientation = orientation
             XCTAssertTrue(last.exists)
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
             XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+            readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box setup in \(orientation)")
             picture("unreachable empty box in \(orientation)")
         }
         XCUIDevice.shared.orientation = .portrait
+        _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!)
+      }
     }
 
     /// What you would see at midnight on New Year's Eve with every Mac well: the show over the house, and it goes on.

@@ -1,5 +1,45 @@
 import XCTest
 
+@MainActor extension XCTestCase {
+    /// Read overlapping portions of a record, including one taller than the viewport.
+    func readWholeRecord(_ entry: XCUIElement, in app: XCUIApplication, above controls: XCUIElement? = nil, named name: String) {
+        XCTAssertTrue(entry.waitForExistence(timeout: 20), name)
+        let top = app.navigationBars.firstMatch.frame.maxY + 12
+        let bottom = (controls?.frame.minY ?? app.frame.maxY - 40) - 12
+        let span = bottom - top
+        XCTAssertGreaterThan(span, 100, name)
+        func drag(up: Bool, distance: CGFloat) {
+            let y = up ? bottom - 20 : top + 20
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: up ? -distance : distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        for _ in 0..<30 {
+            if entry.frame.minY >= top && entry.frame.minY < bottom { break }
+            let up = entry.frame.minY >= bottom
+            drag(up: up, distance: min(span * 0.4, abs(entry.frame.minY - top) + 2))
+        }
+        XCTAssertGreaterThanOrEqual(entry.frame.minY, top, "first line is below navigation: \(name)")
+        XCTAssertLessThan(entry.frame.minY, bottom, name)
+        var covered: CGFloat = 0
+        for index in 0..<30 {
+            let frame = entry.frame
+            let from = max(0, top - frame.minY), through = min(frame.height, bottom - frame.minY)
+            XCTAssertLessThanOrEqual(from, covered + 1, "no unread gap: \(name)")
+            XCTAssertGreaterThan(through, covered, "reading progresses: \(name)")
+            covered = through
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            (shot.name, shot.lifetime) = ("\(name), portion \(index), full phone", .keepAlways)
+            add(shot)
+            if frame.maxY <= bottom {
+                XCTAssertEqual(covered, frame.height, accuracy: 1, "the final line was read: \(name)")
+                return
+            }
+            drag(up: true, distance: min(span * 0.4, frame.maxY - bottom + 2))
+        }
+        XCTFail("did not reach the final line: \(name)")
+    }
+}
+
 private extension XCUIElementQuery {
     // Looking for the firstMatch took many seconds in stalled runs, with the app answering each step (#1608).
     // Take the first result of the label query instead: a retry can leave two copies of a message.
@@ -781,18 +821,20 @@ private extension XCUIElementQuery {
             picture("expired request has no approval or question action")
         }
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/no-chat")!)
-        launch(adding: true, ["-looked", "YES"])
-        tapVisible(see("What you asked for", 40))
-        tapVisible(app.buttons["Request details for request-one"].firstMatch)
-        readRecord(see("Housesitter isn’t reachable"), named: "request without chat")
-        XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
-        app.navigationBars.buttons.firstMatch.tap()
-        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
-        tapVisible(garden)
-        let wait = see("Waiting: a review of the invitation wording")
-        XCTAssertTrue(wait.label.contains("isn’t reachable to ask"), wait.label)
-        XCTAssertFalse(wait.label.contains("Tap this part"), wait.label)
-        readRecord(wait, named: "wait without chat")
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapVisible(see("What you asked for", 40))
+            tapVisible(app.buttons["Request details for request-one"].firstMatch)
+            readRecord(see("Housesitter isn’t reachable"), named: "request without chat, \(name)")
+            XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
+            app.navigationBars.buttons.firstMatch.tap()
+            let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+            tapVisible(garden)
+            let wait = see("Waiting: a review of the invitation wording")
+            XCTAssertTrue(wait.label.contains("isn’t reachable to ask"), wait.label)
+            XCTAssertFalse(wait.label.contains("Tap this part"), wait.label)
+            readRecord(wait, named: "wait without chat, \(name)")
+        }
         for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
             _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/multiple")!)
             launch(adding: true, ["-looked", "YES"] + size)
@@ -898,41 +940,8 @@ private extension XCUIElementQuery {
         }
     }
 
-    /// A record may be taller than the viewport. Read overlapping portions without skipping or oscillating.
     private func readRecord(_ entry: XCUIElement, above controls: XCUIElement? = nil, named name: String) {
-        XCTAssertTrue(entry.waitForExistence(timeout: 20), name)
-        let top = app.navigationBars.firstMatch.frame.maxY + 12
-        let bottom = (controls?.frame.minY ?? app.frame.maxY - 40) - 12
-        let span = bottom - top
-        XCTAssertGreaterThan(span, 100, name)
-        func drag(up: Bool, distance: CGFloat) {
-            let y = up ? bottom - 20 : top + 20
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: y))
-            let end = start.withOffset(CGVector(dx: 0, dy: up ? -distance : distance))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
-        }
-        for _ in 0..<30 {
-            if entry.frame.minY >= top && entry.frame.minY < bottom { break }
-            let up = entry.frame.minY >= bottom
-            drag(up: up, distance: min(span * 0.4, abs(entry.frame.minY - top) + 2))
-        }
-        XCTAssertGreaterThanOrEqual(entry.frame.minY, top, "first line is below navigation: \(name)")
-        XCTAssertLessThan(entry.frame.minY, bottom, name)
-        var covered: CGFloat = 0
-        for index in 0..<30 {
-            let frame = entry.frame
-            let from = max(0, top - frame.minY), through = min(frame.height, bottom - frame.minY)
-            XCTAssertLessThanOrEqual(from, covered + 1, "no unread gap: \(name)")
-            XCTAssertGreaterThan(through, covered, "reading progresses: \(name)")
-            covered = through
-            picture("\(name), portion \(index), full phone")
-            if frame.maxY <= bottom {
-                XCTAssertEqual(covered, frame.height, accuracy: 1, "the final line was read: \(name)")
-                return
-            }
-            drag(up: true, distance: min(span * 0.4, frame.maxY - bottom + 2))
-        }
-        XCTFail("did not reach the final line: \(name)")
+        readWholeRecord(entry, in: app, above: controls, named: name)
     }
 
     /// The same after dark and with the largest letters.
