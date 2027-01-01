@@ -2796,7 +2796,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -2890,7 +2890,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "DuoTests/testBackWhileFoldingOnAMac()",
@@ -2903,7 +2903,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3007,7 +3007,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
@@ -3025,14 +3025,23 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         },
         {
           "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
           "result": "passed",
           "shots": [],
-          "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachments": [
+            {
+              "name": "ouro-feel-one-picture-moves-on-to-the-next.txt",
+              "type": null
+            },
+            {
+              "name": "ouro-feel-one-picture-moves-on-to-the-next.json",
+              "type": null
+            }
+          ],
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3147,7 +3156,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3259,7 +3268,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
@@ -3356,7 +3365,7 @@
             }
           ],
           "attachments": [],
-          "attachmentEvidence": "legacy-named-png-and-log"
+          "attachmentEvidence": "sdk-and-exported-png"
         }
       ],
       "checks": [
