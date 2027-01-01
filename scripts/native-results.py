@@ -1,0 +1,531 @@
+"""Read Housesitter's native recordings without collapsing repeated XCTest methods.
+
+Use: python scripts/native-results.py JOB RESULT_DIRECTORY [ATTACHMENT_DIRECTORY ...]
+The JSON is input to native-plan.mjs verify. Export xcresult attachments first.
+No simulator, service, or xcresulttool is started here.
+"""
+import json
+import hashlib
+import os
+from pathlib import Path
+import re
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+
+CONTEXT = "HOUSESITTER_NATIVE_CONTEXT "
+START = re.compile(r"^Test Case '-\[(\S+) (test\S+)\]' started\.$")
+END = re.compile(r"^Test Case '-\[(\S+) (test\S+)\]' (passed|failed|skipped) \(([0-9.]+) seconds\)\.$")
+
+def read_json(data):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    return json.loads(data, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+
+
+def identifier(owner, method):
+    return owner.split(".")[-1] + "/" + method + "()"
+
+
+def context(title):
+    return read_json(title[len(CONTEXT):]) if title.startswith(CONTEXT) else None
+
+
+def log_cases(log, root):
+    cases = []
+    current = None
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if match := START.match(line):
+            if current is not None:
+                raise ValueError("Unfinished native case before the next case")
+            current = {"method": identifier(*match.groups()), "source": str(log.relative_to(root)),
+                       "contexts": [], "activities": [], "attachments": []}
+        elif match := END.match(line):
+            method = identifier(*match.groups()[:2])
+            if current is None or current["method"] != method:
+                raise ValueError(f"No matching native start for {method}")
+            current.update(result=match[3], seconds=float(match[4]))
+            cases.append(current)
+            current = None
+        elif current is not None:
+            if match := re.match(r"\s*t =\s*[0-9.]+s (.*)", line):
+                title = match[1].strip()
+                if title.startswith(CONTEXT):
+                    current["contexts"].append(context(title))
+                else:
+                    current["activities"].append(title)
+    if current is not None:
+        raise ValueError(f"Unfinished native case: {current['method']}")
+    return cases
+
+
+def read_cases(root):
+    cases = []
+    databases = sorted(root.rglob("database.sqlite3"))
+    for database in databases:
+        bundle = next((parent for parent in database.parents if parent.suffix == ".xcresult"), None)
+        native_log = root / (bundle.stem + ".log") if bundle else root / "test.log"
+        if not native_log.is_file() and len(databases) == 1:
+            native_log = next(iter(sorted(root.rglob("test.log"))), native_log)
+        logged = log_cases(native_log, root) if native_log.is_file() else []
+        database_methods = []
+        with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+            activity_rows = connection.execute(
+                "SELECT rowid,parent_fk,testCaseRun_fk,title FROM Activities ORDER BY startTime,rowid"
+            ).fetchall()
+            parents = {row: parent for row, parent, _, _ in activity_rows}
+            owners = {row: owner for row, _, owner, _ in activity_rows if owner is not None}
+
+            def owner_of(row):
+                trail = []
+                visited = set()
+                while row not in owners and row in parents:
+                    if row in visited:
+                        raise ValueError("Cycle in native activity ancestry")
+                    visited.add(row)
+                    trail.append(row)
+                    row = parents[row]
+                owner = owners.get(row)
+                for child in trail:
+                    owners[child] = owner
+                return owner
+
+            activity_groups = {}
+            for row, _, _, title in activity_rows:
+                activity_groups.setdefault(owner_of(row), []).append(title)
+            attachment_groups = {}
+            for activity, name, kind, uuid in connection.execute(
+                "SELECT activity_fk,name,uniformTypeIdentifier,uuid FROM Attachments ORDER BY timestamp,rowid"
+            ):
+                attachment_groups.setdefault(owner_of(activity), []).append((name, kind, uuid))
+            for run, method, result, seconds in connection.execute(
+                "SELECT r.rowid,t.identifier,r.result,r.duration FROM TestCaseRuns r "
+                "JOIN TestCases t ON r.testCase_fk=t.rowid ORDER BY r.rowid"
+            ):
+                database_methods.append(method)
+                if result not in ("Success", "Failure", "Skipped"):
+                    raise ValueError(f"Unknown native result: {result}")
+                activities = activity_groups.get(run, [])
+                attachments = attachment_groups.get(run, [])
+                matching = [case for case in logged if case["method"] == method]
+                if len(matching) > 1:
+                    raise ValueError(f"Duplicate logged method in one raw attempt: {method}")
+                titles = [title for title in activities if not title.startswith(CONTEXT)]
+                contexts = [value for title in activities if (value := context(title)) is not None]
+                if native_log.is_file() and len(matching) != 1:
+                    raise ValueError(f"Missing corresponding logged native case: {method}")
+                if matching:
+                    if matching[0]["result"] != {"Success": "passed", "Failure": "failed", "Skipped": "skipped"}[result]:
+                        raise ValueError(f"Inconsistent log/database result: {method}")
+                    if matching[0]["contexts"] != contexts:
+                        raise ValueError(f"Inconsistent log/database scenario contexts: {method}")
+                    # The modern database omits many batched Feel activities, but the native log keeps them.
+                    titles = [title for title in titles if not title.startswith("Ouro Feel:")]
+                    titles += [title for title in matching[0]["activities"] if title.startswith("Ouro Feel:")]
+                cases.append({
+                    "method": method, "result": {"Success": "passed", "Failure": "failed", "Skipped": "skipped"}[result],
+                    "seconds": seconds, "source": str(database.relative_to(root)), "run": run,
+                    "contexts": contexts,
+                    "logContexts": matching[0]["contexts"] if matching else None,
+                    "logSource": str(native_log.relative_to(root)) if matching else None,
+                    "activities": titles,
+                    "attachments": [{"name": name, "type": kind, "uuid": uuid} for name, kind, uuid in attachments
+                                    if name != "housesitter-native-context.json"],
+                })
+            if sorted(case["method"] for case in logged) != sorted(database_methods) and native_log.is_file():
+                raise ValueError("Extra/missing native cases between the database and raw log")
+    if not databases:
+        for log in sorted(root.rglob("test.log")):
+            cases.extend(log_cases(log, root))
+    if not cases:
+        raise ValueError("No completed native cases; a no-test retry is not proof")
+    return cases
+
+
+def png_metadata(data):
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Not a PNG recording")
+    offset = 8
+    header = None
+    palette = None
+    compressed = bytearray()
+    ended = False
+    idat_ended = False
+    while offset < len(data):
+        if len(data) - offset < 12:
+            raise ValueError("Truncated PNG chunk")
+        length, kind = struct.unpack(">I4s", data[offset:offset + 8])
+        end = offset + 12 + length
+        if end > len(data):
+            raise ValueError("Truncated PNG payload")
+        payload = data[offset + 8:end - 4]
+        crc = struct.unpack(">I", data[end - 4:end])[0]
+        if zlib.crc32(kind + payload) & 0xffffffff != crc:
+            raise ValueError("Invalid PNG chunk checksum")
+        if header is None and kind != b"IHDR":
+            raise ValueError("PNG must begin with IHDR")
+        if kind == b"IHDR":
+            if header is not None or length != 13:
+                raise ValueError("Invalid/duplicate PNG header")
+            header = struct.unpack(">IIBBBBB", payload)
+        elif kind == b"PLTE":
+            if palette is not None or compressed or not length or length % 3 or length > 768:
+                raise ValueError("Invalid PNG palette")
+            palette = payload
+        elif kind == b"IDAT":
+            if idat_ended or not length:
+                raise ValueError("Invalid PNG image data")
+            compressed.extend(payload)
+        elif kind == b"IEND":
+            if length or end != len(data):
+                raise ValueError("Invalid PNG end/trailing data")
+            ended = True
+        elif kind[:1].isupper():
+            raise ValueError(f"Unknown critical PNG chunk: {kind!r}")
+        if compressed and kind not in (b"IDAT", b"IEND"):
+            idat_ended = True
+        offset = end
+    if not header or not ended or not compressed:
+        raise ValueError("PNG has no complete recorded image")
+    width, height, depth, colour, compression, filtering, interlace = header
+    depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
+    if not width or not height or width * height > 20_000_000 or depth not in depths.get(colour, ()) or compression or filtering or interlace not in (0, 1):
+        raise ValueError("Invalid/oversized PNG image format")
+    if colour == 3 and (palette is None or len(palette) // 3 > 2 ** depth):
+        raise ValueError("Indexed PNG lacks a valid palette")
+    if palette is not None and colour in (0, 4):
+        raise ValueError("Greyscale PNG cannot have a palette")
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[colour]
+    passes = [(0, 0, 1, 1)] if not interlace else [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+    rows = []
+    pass_rows = []
+    for x, y, dx, dy in passes:
+        pass_width = max(0, (width - x + dx - 1) // dx)
+        pass_height = max(0, (height - y + dy - 1) // dy)
+        if pass_width:
+            row_size = 1 + (pass_width * depth * channels + 7) // 8
+            rows.extend([row_size] * pass_height)
+            pass_rows.append((pass_width, pass_height, row_size))
+    expected = sum(rows)
+    decoder = zlib.decompressobj()
+    image = decoder.decompress(compressed, expected + 1)
+    if len(image) != expected or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise ValueError("PNG image data does not match its dimensions")
+    offset = 0
+    for row_size in rows:
+        if image[offset] > 4:
+            raise ValueError("Invalid PNG scanline filter")
+        offset += row_size
+    if colour == 3:
+        offset = 0
+        for pass_width, pass_height, row_size in pass_rows:
+            previous = bytearray(row_size - 1)
+            for _ in range(pass_height):
+                filtering = image[offset]
+                row = bytearray(image[offset + 1:offset + row_size])
+                for index in range(len(row)):
+                    left = row[index - 1] if index else 0
+                    above = previous[index]
+                    corner = previous[index - 1] if index else 0
+                    if filtering == 1:
+                        predictor = left
+                    elif filtering == 2:
+                        predictor = above
+                    elif filtering == 3:
+                        predictor = (left + above) // 2
+                    elif filtering == 4:
+                        estimate = left + above - corner
+                        distances = [abs(estimate - value) for value in (left, above, corner)]
+                        predictor = (left, above, corner)[distances.index(min(distances))]
+                    else:
+                        predictor = 0
+                    row[index] = (row[index] + predictor) & 255
+                for pixel in range(pass_width):
+                    bit = pixel * depth
+                    value = (row[bit // 8] >> (8 - depth - bit % 8)) & ((1 << depth) - 1)
+                    if value >= len(palette) // 3:
+                        raise ValueError("Indexed PNG sample is outside its palette")
+                previous = row
+                offset += row_size
+    return {"width": width, "height": height, "validation": "png-decoded"}
+
+
+def movie_metadata(data):
+    def atoms(start, end):
+        result = []
+        offset = start
+        while offset < end:
+            if end - offset < 8:
+                raise ValueError("Truncated MP4 atom")
+            size, kind = struct.unpack(">I4s", data[offset:offset + 8])
+            header = 8
+            if size == 1:
+                if end - offset < 16:
+                    raise ValueError("Truncated extended MP4 atom")
+                size = struct.unpack(">Q", data[offset + 8:offset + 16])[0]
+                header = 16
+            elif size == 0:
+                size = end - offset
+            if size < header or offset + size > end:
+                raise ValueError("Invalid MP4 atom size")
+            result.append((kind, offset + header, offset + size))
+            offset += size
+        return result
+
+    def one(boxes, kind):
+        matching = [(start, end) for name, start, end in boxes if name == kind]
+        if len(matching) != 1:
+            raise ValueError(f"MP4 needs exactly one {kind.decode()} box")
+        return matching[0]
+
+    def payload(boxes, kind):
+        start, end = one(boxes, kind)
+        return data[start:end]
+
+    def timed(header):
+        if len(header) < 20 or header[0] not in (0, 1):
+            raise ValueError("Invalid MP4 timed header")
+        scale_at, duration_at, duration_size = (12, 16, 4) if header[0] == 0 else (20, 24, 8)
+        if len(header) < duration_at + duration_size:
+            raise ValueError("Truncated MP4 timed header")
+        scale = int.from_bytes(header[scale_at:scale_at + 4], "big")
+        duration = int.from_bytes(header[duration_at:duration_at + duration_size], "big")
+        if scale <= 0 or duration <= 0:
+            raise ValueError("Invalid MP4 time scale/duration")
+        return duration / scale
+
+    def table(boxes, kind, width):
+        body = payload(boxes, kind)
+        if len(body) < 8 or body[:4] != b"\x00" * 4:
+            raise ValueError(f"Invalid MP4 {kind.decode()} table")
+        count = int.from_bytes(body[4:8], "big")
+        if not count or count > 5_000_000 or len(body) != 8 + count * width:
+            raise ValueError(f"Truncated/empty MP4 {kind.decode()} table")
+        return [body[8 + index * width:8 + (index + 1) * width] for index in range(count)]
+
+    top = atoms(0, len(data))
+    if not top or top[0][0] != b"ftyp":
+        raise ValueError("MP4 needs its file type before media")
+    media = [(start, end) for kind, start, end in top if kind == b"mdat" and end > start]
+    if not media:
+        raise ValueError("MP4 has no media payload")
+    moov = atoms(*one(top, b"moov"))
+    seconds = timed(payload(moov, b"mvhd"))
+    tracks = []
+    for kind, start, end in moov:
+        if kind != b"trak":
+            continue
+        track = atoms(start, end)
+        mdia = atoms(*one(track, b"mdia"))
+        handler = payload(mdia, b"hdlr")
+        if len(handler) < 12:
+            raise ValueError("Truncated MP4 media handler")
+        if handler[8:12] != b"vide":
+            continue
+        timed(payload(mdia, b"mdhd"))
+        tkhd = payload(track, b"tkhd")
+        id_at = 12 if tkhd and tkhd[0] == 0 else 20
+        if len(tkhd) < id_at + 4 or tkhd[0] not in (0, 1):
+            raise ValueError("Invalid MP4 video track header")
+        track_id = int.from_bytes(tkhd[id_at:id_at + 4], "big")
+        minf = atoms(*one(mdia, b"minf"))
+        dinf = atoms(*one(minf, b"dinf"))
+        dref = payload(dinf, b"dref")
+        if len(dref) < 8 or dref[:8] != b"\x00\x00\x00\x00\x00\x00\x00\x01":
+            raise ValueError("MP4 must use one self-contained data reference")
+        references = atoms(one(dinf, b"dref")[0] + 8, one(dinf, b"dref")[1])
+        if len(references) != 1 or references[0][0] not in (b"url ", b"alis") or data[references[0][1]:references[0][2]] != b"\x00\x00\x00\x01":
+            raise ValueError("External MP4 data references are not allowed")
+        stbl = atoms(*one(minf, b"stbl"))
+        description = payload(stbl, b"stsd")
+        if len(description) < 8 or description[:8] != b"\x00\x00\x00\x00\x00\x00\x00\x01":
+            raise ValueError("MP4 must describe one recorded H.264 video codec")
+        entries = atoms(one(stbl, b"stsd")[0] + 8, one(stbl, b"stsd")[1])
+        if len(entries) != 1 or entries[0][0] != b"avc1":
+            raise ValueError("Missing/unsupported MP4 H.264 codec description")
+        entry_start, entry_end = entries[0][1:]
+        entry = data[entry_start:entry_end]
+        if len(entry) < 78 or entry[6:8] != b"\x00\x01":
+            raise ValueError("Truncated/external MP4 visual sample description")
+        width, height = struct.unpack(">HH", entry[24:28])
+        configuration = payload(atoms(entry_start + 78, entry_end), b"avcC")
+        if len(configuration) < 7 or configuration[0] != 1 or (configuration[4] & 3) == 2:
+            raise ValueError("Invalid MP4 AVC configuration")
+        nal_length = (configuration[4] & 3) + 1
+        at = 6
+        sps_count = configuration[5] & 31
+        if not sps_count:
+            raise ValueError("Missing MP4 AVC sequence parameters")
+        for parameter_type, count in ((7, sps_count), (8, None)):
+            if count is None:
+                if at >= len(configuration):
+                    raise ValueError("Missing MP4 AVC picture parameters")
+                count, at = configuration[at], at + 1
+                if not count:
+                    raise ValueError("Missing MP4 AVC picture parameters")
+            for _ in range(count):
+                if at + 2 > len(configuration):
+                    raise ValueError("Truncated MP4 AVC parameters")
+                length = int.from_bytes(configuration[at:at + 2], "big")
+                at += 2
+                if not length or at + length > len(configuration) or configuration[at] & 31 != parameter_type:
+                    raise ValueError("Invalid MP4 AVC parameter payload")
+                at += length
+        sizes_body = payload(stbl, b"stsz")
+        if len(sizes_body) < 12 or sizes_body[:4] != b"\x00" * 4:
+            raise ValueError("Invalid MP4 sample sizes")
+        fixed_size, sample_count = struct.unpack(">II", sizes_body[4:12])
+        if not sample_count or sample_count > 5_000_000 or len(sizes_body) != 12 + (0 if fixed_size else sample_count * 4):
+            raise ValueError("Truncated/empty MP4 sample sizes")
+        sizes = [fixed_size] * sample_count if fixed_size else list(struct.unpack(f">{sample_count}I", sizes_body[12:]))
+        timings = [struct.unpack(">II", row) for row in table(stbl, b"stts", 8)]
+        if sum(count for count, _ in timings) != sample_count or any(not count or not delta for count, delta in timings):
+            raise ValueError("MP4 sample timing/count mismatch")
+        chunks = [struct.unpack(">III", row) for row in table(stbl, b"stsc", 12)]
+        offset_kind = b"stco" if any(name == b"stco" for name, _, _ in stbl) else b"co64"
+        offsets = [int.from_bytes(row, "big") for row in table(stbl, offset_kind, 4 if offset_kind == b"stco" else 8)]
+        if any(name == b"stco" for name, _, _ in stbl) and any(name == b"co64" for name, _, _ in stbl):
+            raise ValueError("Duplicate MP4 chunk-offset tables")
+        if chunks[0][0] != 1 or any(not per_chunk or description_id != 1 or first > len(offsets) for first, per_chunk, description_id in chunks) or any(a[0] >= b[0] for a, b in zip(chunks, chunks[1:])):
+            raise ValueError("Invalid MP4 sample-to-chunk mapping")
+        sample, mapping = 0, 0
+        extents = []
+        for number, offset in enumerate(offsets, 1):
+            while mapping + 1 < len(chunks) and chunks[mapping + 1][0] <= number:
+                mapping += 1
+            chunk_start = offset
+            for _ in range(chunks[mapping][1]):
+                if sample >= sample_count or not sizes[sample]:
+                    raise ValueError("MP4 sample count/size mismatch")
+                end = offset + sizes[sample]
+                if not any(start <= offset < end <= media_end for start, media_end in media):
+                    raise ValueError("MP4 sample offset/size is outside media payload")
+                at, picture = offset, False
+                while at < end:
+                    if at + nal_length >= end:
+                        raise ValueError("Truncated MP4 AVC sample")
+                    length = int.from_bytes(data[at:at + nal_length], "big")
+                    at += nal_length
+                    if not length or at + length > end or data[at] & 128 or not 1 <= (data[at] & 31) <= 23:
+                        raise ValueError("Malformed MP4 AVC sample payload")
+                    picture |= 1 <= (data[at] & 31) <= 5
+                    at += length
+                if not picture:
+                    raise ValueError("MP4 video sample has no coded picture")
+                offset, sample = end, sample + 1
+            extents.append((chunk_start, offset))
+        if sample != sample_count or any(left[1] > right[0] for left, right in zip(sorted(extents), sorted(extents)[1:])):
+            raise ValueError("MP4 overlapping/missing video samples")
+        if not track_id or not width or not height:
+            raise ValueError("MP4 has no valid video dimensions/track identity")
+        tracks.append({"id": track_id, "codec": "avc1", "samples": sample_count, "width": width, "height": height})
+    if not tracks or len({track["id"] for track in tracks}) != len(tracks):
+        raise ValueError("MP4 has no distinct recorded video tracks")
+    return {"movie": True, "seconds": seconds, "samples": sum(track["samples"] for track in tracks),
+            "mediaBytes": sum(end - start for start, end in media), "videoTracks": tracks}
+
+
+def decode_movie(file, metadata, digest):
+    if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        return {"status": "unverified", "reason": "Full AVFoundation decode requires standard GitHub-hosted macOS; structure is not playable-video proof."}
+    adapter = Path(__file__).with_name("native-movie.swift").resolve()
+    with tempfile.TemporaryDirectory(prefix=".native-movie-", dir=Path.cwd()) as cache:
+        try:
+            result = subprocess.run(["/usr/bin/swift", "-module-cache-path", cache, str(adapter), str(file.resolve()), digest],
+                                    capture_output=True, text=True, timeout=180, check=False)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError("Hosted AVFoundation movie decode timed out") from error
+    if result.returncode:
+        raise ValueError("Hosted AVFoundation movie decode failed: " + result.stderr[-500:])
+    proof = read_json(result.stdout)
+    expected = [{"id": track["id"], "frames": track["samples"], "width": track["width"], "height": track["height"]} for track in metadata["videoTracks"]]
+    if not isinstance(proof, dict) or proof.get("status") != "completed" or proof.get("decoder") != "AVFoundation" or proof.get("sha256") != digest or sorted(proof.get("tracks", []), key=lambda track: track["id"]) != sorted(expected, key=lambda track: track["id"]) or not isinstance(proof.get("seconds"), (int, float)) or abs(proof["seconds"] - metadata["seconds"]) > 0.05:
+        raise ValueError("Hosted AVFoundation proof does not match the original movie's digest/tracks/duration")
+    proof["adapterSha256"] = hashlib.sha256(adapter.read_bytes()).hexdigest()
+    return proof
+
+
+def artifacts(roots):
+    result = []
+    physical_files = set()
+    for index, root in enumerate(roots):
+        exported = {}
+        for manifest in root.rglob("manifest.json"):
+            records = read_json(manifest.read_text(encoding="utf-8"))
+            if not isinstance(records, list):
+                raise ValueError(f"Malformed exported attachment manifest: {manifest.name}")
+            for record in records:
+                for attachment in record["attachments"]:
+                    filename = attachment["exportedFileName"]
+                    if not isinstance(filename, str) or Path(filename).name != filename or filename in (".", ".."):
+                        raise ValueError("Exported attachment must have one relative filename")
+                    file = manifest.parent / filename
+                    if not file.is_file():
+                        raise ValueError(f"Missing exported attachment: {file.name}")
+                    if file.resolve() in exported:
+                        raise ValueError(f"Duplicate exported attachment identity: {file.name}")
+                    group = re.search(r"_\d+_([0-9A-F-]{36})(?=\.)", attachment["suggestedHumanReadableName"])
+                    exported[file.resolve()] = {
+                        "name": re.sub(r"_\d+_[0-9A-F-]{36}(?=\.)", "", attachment["suggestedHumanReadableName"]),
+                        "method": record.get("testIdentifier", record.get("testName")),
+                        "group": group[1] if group else None,
+                    }
+        for file in sorted(root.rglob("*")):
+            if not file.is_file() or file.suffix.lower() not in (".png", ".mp4", ".json", ".txt"):
+                continue
+            if file.name == "manifest.json":
+                continue
+            if file.resolve() in physical_files:
+                raise ValueError(f"Duplicate physical recording across roots: {file.name}")
+            physical_files.add(file.resolve())
+            data = file.read_bytes()
+            item = {"path": str(file.relative_to(root)), "root": index, "bytes": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "name": exported.get(file.resolve(), {}).get("name", file.name),
+                    "method": exported.get(file.resolve(), {}).get("method"),
+                    "group": exported.get(file.resolve(), {}).get("group")}
+            if file.suffix.lower() == ".png":
+                item.update(png_metadata(data))
+            elif file.suffix.lower() == ".mp4":
+                if len(data) < 12 or data[4:8] != b"ftyp":
+                    raise ValueError(f"Not an MP4 recording: {file.name}")
+                item.update(movie_metadata(data))
+                item["decode"] = decode_movie(file, item, item["sha256"])
+                item["validation"] = "mp4-decoded" if item["decode"]["status"] == "completed" else "mp4-structured"
+            elif file.suffix.lower() == ".json":
+                item["textContent"] = data.decode("utf-8")
+                item["jsonContent"] = read_json(item["textContent"])
+                item["validation"] = "json-parsed"
+                if item["name"] == "housesitter-native-context.json":
+                    item["context"] = item["jsonContent"]
+            else:
+                item["textContent"] = data.decode("utf-8")
+                item["validation"] = "text-decoded"
+            result.append(item)
+    return result
+
+
+def read(job, roots):
+    if not roots or any(not root.is_dir() for root in roots):
+        raise ValueError("Every recording/attachment directory must exist")
+    return {"job": job, "cases": read_cases(roots[0]), "artifacts": artifacts(roots),
+            "note": "Raw attempt. Supply hosted duration, producer and owned shutdown evidence before verification."}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        raise ValueError("Use native-results.py JOB RESULT_DIRECTORY [ATTACHMENT_DIRECTORY ...]")
+    print(json.dumps(read(sys.argv[1], [Path(path) for path in sys.argv[2:]]), ensure_ascii=True))
