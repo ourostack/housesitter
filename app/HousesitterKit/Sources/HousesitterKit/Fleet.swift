@@ -6,10 +6,13 @@ import Observation
     public private(set) var macs: [Mac]
     /// The KVMs a link added here. The rest are found on the tailnet, or come from what others say.
     public private(set) var added: [KVM]
-    /// Nil while connecting: Tailscale takes a moment to wake, so it is false only once none has answered for ``patience``.
+    /// Nil while connecting: Tailscale takes a moment to wake, so it is false only once none has answered for ``patience``, asked twice or more.
     public private(set) var reachedAny: Bool?
     /// Since when each KVM has been asked without an answer.
     private var silent: [URL: Date] = [:]
+    /// How many times each has been asked since it last answered. One try is never enough to call it unreachable: on a slow first
+    /// open, the first round alone can take longer than ``patience``.
+    private var tries: [URL: Int] = [:]
     /// When each KVM last answered that it can't check who you are.
     private var unsure: [URL: Date] = [:]
     /// The KVMs that have only answered that for ``patience``: they are there, so their power and network are fine.
@@ -81,7 +84,7 @@ import Observation
     /// Asks again and again while someone looks: often until every one has answered, then now and then. Coming back to the
     /// app starts it over, so what went quiet while the phone slept gets a moment before anything is called unreachable.
     public func follow() async {
-        silent = [:]
+        (silent, tries) = ([:], [:])
         askedWanted = .distantPast
         if -heardWanted.timeIntervalSinceNow > 120 { wanted = nil }
         settle([], [:])
@@ -128,6 +131,7 @@ import Observation
             await withTaskGroup(of: (KVM, Answer?, KVMError?).self) { group in
                 for kvm in next {
                     silent[kvm.url] = silent[kvm.url] ?? .now
+                    tries[kvm.url, default: 0] += 1
                     group.addTask {
                         do { return (kvm, try await kvm.ask("/api/macs", timeout: 5, as: Answer.self), nil) }
                         catch { return (kvm, nil, error as? KVMError) }
@@ -136,11 +140,13 @@ import Observation
                 for await (kvm, said, error) in group {
                     if Self.identityFailure(error) { unsure[kvm.url] = .now } else if said != nil || error?.status != nil { unsure[kvm.url] = nil }
                     answers[kvm] = said?.macs
-                    if let said { (silent[kvm.url], desks[kvm.url]) = (nil, said.desk); settle(asked, answers) } // one that is slow holds up no other
+                    if let said { (silent[kvm.url], tries[kvm.url], desks[kvm.url]) = (nil, nil, said.desk); settle(asked, answers) } // one that is slow holds up no other
                 }
             }
         }
         if !answers.isEmpty { unsure = unsure.filter { kvm, _ in asked.contains { $0.url == kvm } } } // while none does, one still being looked for is no less there
+        // One the tailnet named once and not since isn't asked again, so it would never have its second try and hold up "Can't reach home".
+        (silent, tries) = (silent.filter { kvm, _ in asked.contains { $0.url == kvm } }, tries.filter { kvm, _ in asked.contains { $0.url == kvm } })
         settle(asked, answers, over: true)
         if offNetwork != nil, -askedWanted.timeIntervalSinceNow > 30 {
             askedWanted = .now
@@ -207,7 +213,7 @@ import Observation
         asks = counts.isEmpty || counts.contains(nil) ? (asks == 0 ? nil : asks) : counts.compactMap(\.self).reduce(0, +)
     }
 
-    /// The KVMs that have been silent for ``patience``.
+    /// The KVMs that have been silent for ``patience``, and asked more than once.
     public var lost: Set<URL> { Set(macs.filter(\.lost).compactMap(\.kvm)) }
 
     /// The first KVM to answer by the name they all ask for. It names the rest.
@@ -233,7 +239,7 @@ import Observation
     }
 
     private func settle(_ asked: [KVM], _ answers: [KVM: [Mac]], over: Bool = false) {
-        let old = silent.filter { -$0.value.timeIntervalSinceNow >= Self.patience }
+        let old = silent.filter { -$0.value.timeIntervalSinceNow >= Self.patience && tries[$0.key, default: 0] > 1 }
         // One try it doesn't answer at all is no reason yet to send anyone to its power and network.
         identityTrouble = Set(old.keys.filter { kvm in unsure[kvm].map { -$0.timeIntervalSinceNow < Self.patience + 5 } ?? false })
         guard let merged = Self.merge(asked, answers) else {

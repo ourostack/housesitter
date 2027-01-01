@@ -99,6 +99,19 @@ private final class IdentityKVM: @unchecked Sendable {
         #expect(!fleet.gable.words.contains("check who you are"))
     }
 
+    /// One the tailnet named only once is asked only once: it never has a second try, and mustn't keep "Can't reach home" away (#2138).
+    @Test func oneTheTailnetNamedOnceDoesntHoldUpCantReachHome() async throws {
+        let once = try #require(KVM(await IdentityKVM().start())), named = Switch()
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        store.set(["http://127.0.0.1:9"], forKey: "kvms")
+        let fleet = Fleet(store: store) { if named.value { return [] }; named.value = true; return [once] }
+        await fleet.refresh()
+        #expect(fleet.reachedAny == nil)
+        try await Task.sleep(for: .seconds(16))
+        await fleet.refresh()
+        #expect(fleet.reachedAny == false && fleet.gable.words == "Can’t reach home")
+    }
+
     @Test func aNewPhoneWhoseOnlyKVMCannotCheckYouSaysSo() async throws {
         let failing = try #require(KVM(await IdentityKVM().start()))
         let store = try #require(UserDefaults(suiteName: UUID().uuidString))
