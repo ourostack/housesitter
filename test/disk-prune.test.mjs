@@ -1718,6 +1718,20 @@ const withLane = (f, real, root) => {
   return root;
 };
 
+test('the shared Rust build folder is trimmed in every pass, resting and safe mode included, and a failure stops nothing', async () => {
+  const asked = [], shared = (o) => { asked.push(o); return { dir: '/pool', removed: 3, bytes: 5 * GIB, kept: 2, busy: 1 }; };
+  for (const [over, opts] of [[{ freeGib: 900 }, {}], [{ freeGib: 60 }, { t: { safeMode: true } }], [{ freeGib: 60 }, { dry_run: true }]]) {
+    const { d } = fake(over), said = [];
+    const r = await pass(opts, { ...d, trimSharedBuilds: shared }, (m) => said.push(m));
+    assert.ok(said.some((m) => /3 build\(s\) nobody used lately from the shared Rust build folder \/pool: 5\.0 GiB/.test(m)), said.join('\n'));
+    assert.equal(r.keeps['shared builds']['in use, or whether it is could not be checked'], 2);
+  }
+  assert.deepEqual(asked.map((o) => [o.quiet, o.publishedQuiet, o.dry]), [[2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, true]]);
+  const { d } = fake({ freeGib: 900 }), said = [];
+  const r = await pass({}, { ...d, trimSharedBuilds: () => { throw new Error('EIO'); } }, (m) => said.push(m));
+  assert.equal(r.action, 'ok'); assert.ok(said.some((m) => /could not trim the shared Rust build folder: EIO/.test(m)));
+});
+
 test('lane build output: a stopped run\'s nested engine/target goes near the floor, and is kept when space is plentiful', async () => {
   const { home, work, real } = await lanePool();
   const near = fake({ freeGib: 510 }); withLane(near, real);

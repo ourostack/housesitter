@@ -57,6 +57,7 @@ import { maintainPacks } from './git-packs.mjs';
 import { previewStopped, shareWorktreeFiles } from './share-files.mjs';
 import { compressIdleSessions } from './compress-sessions.mjs';
 import { sessionImages, sweepSessionImages } from './session-images.mjs';
+import { sharedCargoTarget, trimSharedCargoTarget } from './shared-cargo-target.mjs';
 import { ASIDE, checkoutWork, EMPTYING, inTurn, isXcodeOutput, namedBy, NO_TIME, NOT_OURS, oneAtATime, SAVE, sweepIdleScratch, sweepIdleSimulators, SMALL } from './idle-agents.mjs';
 import { colimaDiskIdentity, colimaJobProtection, colimaProbeError, consumeThrowawayGrant, readColimaJob, throwawayGrantAvailable } from './colima-disks.mjs';
 
@@ -118,6 +119,8 @@ export const DP = {
   agencyLogSpare: 1073741824, // a batch's copies are swapped in early when less than this would stay free (half of what is free, on a fuller disk)
   agencyLogLeftover: 3600000, // what another pass left beside a log is put right once that pass has ended, or after this: no pass runs that long
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
+  sharedBuildQuiet: 2 * 3600000, // in the one Rust build folder cargo's config shares between checkouts, a build goes after this long unwritten
+  sharedPublishedQuiet: 7 * 24 * 3600000, // ... and one of a published crate, which serves every checkout, after this
   safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
   buildSearchBudget: 8 * 60000, // finding build output ends after this: with a thousand checkouts on a loaded Mac it took five minutes
   buildOutputBudget: 5 * 60000, // removing what it found then ends after this, however long the search took; the rest wait for the next pass
@@ -526,7 +529,7 @@ export async function pass(opts, deps, say = () => {}) {
     const ms = Date.now() - started;
     // What the pass removed and why it kept the rest, so the log alone answers "what went, and what stayed".
     const gt = deps.gitTimeouts?.() || [];
-    const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes || res.reclaimed?.browserClones ? deps.usage().free : before.free), ms, phases,
+    const row = { at: iso(now), action: res.action, retention: retentionDue, free: before.free, ...(dataUsed == null ? {} : { dataUsed }), after: res.after ?? (res.reclaimed?.landedBytes || res.reclaimed?.laneBytes || res.reclaimed?.browserClones || res.reclaimed?.retention?.sharedBuilds ? deps.usage().free : before.free), ms, phases,
       reclaimedBytes: res.reclaimedBytes ?? 0, ...(bdInfo ? { breakdown: bdInfo } : {}), ...(!opts.dry_run && dropped > t.dropBytes && fellOnly ? { breakdownSkipped: { drop: dropped, dataGrew } } : {}), landed: (res.reclaimed?.landed || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBuild: (res.reclaimed?.laneBuild || []).map((x) => ({ dir: x.dir, bytes: x.bytes })), laneBytes: res.reclaimed?.laneBytes ?? 0, keeps: res.keeps || {}, ...(spotlight.length ? { spotlightJournals: spotlight } : {}),
       ...(hyg ? { hygiene: { sessions: hyg.sessions, flagged: hyg.flagged, promised: hyg.promised, worktrees: hyg.worktrees, branches: hyg.branches.length, branchesByRepo: hyg.branches.reduce((a, b) => ({ ...a, [b.repo]: (a[b.repo] || 0) + 1 }), {}), bytes: hyg.bytes, waiting: hyg.waiting, keeps: hyg.keeps } } : {}),
       ...(shared ? { sharedFiles: shared } : {}),
@@ -636,8 +639,9 @@ export async function pass(opts, deps, say = () => {}) {
       if (files) out(`${opts.dry_run ? 'would compress' : 'compressed'} ${files} closed Agency log(s): ${gib(retained.agencyLogs)}`);
       if (waiting) out(`Agency log stage ${unanswered ? 'ended because lsof did not say which logs are open' : 'ran out of time'}; ${waiting} log(s) wait for the next pass`);
     });
-    retainedTotal = retained.archivedFiles + retained.ghCache + retained.agencyLogs;
-    if (retainedTotal) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(retainedTotal)} of agent storage (archived files/ ${gib(retained.archivedFiles)}, gh cache ${gib(retained.ghCache)}, Agency logs ${gib(retained.agencyLogs)})`);
+    const storage = retained.archivedFiles + retained.ghCache + retained.agencyLogs;
+    retainedTotal += storage;
+    if (storage) out(`${opts.dry_run ? 'would reclaim' : 'reclaimed'} ${gib(storage)} of agent storage (archived files/ ${gib(retained.archivedFiles)}, gh cache ${gib(retained.ghCache)}, Agency logs ${gib(retained.agencyLogs)})`);
 
     await timed('compress histories', async () => {
       for (const id of rows?.archived || []) {
@@ -789,6 +793,19 @@ export async function pass(opts, deps, say = () => {}) {
   };
 
   reclaimed.retention = retained;
+  // Every pass, whatever the free space and in safe mode too, and first: it takes seconds, and the folder can grow by 5 GiB an hour.
+  if (deps.trimSharedBuilds) {
+    await timed('shared builds', async () => {
+      let x; try { x = deps.trimSharedBuilds({ quiet: t.sharedBuildQuiet, publishedQuiet: t.sharedPublishedQuiet, dry: Boolean(opts.dry_run), late }); } catch (e) { out(`could not trim the shared Rust build folder: ${e.message}`); return; }
+      if (!x) return;
+      if (x.kept) (keeps['shared builds'] ||= {})['in use, or whether it is could not be checked'] = x.kept;
+      if (x.busy) keep('shared builds', 'a build held its lock the whole time');
+      if (!x.removed) return;
+      retained.sharedBuilds = x.bytes;
+      retainedTotal += x.bytes;
+      out(`${opts.dry_run ? 'would remove' : 'removed'} ${x.removed} build(s) nobody used lately from the shared Rust build folder ${x.dir}: ${gib(x.bytes)}`);
+    });
+  }
   // Worktree hygiene, every pass whatever the free space and in safe mode too: each step is proven recoverable first.
   const hs = t.hygiene || hygieneSettings();
   const resting = !opts.force && !opts.dry_run && before.free >= t.urgent && now < (st0.restUntil || 0) && !(typeof st0.restFree === 'number' && st0.restFree - before.free > t.dropBytes);
@@ -807,12 +824,12 @@ export async function pass(opts, deps, say = () => {}) {
     }
     if (retentionDue) await browserCopies();
     await finishRetention();
-    return await record({ action: 'ok', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.browserClones, keeps });
+    return await record({ action: 'ok', free: retained.gitPacks || retained.sharedBuilds || reclaimed.browserClones ? deps.usage().free : before.free, reclaimed, reclaimedBytes: retainedTotal + reclaimed.landedBytes + reclaimed.laneBytes + reclaimed.browserClones, keeps });
   }
   if (resting) {
     if (retentionDue) { await retain(); await browserCopies(); }
     await finishRetention();
-    return await record({ action: 'resting', free: retained.gitPacks || reclaimed.browserClones ? deps.usage().free : before.free, keeps, ...(retained.gitPacks || reclaimed.browserClones ? { reclaimed, reclaimedBytes: retainedTotal + reclaimed.browserClones } : {}) });
+    return await record({ action: 'resting', free: retained.gitPacks || retained.sharedBuilds || reclaimed.browserClones ? deps.usage().free : before.free, keeps, ...(retained.gitPacks || retained.sharedBuilds || reclaimed.browserClones ? { reclaimed, reclaimedBytes: retainedTotal + reclaimed.browserClones } : {}) });
   }
 
   await timed('load app state', async () => deps.load?.());
@@ -2315,6 +2332,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
       return out;
     },
+    trimSharedBuilds: (o) => { const dir = sharedCargoTarget(home); return dir && !PROTECTED_PATH.test(dir) && !HELD.test(dir) ? { dir, ...trimSharedCargoTarget(dir, o) } : null; },
     tandemCacheTemps: () => tandemCacheTempsIn(path.join(home, '.cache', 'tandem-engine-target')),
     // Command lines of the cargo and rustc processes running now; null when ps fails.
     buildCommands: () => {
