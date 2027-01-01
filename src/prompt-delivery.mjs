@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { atomicState } from './calendar-jobs.mjs';
 
 const PROTOCOL = 'housesitter-prompt/1', RETRY = 5 * 60000, RETRY_AT_MOST = 60 * 60000;
+const HOUR = 60 * 60000, DAY = 24 * HOUR;
 // An ordinary notice goes again only after a known failure or a reported timeout. An interrupted send stays held.
 const heldInformation = (e) => e?.informationalAttemptedAt !== undefined && !['informational-failed', 'informational-timed-out'].includes(e.outcome);
 // A timed-out notice may have arrived, so its repeats spread out. They never stop: it may be the only word of this prompt.
@@ -153,6 +154,19 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         || new Set(ledger.causeKeys.map((c) => c.inboundKey)).size !== ledger.causeKeys.length) {
         throw new Error('Invalid prompt cause key commitments; prompt delivery is held');
       }
+      ledger.repeatSightings ??= [];
+      ledger.repeats ??= [];
+      if (!Array.isArray(ledger.repeatSightings) || ledger.repeatSightings.some((s) => !s
+        || typeof s.key !== 'string' || typeof s.owner !== 'string' || !identifier(s.generation)
+        || !Number.isFinite(s.at) || !Number.isFinite(s.seenAt) || typeof s.up !== 'boolean')
+        || !Array.isArray(ledger.repeats) || ledger.repeats.some((r) => !r || typeof r.owner !== 'string'
+          || !identifier(r.inboundKey) || !Number.isFinite(r.lastSeenAt) || !Number.isFinite(r.firstAt)
+          || !Number.isSafeInteger(r.count) || r.count < 3 || !Number.isSafeInteger(r.unreported) || r.unreported < 1
+          || (r.informationalAttemptedAt !== undefined && !Number.isFinite(r.informationalAttemptedAt))
+          || (r.informationalTimeouts !== undefined && (!Number.isSafeInteger(r.informationalTimeouts) || r.informationalTimeouts < 1)))
+        || new Set(ledger.repeats.map((r) => r.owner)).size !== ledger.repeats.length) {
+        throw new Error('Invalid prompt repeat observations; prompt delivery is held');
+      }
       const before = JSON.stringify(ledger), result = work(ledger);
       if (before !== JSON.stringify(ledger)) atomicState(file, ledger);
       return result;
@@ -222,6 +236,7 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
       const changedLogin = ledger.loginSession !== undefined && ledger.loginSession !== session;
       if (changedLogin && observedAt <= (ledger.observedAt ?? 0)) return [];
       if (changedLogin) for (const s of ledger.sightings) { s.up = false; s.downAt = observedAt; delete s.cause; delete s.learning; }
+      if (changedLogin) { ledger.repeatSightings = []; ledger.repeats = []; }
       ledger.loginSession = session;
       ledger.observedAt = observedAt;
       const groups = new Map(), present = new Set(windows.map((w) => w.key));
@@ -234,6 +249,17 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
           sighting.up = true; sighting.seenAt = observedAt;
         }
       }
+      for (const r of ledger.repeatSightings) r.up = ledger.sightings.some((s) => s.key === r.key && s.generation === r.generation && s.up);
+      for (const w of windows) {
+        const s = ledger.sightings.find((s) => s.key === w.key && s.up);
+        if (!s) continue;
+        let r = ledger.repeatSightings.find((r) => r.key === s.key && r.generation === s.generation);
+        if (!r) {
+          r = { key: s.key, generation: s.generation, owner: w.owner, at: observedAt, seenAt: observedAt, up: true };
+          ledger.repeatSightings.push(r);
+        } else { r.seenAt = Math.max(r.seenAt, observedAt); r.up = true; }
+      }
+      ledger.repeatSightings = ledger.repeatSightings.filter((r) => r.up || observedAt - r.at <= HOUR);
       for (const w of windows) {
         const next = identity(w, ledger), sighting = ledger.sightings.find((s) => s.key === w.key && s.up);
         const prior = sighting && JSON.stringify(['window', w.key, sighting.generation]);
@@ -273,6 +299,58 @@ export function promptDelivery({ state, now = Date.now(), observedAt = now, obse
         }),
       }));
     }); },
+    // Type is evidence of repetition, not of a shared cause or permission to answer.
+    async reportRepeats(tell, format) {
+      const session = currentLogin(), at = clock();
+      const report = locked((ledger) => {
+        if (session !== ledger.loginSession || (observedLogin !== undefined && session !== observedLogin)
+          || observedAt !== ledger.observedAt) return null;
+        const eligible = (s) => !ledger.sightings.some((w) => w.key === s.key && w.generation === s.generation && w.cause);
+        for (const r of ledger.repeats) {
+          const last = Math.max(r.lastSeenAt, ...ledger.repeatSightings.filter((s) => s.owner === r.owner && eligible(s)).map((s) => s.seenAt));
+          r.lastSeenAt = last;
+        }
+        ledger.repeats = ledger.repeats.filter((r) => at - r.lastSeenAt < DAY || !heldInformation(r));
+        let next = null;
+        for (const owner of new Set(ledger.repeatSightings.map((s) => s.owner))) {
+          const all = ledger.repeatSightings.filter((s) => s.owner === owner && eligible(s));
+          const recent = all.filter((s) => at - s.at <= HOUR), standing = all.filter((s) => s.up);
+          const members = recent.length >= 3 ? recent : standing.length >= 3 ? standing : [];
+          let repeat = ledger.repeats.find((r) => r.owner === owner);
+          if (!repeat && members.length >= 3) {
+            const fresh = members.filter((s) => !ledger.episodes.some((e) => e.identity === JSON.stringify(['window', s.key, s.generation])
+              && (e.status !== 'pending' || heldInformation(e) || e.outcome === 'unconfirmed')));
+            if (!fresh.length) continue;
+            repeat = { owner, inboundKey: digest(['prompt-repeat', session, owner, members[0].generation]),
+              firstAt: Math.min(...members.map((s) => s.at)), lastSeenAt: Math.max(...members.map((s) => s.seenAt)),
+              count: members.length, unreported: fresh.length };
+            ledger.repeats.push(repeat);
+          }
+          if (!repeat) continue;
+          for (const s of all) {
+            const identity = JSON.stringify(['window', s.key, s.generation]);
+            if (ledger.episodes.some((e) => e.identity === identity)) continue;
+            ledger.episodes.push({ identity, inboundKey: digest(['prompt-admission', identity]), status: s.up ? 'pending' : 'recovered',
+              informationalAttemptedAt: at, outcome: 'informational-unconfirmed' });
+          }
+          if (!next && !heldInformation(repeat) && at - (repeat.attemptedAt ?? 0) >= retryAfter(repeat)) next = repeat;
+        }
+        if (!next) return null;
+        next.informationalAttemptedAt = at; next.attemptedAt = at; next.outcome = 'informational-unconfirmed';
+        return { ...next };
+      });
+      if (!report) return false;
+      const text = format(report);
+      const result = await tell(text, { informational: true, quiet: true, inboundKey: report.inboundKey, logged: text });
+      locked((ledger) => {
+        const r = ledger.repeats.find((r) => r.inboundKey === report.inboundKey);
+        if (!r || r.attemptedAt !== at) return;
+        if (result.ok === false && result.timedOut === true) r.informationalTimeouts = (r.informationalTimeouts ?? 0) + 1;
+        r.outcome = result.ok === true ? 'informational-sent' : result.ok === false && result.timedOut === true ? 'informational-timed-out'
+          : result.ok === false && result.uncertain !== true ? 'informational-failed' : 'informational-unconfirmed';
+      });
+      return true;
+    },
     async send(selection, text, tell, options) {
       const session = currentLogin();
       let now = clock();
