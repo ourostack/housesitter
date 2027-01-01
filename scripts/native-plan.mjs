@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 // matrix emits the one finite job input. Forward its environment to the XCTest runner, not the app.
 // resource regenerates the bundled copy; verify consumes raw native-results.py attempts with the
@@ -86,7 +87,85 @@ function verifyFeelPairs(artifacts, job, cases) {
   }
 }
 
-const attachmentName = ({ name, type }) => type === 'public.png' && !name.endsWith('.png') ? `${name}.png` : name;
+const attachmentName = ({ name, type }) => {
+  const cleaned = name.replace(/_\d+_[0-9A-F-]{36}(?=\.)/g, '');
+  return type === 'public.png' && !cleaned.endsWith('.png') ? `${cleaned}.png` : cleaned;
+};
+const completeReference = ({ attachmentEvidence }) =>
+  ['database-and-exported-png', 'sdk-and-exported-png'].includes(attachmentEvidence);
+const attachmentKeys = (original, attachments) => attachments.map((attachment) => JSON.stringify(
+  original.attachmentEvidence === 'sdk-and-exported-png' ? [attachmentName(attachment)] : [attachmentName(attachment), attachment.type]));
+const originalDuo = JSON.parse(readFileSync(new URL('spec/native-duo-sdk.json', root), 'utf8'));
+const duoRecords = reference.cases.filter(({ family }) => family === 'duo');
+if (originalDuo.schema !== 1 || originalDuo.executed !== false || !Array.isArray(originalDuo.cases) ||
+  originalDuo.cases.length !== duoRecords.length || new Set(originalDuo.cases.map(({ method }) => method)).size !== duoRecords.length) {
+  fail('original Duo SDK reference has missing/extra/duplicate cases or invalid provenance');
+}
+for (const sdk of originalDuo.cases) {
+  const original = duoRecords.find(({ method }) => method === sdk.method);
+  if (!original || sdk.result !== original.result || !/^[a-f0-9]{64}$/.test(sdk.activitySha256) ||
+    !Array.isArray(sdk.gestures) || sdk.gestures.some((title) => gestureSignature(title) === null) ||
+    !Array.isArray(sdk.attachments) || !Array.isArray(sdk.exports)) fail('inconsistent original Duo SDK reference');
+  if (!isDeepStrictEqual(count(sdk.attachments.map(attachmentName)), count(sdk.exports.map(({ name }) => name)))) {
+    fail('original Duo SDK reference has missing/extra exported attachments');
+  }
+  for (const artifact of sdk.exports) {
+    if (artifact.method !== sdk.method || typeof artifact.textContent !== 'string' ||
+      Buffer.byteLength(artifact.textContent) !== artifact.bytes ||
+      createHash('sha256').update(artifact.textContent).digest('hex') !== artifact.sha256 ||
+      (artifact.name.endsWith('.json') && !isDeepStrictEqual(JSON.parse(artifact.textContent), artifact.jsonContent))) {
+      fail('original Duo SDK reference has inconsistent recorded content/hash/association');
+    }
+  }
+  verifyFeelPairs(sdk.exports, { id: 'original-duo-sdk' }, [sdk]);
+  if (!isDeepStrictEqual(count(sdk.exports.filter(({ name }) => name.endsWith('.json'))
+    .map(({ jsonContent }) => `Ouro Feel: ${jsonContent.check}`)), count(original.checks))) {
+    fail('original Duo SDK exported checks disagree with the preserved named checks');
+  }
+  // Keep the measured revision's gestures (including #2105) distinct from the older SDK recording.
+  original.sdkOriginal = sdk;
+  original.attachments = sdk.attachments.map((attachment) => ({ name: attachmentName(attachment), type: attachment.type }));
+  original.attachmentEvidence = 'sdk-and-exported-png';
+}
+const originalFold = JSON.parse(readFileSync(new URL('spec/native-fold-sdk.json', root), 'utf8'));
+const foldRecords = reference.cases.filter(({ family }) => family === 'fold');
+if (originalFold.schema !== 1 || originalFold.executed !== false || !Array.isArray(originalFold.cases) ||
+  originalFold.cases.length !== foldRecords.length || new Set(originalFold.cases.map(({ method }) => method)).size !== foldRecords.length) {
+  fail('original fold SDK reference has missing/extra/duplicate cases or invalid provenance');
+}
+for (const sdk of originalFold.cases) {
+  const original = foldRecords.find(({ method }) => method === sdk.method);
+  if (!original || sdk.result !== original.result || !Array.isArray(sdk.partitions) ||
+    !['activitySha256', 'gestureSha256', 'attachmentSha256', 'exportSha256'].every((key) => /^[a-f0-9]{64}$/.test(sdk[key]))) {
+    fail('inconsistent original fold SDK identity/content reference');
+  }
+  if (sdk.partitions.length !== (original.partitions?.length ?? 0) ||
+    new Set(sdk.partitions.map(({ hour, posture, route }) => `${hour}:${posture}:${route}`)).size !== sdk.partitions.length) {
+    fail('original fold SDK reference has missing/extra/duplicate scenarios');
+  }
+  const attachments = [];
+  for (const part of sdk.partitions) {
+    const originalPart = original.partitions.find(({ hour, posture, route }) =>
+      hour === part.hour && posture === part.posture && route === part.route);
+    if (!originalPart || !part.captures || Object.values(part.captures).some((value) => !Number.isInteger(value) || value <= 0) ||
+      !['attachmentSha256', 'exportSha256'].every((key) => /^[a-f0-9]{64}$/.test(part[key]))) fail('inconsistent original fold SDK scenario');
+    const checks = Object.entries(part.captures).flatMap(([name, amount]) => Array(amount).fill(`Ouro Feel: ${name}`));
+    if (!isDeepStrictEqual(count(checks), count(originalPart.checks))) fail('original fold SDK scenario lost/extra named checks');
+    originalPart.attachments = Object.entries(part.captures).flatMap(([name, amount]) =>
+      Array.from({ length: amount }, () => ['txt', 'json'].map((extension) => ({
+        name: `ouro-feel-${name.replace(/\s+/gu, '-')}.${extension}`, type: null,
+      }))).flat());
+    attachments.push(...originalPart.attachments);
+  }
+  if (attachments.length !== sdk.nativeAttachments || sdk.nativeReferences < sdk.nativeAttachments) fail('inconsistent original fold SDK native capture counts');
+  original.sdkOriginal = sdk;
+  original.attachments = attachments;
+  original.attachmentEvidence = 'sdk-and-exported-png';
+}
+const expectedAttachments = (original, { scenario }) => original.family === 'fold' && original.partitions && scenario.hour
+  ? original.partitions.filter((part) => part.hour === scenario.hour && part.posture === scenario.posture &&
+    scenario.routes.includes(part.route)).flatMap((part) => part.attachments)
+  : original.hourAttachments && scenario.hour ? original.hourAttachments[scenario.hour] : original.attachments;
 const supportArtifact = (artifact) => artifact.method == null && artifact.validation === 'text-decoded' &&
   /^(test-load|(?:first|second)-look-[0-9]+)\.txt$/.test(artifact.name) &&
   artifact.path.split(/[\\/]/).at(-1) === artifact.name;
@@ -111,7 +190,7 @@ export function createPlan() {
     jobs.push({
       id, family, selectors: methods.map(selector), scenario, expected: originals.map((original) => ({
         method: original.method, result: original.result, shots: expectedShots(original, { family, scenario }),
-        attachments: original.hourAttachments && scenario.hour ? original.hourAttachments[scenario.hour] : original.attachments,
+        attachments: expectedAttachments(original, { scenario }),
         attachmentEvidence: original.attachmentEvidence,
       })),
       checks: originals.map((original) => ({
@@ -130,7 +209,10 @@ export function createPlan() {
       environment: { HOUSESITTER_NATIVE_JOB: id },
       producer: family === 'off-network' ? ['scripts/off-network-sample.mjs'] :
         family === 'app' ? ['scripts/page-sample.py', 'scripts/off-network-sample.mjs'] : ['scripts/page-sample.py'],
-      movie: movie ? { name: 'midnight-every-mac-well.mp4', minimumSeconds: 12, minimumBytes: 1 } : null,
+      movie: movie ? { name: 'midnight-every-mac-well.mp4', minimumSeconds: 12, minimumBytes: 1,
+        minimumDecodedFps: 24, minimumDistinctRatio: 0.9, width: 1206, height: 2622,
+        recorderContext: { fixture: 'midnight-every-mac-well', hour: '0' } } : null,
+      fixtureLifetime: family === 'feel' ? { required: true, started: 'Native fixture started: ', stopped: 'Native fixture: ' } : null,
       runner: 'macos-26', build: 'released-tested-products', parallelTesting: false,
       optionalRawDiagnostics: ['test-load.txt', 'first-look-<seconds>.txt', 'second-look-<seconds>.txt'],
     });
@@ -219,6 +301,10 @@ export function verifyRecordings(recordings, { requireDuration = true, requireCo
   const plan = createPlan();
   assertInventory(plan);
   if (!Array.isArray(recordings)) fail('recordings must be an array of raw job attempts');
+  if (recordings.some((recording) => !recording || typeof recording !== 'object' ||
+    !Array.isArray(recording.attempts) || recording.attempts.some((attempt) => !attempt || typeof attempt !== 'object'))) {
+    fail('every raw recording needs its actual job and attempt objects');
+  }
   const seen = new Set();
   const aggregate = new Map();
   for (const recording of recordings) {
@@ -228,7 +314,7 @@ export function verifyRecordings(recordings, { requireDuration = true, requireCo
     seen.add(job.id);
     if (!Array.isArray(recording.attempts) || recording.attempts.length < 1 || recording.attempts.length > 2) fail(`${job.id} needs its raw first and optional second attempt`);
     if (requireDuration && (!Number.isFinite(recording.seconds) || recording.seconds <= 0 || recording.seconds >= 600)) fail(`${job.id} actual entire hosted job must be below 600s`);
-    if (!isDeepStrictEqual(recording.producers, job.producer) || recording.shutdown !== 'verified-owned') fail(`${job.id} lacks producer or owned shutdown evidence`);
+    if (!isDeepStrictEqual(recording.producers, job.producer)) fail(`${job.id} lacks producer evidence`);
     let remaining = job.expected;
     for (const [index, attempt] of recording.attempts.entries()) {
       if (!attempt || attempt.job !== job.id || !Array.isArray(attempt.cases) || !Array.isArray(attempt.artifacts) || attempt.cases.length !== remaining.length) fail(`${job.id} attempt ${index + 1} has missing/extra cases or attachments (a no-test retry is not proof)`);
@@ -295,12 +381,12 @@ export function verifyRecordings(recordings, { requireDuration = true, requireCo
           if (!isDeepStrictEqual(count(checks), count(job.checks.find(({ method }) => method === actual.method).titles))) fail(`${job.id} missing/extra scenario checks for ${actual.method}`);
           const gestures = actual.activities.map(gestureSignature).filter((value) => value !== null);
           if (!isDeepStrictEqual(gestures, job.gestures.find(({ method }) => method === actual.method).signatures)) fail(`${job.id} missing/extra/inconsistent ordered scenario gestures for ${actual.method}`);
-          const requiredAttachments = original.hourAttachments && job.scenario.hour ? original.hourAttachments[job.scenario.hour] : original.attachments;
-          if (original.attachmentEvidence === 'database-and-exported-png' && !isDeepStrictEqual(count(actual.attachments.map(({ name, type }) => JSON.stringify([name, type]))),
-            count(requiredAttachments.map(({ name, type }) => JSON.stringify([name, type]))))) fail(`${job.id} missing/extra scenario attachment records for ${actual.method}`);
+          const requiredAttachments = expectedAttachments(original, job);
+          if (completeReference(original) && !isDeepStrictEqual(count(attachmentKeys(original, actual.attachments)),
+            count(attachmentKeys(original, requiredAttachments)))) fail(`${job.id} missing/extra scenario attachment records for ${actual.method}`);
           const proof = aggregate.get(key(original)) ?? { checks: [], attachments: [] };
           proof.checks.push(...actual.activities.filter((title) => title.startsWith('Ouro Feel:')));
-          proof.attachments.push(...actual.attachments.map(({ name, type }) => JSON.stringify([name, type])));
+          proof.attachments.push(...attachmentKeys(original, actual.attachments));
           aggregate.set(key(original), proof);
           for (const shot of expectedShots(original, job)) {
             const found = attempt.artifacts.filter((artifact) => (artifact.name === shot.name ||
@@ -336,19 +422,34 @@ export function verifyRecordings(recordings, { requireDuration = true, requireCo
         !Array.isArray(decodedTracks) || !decodedTracks.length || !isDeepStrictEqual(actualTracks, decodedTracks) ||
         decode.tracks.some(({ distinctFrames, frames }) => !Number.isInteger(distinctFrames) || distinctFrames < 2 || distinctFrames > frames) ||
         !Number.isFinite(decode.seconds) || Math.abs(decode.seconds - movie.seconds) > 0.05) fail(`${job.id} lacks trusted complete native movie decode for the original bytes/tracks`);
+      if (decode.tracks.some(({ frames, distinctFrames, width, height }) => width !== job.movie.width || height !== job.movie.height ||
+        frames / decode.seconds < job.movie.minimumDecodedFps || distinctFrames / frames < job.movie.minimumDistinctRatio)) {
+        fail(`${job.id} native movie motion needs at least 24 decoded fps and 90% distinct frames at 1206×2622`);
+      }
     }
   }
   if (seen.size !== plan.jobs.length) fail(`missing jobs: ${plan.jobs.filter(({ id }) => !seen.has(id)).map(({ id }) => id).join(', ')}`);
   for (const original of reference.cases.filter(({ result }) => result === 'passed')) {
     const proof = aggregate.get(key(original));
     if (!proof || !isDeepStrictEqual(count(proof.checks), count(original.checks)) ||
-      (original.attachmentEvidence === 'database-and-exported-png' &&
-      !isDeepStrictEqual(count(proof.attachments), count(original.attachments.map(({ name, type }) => JSON.stringify([name, type])))))) fail(`${key(original)} lost/extra named checks or attachment records across scenarios`);
+      (completeReference(original) &&
+      !isDeepStrictEqual(count(proof.attachments), count(attachmentKeys(original, original.attachments))))) fail(`${key(original)} lost/extra named checks or attachment records across scenarios`);
   }
-  const incomplete = reference.cases.filter(({ attachmentEvidence }) => attachmentEvidence !== 'database-and-exported-png');
-  if (requireCompleteReference && incomplete.length) fail('complete original Duo/fold native attachment exports are still required; legacy PNG/log inventory is not full-gate evidence');
+  const incomplete = reference.cases.filter((original) => !completeReference(original));
+  if (requireCompleteReference && incomplete.length) fail(`complete original Duo/fold native attachment exports are still required for ${[...new Set(incomplete.map(({ family }) => family))].join(', ')}; legacy PNG/log inventory is not full-gate evidence`);
+  // Reuse the collector's strict raw-ledger parser, independently of any formatter's verification flag.
+  const ownership = recordings.map(({ job, seconds, run, nativeJob, ownedLedgers, attempts }) => ({
+    job, seconds, run, nativeJob, ownedLedgers,
+    attempts: attempts.map(({ cases, artifacts, sdkMetadata, ownedLedgers, rawLogs, nativeJob }) => ({ cases, artifacts, sdkMetadata, ownedLedgers, rawLogs, nativeJob })),
+  }));
+  const validation = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-X', 'utf8', '-B', '-c',
+    'import sys,runpy,json; m=runpy.run_path(sys.argv[1]); data=m["read_json"](sys.stdin.read()); print(json.dumps(m["verify_owned_recordings"](data["recordings"],data["requireDuration"])))',
+    fileURLToPath(new URL('scripts/native-results.py', root))], {
+    input: JSON.stringify({ recordings: ownership, requireDuration }), encoding: 'utf8', timeout: 45_000, maxBuffer: 1_000_000,
+  });
+  if (validation.error || validation.status !== 0) fail(`owned shutdown ledger verification failed: ${validation.error?.message ?? validation.stderr.trim()}`);
   return { jobs: seen.size, originalRecords: reference.cases.length, legacyComplete: incomplete.length === 0, performanceClaim: false,
-    remaining: 'Hosted scene/gesture geometry review, legacy Duo/fold non-PNG attachment review, and 10–20 consecutive passing runs; this is not an equivalence or speed claim.' };
+    remaining: 'Actual hosted native jobs, source/toolchain/product identity, owned shutdown, scene/gesture geometry review, native movie decode, and 10–20 consecutive passing runs; this is not an equivalence or speed claim.' };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
