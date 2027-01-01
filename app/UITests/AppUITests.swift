@@ -145,6 +145,21 @@ private extension XCUIElementQuery {
         return try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Int])?["took"])
     }
 
+    /// UIKit can leave XCTest counting an animation that nothing will stop, as on the open Duo (#2123). Every tap then waited a minute for
+    /// the app to settle, and "Close full screen", there for 4 s after the tap that shows it, was gone before the next tap came.
+    func testTapsDontWaitOnAnAnimationUIKitLeftCounted() {
+        launch(["-strandAnimation", "YES"])
+        let studio = see("Studio")
+        sleep(15) // the app strands one a few seconds after XCTest starts counting
+        let began = Date.now
+        tapAboveTheBox(studio, in: app)
+        XCTAssertLessThan(Date.now.timeIntervalSince(began), 30, "the first touch after doesn't wait a minute")
+        let open = app.buttons["Full screen"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        open.tap()
+        XCTAssertTrue(app.leavesFullScreen(of: see("The screen of Studio"), to: open))
+    }
+
     func testWatchesOnTheWholePhoneAndTouchesNothing() async throws {
         defer { XCUIDevice.shared.orientation = .portrait }
         launch()
