@@ -7,7 +7,7 @@ permissions:
 jobs:
   simulator:
     name: Released build ${{ matrix.build }} simulator
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false
