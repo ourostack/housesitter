@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { authorizedPromptTell, promptDelivery as realPromptDelivery, promptJob, readPromptCauses, readPromptLoginSession, runPromptRecipient } from '../src/prompt-delivery.mjs';
 import { runPromptJob, startPromptJob } from '../src/prompt-job.mjs';
-import { openPrompts, pass, readPromptsNow, tellOfPrompts } from '../src/prompts.mjs';
+import { closePrompt, openPrompts, pass, readPromptsNow, tellOfPrompts } from '../src/prompts.mjs';
 import { realTell } from '../src/recovery.mjs';
 
 const PROTOCOL = 'housesitter-prompt/1', T0 = Date.parse('2026-12-23T17:00:00Z'), MIN = 60000;
@@ -1016,10 +1016,11 @@ test('retiring a failed combined legacy report preserves its sign-in information
 
 test('the no-KVM status read works without a prior heartbeat record and names unreadable windows', async (t) => {
   const state = stateOf(t);
-  const r = await readPromptsNow(state, { windows: async () => [{ id: 1, owner: 'SecurityAgent', width: 460 }], words: async () => ({ 1: ['Synthetic labels'] }) });
+  const r = await readPromptsNow(state, { windows: async () => [{ id: 1, owner: 'SecurityAgent', width: 460 }], boxes: async () => ({ 1: { words: ['Synthetic labels'], buttons: ['OK'], others: 0 } }) });
   assert.equal(r.up.length, 1);
   assert.deepEqual(r.up[0].words, ['Synthetic labels']);
   assert.equal(r.up[0].since, null);
+  assert.equal(r.up[0].close, undefined, 'a password prompt never comes with a command that closes it');
   const missing = await readPromptsNow(state, { windows: async () => { throw new Error('synthetic read failure'); } });
   assert.match(missing.windows_failed.why, /could not be read/);
 });
@@ -1660,4 +1661,23 @@ process.stdin.on('end', () => {
     const parent = 'require("node:child_process").spawn(process.execPath, ["-e", \'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)\'], {stdio:["ignore",1,2]}); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)';
     assert.equal(await runPromptRecipient([process.execPath, '-e', parent], {}, 150), null, 'owned descendants holding pipes are stopped too');
   }
+});
+
+test('close-prompt presses only the box that was read, and only where its one button is all there is to it', async (t) => {
+  const box = (o) => ({ words: ['Copy check', 'All files match.'], buttons: ['OK'], others: 0, ...o }), pressed = [];
+  const look = async (b) => (await readPromptsNow(stateOf(t), { windows: async () => [{ id: 7, owner: 'UserNotificationCenter', width: 460 }], boxes: async () => ({ 7: b }) })).up[0];
+  const attempt = (mark, ...reads) => closePrompt({ id: '7', mark }, { pause: async () => {}, close: async (id) => { pressed.push(id); return {}; }, boxes: async () => { const b = reads.length > 1 ? reads.shift() : reads[0]; return b && { 7: b }; } });
+  const markIn = (command) => /^housesitter close-prompt 7 ([0-9a-f]{12}) --why "/.exec(command)[1];
+  const mark = markIn((await look(box())).close);
+
+  for (const no of [{ buttons: ['Allow', 'Close'] }, { buttons: [] }, { buttons: [''] }, { others: 1 }, { words: [] }]) assert.equal((await look(box(no))).close, undefined, JSON.stringify(no));
+  assert.match((await attempt(mark, box({ words: ['Copy check', 'Erase the disk?'] }))).why, /has changed/);
+  assert.match((await attempt('000000000000', box())).why, /has changed/);
+  assert.match((await attempt(mark, null)).why, /could not be read/);
+  assert.match((await closePrompt({ id: '8', mark }, { boxes: async () => ({ 7: box() }) })).why, /not on the screen/);
+  assert.deepEqual(pressed, [], 'nothing was pressed in any of these');
+
+  assert.match((await attempt(mark, box())).why, /could not be seen to go/);
+  let gone = false;
+  assert.deepEqual(await closePrompt({ id: '7', mark }, { pause: async () => {}, close: async () => { gone = true; return {}; }, boxes: async () => (gone ? {} : { 7: box() }) }), { ok: true });
 });

@@ -1,25 +1,14 @@
 // A stand-in for the agent, for no-kvm-prompt.test.mjs: a recipient of the housesitter-prompt/1 protocol. One process reads the
-// prompt with the command the notice names, decides, presses and looks again. What it has besides the notice is what an
-// authorized recipient has: the housesitter command on PATH, and Accessibility access, which it presses the button with. It
-// follows fixed rules, so it shows that a turn can do all this without a KVM, not that a model would decide well.
+// prompt with the command the notice names, decides, closes it with the command that came with the prompt and looks again. All
+// it has besides the notice is the housesitter command on PATH. It follows fixed rules, so it shows that a turn can do all this
+// without a KVM, not that a model would decide well.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { SCREEN } from '../../src/prompts.mjs';
 
 // Everything the box may say, its title too: anything more could change what closing it does.
 const HARMLESS = ['Made-up demo', 'This made-up demo is finished. Closing this box does nothing else.'];
-const PRESS = `${SCREEN}const buttons = (el, depth) => [...(ObjC.unwrap(get(el, "AXRole")) === "AXButton" ? [el] : []), ...(depth < 8 ? list(el, "AXChildren").flatMap((c) => buttons(c, depth + 1)) : [])];
-function run([id, words]) {
-  const w = [...(pids.UserNotificationCenter || [])].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id));
-  if (!w) return "its window could not be found";
-  const all = buttons(w, 0);
-  if (JSON.stringify(texts(w, 0).filter(Boolean)) !== words) return "its words have changed";
-  if (all.length !== 1 || ObjC.unwrap(get(all[0], "AXTitle")) !== "Close") return "it has more than a Close button";
-  const e = $.AXUIElementPerformAction(all[0], $("AXPress"));
-  return e === 0 ? "" : "pressing Close gave the error " + e;
-}`;
 
 const [dir, turn] = process.argv.slice(2);
 const read = (message) => {
@@ -38,10 +27,10 @@ async function takeTurn({ inbound_key: key, message }) {
     if (up.length !== 1) did.why = `${up.length} prompts are open, so which one this is about is not clear`;
     else if (!up[0].words.length) did.why = 'its words could not be read';
     else if (JSON.stringify(up[0].words) !== JSON.stringify(HARMLESS)) did.why = 'what it says does not make clear that answering is harmless';
+    else if (!up[0].close) did.why = 'the prompt came with no command that closes it';
     else {
-      did.why = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', PRESS, String(up[0].id), JSON.stringify(up[0].words)], { encoding: 'utf8', timeout: 20000 }).trim();
-      if (!did.why) did.action = 'closed';
-      await new Promise((ok) => { setTimeout(ok, 1000); });
+      execFileSync('/bin/sh', ['-c', up[0].close], { encoding: 'utf8', timeout: 60000, stdio: 'pipe' });
+      Object.assign(did, { action: 'closed', why: '' });
     }
     did.after = read(message).map((w) => w.words);
   } catch (e) { did.why = `failed: ${e.message}`; }

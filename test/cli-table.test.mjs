@@ -324,6 +324,7 @@ const VERBS = [
   ['fleet --stale-min 15 --disk-floor-gb 20 --always-on mini,studio', 'fleet', { 'stale-min': '15', 'disk-floor-gb': '20', 'always-on': 'mini,studio' }],
   ['fleet check-in --install --as Studio --kind personal --agent Slugger', 'fleet check-in', { install: true, as: 'Studio', kind: 'personal', agent: 'Slugger' }],
   [`fleet run laptop runner --wait 60 ${WHY.join(' ')}`, 'fleet run', { host: 'laptop', step: 'runner', wait: '60' }],
+  [`close-prompt 7 0123456789ab ${WHY.join(' ')}`, 'close-prompt', { id: '7', read: '0123456789ab' }],
   ['tailnet-policy', 'tailnet-policy', {}],
   ['version', 'version', {}],
 ];
