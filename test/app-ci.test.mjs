@@ -12,7 +12,7 @@ test('all app and simulator inputs require evidence; unrelated sources do not', 
   for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs', 'test/screen.h264', 'test/screen-garage.h264', 'test/fixtures/existing-macs.mjs', 'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs', 'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs']) {
     assert.equal(affectsApp([path]), true, path);
   }
-  for (const path of ['scripts/off-network-sample.mjs', 'src/asked.mjs', 'src/card-sessions.mjs', 'src/sealed-asked.mjs']) {
+  for (const path of ['.github/workflows/off-network.yml', 'scripts/off-network-sample.mjs', 'src/asked.mjs', 'src/card-sessions.mjs', 'src/sealed-asked.mjs']) {
     assert.equal(affectsApp([path]), true, path);
   }
   assert.equal(affectsApp(['README.md', 'src/watchdog.mjs', 'device/sitter.py']), false);
@@ -178,9 +178,16 @@ test('required ci includes the whole App workflow without a second PR or main ru
   assert.match(ci, /run: node scripts\/app-ci\.mjs gate/);
   assert.match(app, /workflow_call:/);
   assert.match(app, /value: \$\{\{ jobs\.evidence\.outputs\.passed \}\}/);
-  assert.match(app, /evidence:\s+if: always\(\)\s+needs: \[app, duo, feel\]/);
-  for (const job of ['app', 'duo', 'feel']) assert.match(app, new RegExp(`UI_${job.toUpperCase()}_RESULT: \\$\\{\\{ needs\\.${job}\\.result \\}\\}`));
-  assert.match(app, /UI_FEEL_EVIDENCE: \$\{\{ needs\.feel\.outputs\.passed \}\}/);
+  assert.match(app, /evidence:\s+if: always\(\)\s+needs: \[native, duo, feel-screens-13, feel-screens-22, feel-clock, feel-chat-notifications\]/);
+  assert.match(app, /UI_APP_RESULT: \$\{\{ needs\.native\.result \}\}/);
+  assert.match(app, /UI_DUO_RESULT: \$\{\{ needs\.duo\.result \}\}/);
+  const feelResult = app.match(/UI_FEEL_RESULT: (.+)/)[1];
+  const feelEvidence = app.match(/UI_FEEL_EVIDENCE: (.+)/)[1];
+  for (const id of ['feel-screens-13', 'feel-screens-22', 'feel-clock', 'feel-chat-notifications']) {
+    assert.ok(feelResult.includes(`needs.${id}.result`), id);
+    assert.ok(feelEvidence.includes(`needs.${id}.outputs.passed == 'true'`), id);
+  }
+  assert.doesNotMatch(app, /UI_FEEL_EVIDENCE:.*needs\.feel\.outputs/);
   assert.match(app, /run: node scripts\/app-ci\.mjs ui/);
   assert.doesNotMatch(app, /^  (push|pull_request):/m);
   assert.match(app, /group: app-\$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}/);
@@ -189,20 +196,28 @@ test('required ci includes the whole App workflow without a second PR or main ru
 test('native app retries reuse one build and the midnight movie uses the tested phone and products', () => {
   const app = readFileSync(new URL('../.github/workflows/app.yml', import.meta.url), 'utf8');
   assert.equal((app.match(/xcodebuild build-for-testing/g) ?? []).length, 1);
-  assert.match(app, /build-for-testing[\s\S]*ci-simulator\.py" start[\s\S]*tests\(\)/);
-  assert.match(app, /xcodebuild test-without-building[\s\S]*-derivedDataPath "\$RUNNER_TEMP\/app-build" -parallel-testing-enabled NO/);
+  assert.equal((app.match(/^  build-(app|duo|feel):/gm) ?? []).length, 3);
+  assert.match(app, /needs: \[plan, build-app\]/);
+  assert.match(app, /needs: \[plan, build-duo\]/);
+  assert.equal((app.match(/needs: \[plan, build-feel\]/g) ?? []).length, 4);
+  assert.match(app, /ci-products\.py check[\s\S]*ci-simulator\.py start[\s\S]*tests\(\)/);
+  assert.match(app, /xcodebuild test-without-building -xctestrun "\$REUSED_XCTESTRUN"[\s\S]*-parallel-testing-enabled NO/);
   assert.match(app, /tests second \$failed/);
   assert.match(app, /echo "\$phone" > "\$RUNNER_TEMP\/app\/phone"/);
   assert.match(app, /phone=\$\(cat "\$RUNNER_TEMP\/app\/phone"\)/);
   assert.match(app, /simctl install "\$phone" "\$RUNNER_TEMP\/app-build\/Build\/Products\/Debug-iphonesimulator\/Housesitter\.app"/);
   assert.doesNotMatch(app, /find ~\/Library\/Developer\/Xcode\/DerivedData/);
-  const movie = app.slice(app.indexOf('- name: Record the midnight show'), app.indexOf('- uses: actions/upload-artifact@v4'));
+  const movie = app.slice(app.indexOf('- name: Record the midnight show'), app.indexOf('- name: Keep every raw native case and attachment'));
   assert.doesNotMatch(movie, /continue-on-error/);
+  assert.match(movie, /if: matrix\.movie/);
+  assert.match(app, /movie:\(\.movie!=null\)/);
+  assert.match(app, /sealed:any\(\.selectors\[\];startswith\("HousesitterUITests\/OffNetworkTests\/"\)\)/);
   assert.match(movie, /grep -q "Wrote video"/);
-  assert.match(app, /trap 'kill "\$page" "\$sealed"/);
-  for (const name of ['app-tests', 'app-pictures']) {
-    assert.match(app, new RegExp(`name: ${name},[^\\n]*compression-level: 0`));
-  }
+  assert.match(movie, /stop_child "\$rec" recorder INT 30/);
+  assert.doesNotMatch(movie, /kill[^\n]+\|\| true/);
+  assert.match(app, /trap stop_fixtures EXIT/);
+  assert.match(app, /name: "native-\$\{\{ matrix\.id \}\}"[^\n]*compression-level: 0/);
+  assert.match(app, /name: "native-pictures-\$\{\{ matrix\.id \}\}"[^\n]*compression-level: 0/);
 });
 
 test('off-network proof builds before booting and retains both native cases and all producer evidence', () => {
@@ -223,15 +238,26 @@ test('off-network proof builds before booting and retains both native cases and 
 test('native proofs prepare the same phone model through released Ouro', () => {
   for (const name of ['app', 'off-network']) {
     const workflow = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
-    assert.match(workflow, /ouro-ui-apple\/v1\.28\.0\/scripts\/ci-simulator\.py/);
+    if (name === 'app') {
+      assert.match(workflow, /OURO_TAG: v\d+\.\d+\.\d+/);
+      assert.match(workflow, /repository: ourostack\/ouro-ui-apple\s+ref: \$\{\{ env\.OURO_TAG \}\}/);
+      assert.match(workflow, /OURO_RECORD_SIMULATOR: "1"/);
+      assert.match(workflow, /ci-simulator\.py start housesitter-native --no-first-boot-jobs/);
+      assert.match(workflow, /ci-simulator\.py wait housesitter-native 1200 --no-first-boot-jobs/);
+      assert.match(workflow, /ci-simulator\.py finish housesitter-native/);
+      assert.match(workflow, /cp "\$RUNNER_TEMP\/ci-simulator\/housesitter-native\.owned\.json" "\$RUNNER_TEMP\/app\/housesitter-native\.owned\.json"/);
+    } else {
+      assert.match(workflow, /ouro-ui-apple\/v\d+\.\d+\.\d+\/scripts\/ci-simulator\.py/);
+      assert.match(workflow, /ci-simulator\.py" start housesitter-[a-z-]+ --no-first-boot-jobs/);
+      assert.match(workflow, /ci-simulator\.py" wait housesitter-[a-z-]+ 1200 --no-first-boot-jobs/);
+      assert.match(workflow, /if \[ "\$state" != Shutdown \]; then xcrun simctl shutdown "\$UDID"; fi/);
+      assert.match(workflow, /test "\$state" = Shutdown \|\| \{ echo "::error::The proof's simulator did not shut down"; exit 1; \}/);
+      assert.doesNotMatch(workflow, /^  pull_request:/m);
+    }
     assert.match(workflow, /OURO_SIM_DEVICE=.*select\(\.name \| startswith\("iPhone"\)\)\]\[0\]\.name/);
     assert.match(workflow, /OURO_SIM_DEVICE=.*jq -er /);
     assert.doesNotMatch(workflow, /export OURO_SIM_DEVICE=\$\(/);
     assert.match(workflow, /echo "OURO_SIM_DEVICE=\$OURO_SIM_DEVICE" >> "\$GITHUB_ENV"/);
-    assert.match(workflow, /ci-simulator\.py" start housesitter-[a-z-]+ --no-first-boot-jobs/);
-    assert.match(workflow, /ci-simulator\.py" wait housesitter-[a-z-]+ 1200 --no-first-boot-jobs/);
     assert.match(workflow, /phone="\$UDID"/);
-    assert.match(workflow, /if \[ "\$state" != Shutdown \]; then xcrun simctl shutdown "\$UDID"; fi/);
-    assert.match(workflow, /test "\$state" = Shutdown \|\| \{ echo "::error::The proof's simulator did not shut down"; exit 1; \}/);
   }
 });
