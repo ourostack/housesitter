@@ -14,6 +14,8 @@ import UIKit
     public var tapped: Kind?
     /// The message it answered, until the conversation has shown it.
     public var turn: String?
+    /// Whether a Housesitter answer has appeared on this phone.
+    public private(set) var answerShown: Bool
     /// Whether the conversation is on screen, which says it better than a notification does.
     @ObservationIgnored public var talking = false
     /// Nil until iOS has said whether it may tell you.
@@ -30,13 +32,21 @@ import UIKit
     public init(sender: URL = URL(string: "https://housesitter-push.mendelow-studio.workers.dev/phones")!, store: UserDefaults = .standard) {
         self.sender = sender
         self.store = store
+        answerShown = store.bool(forKey: "notification-offer-after-answer")
         super.init()
     }
 
-    /// Asks once whether it may tell you, when you have just sent a message and so know what for. After that it is quiet.
+    /// Asks once whether it may tell you, after the person chooses the offer shown with an answer.
     public func ask() async {
         allowed = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
         await start()
+    }
+
+    /// Remembers that an answer has appeared, so the offer can wait until someone is ready.
+    public func sawAnswer() {
+        guard !answerShown else { return }
+        answerShown = true
+        store.set(true, forKey: "notification-offer-after-answer")
     }
 
     /// Every start of the app: a phone's token changes now and then.

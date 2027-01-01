@@ -17,7 +17,7 @@ settings:
 packages:
   OuroUIApple:
     url: https://github.com/ourostack/ouro-ui-apple
-    exactVersion: 1.27.0
+    exactVersion: 1.28.0
   HousesitterKit:
     path: HousesitterKit
 targets:
@@ -64,6 +64,9 @@ targets:
         product: OuroHXTesting
       - package: OuroUIApple
         product: OuroFeel
+      # Films from inside the app, for `testTheMacBesideTheHouseMovesOnToTheNext`.
+      - package: OuroUIApple
+        product: OuroFeelRecorderInjectable
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter.uitests

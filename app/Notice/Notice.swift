@@ -58,8 +58,9 @@ final class Notice: UNNotificationServiceExtension, @unchecked Sendable {
         while Date.now < until, !Task.isCancelled {
             if let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)), let record = try? JSONDecoder().decode(Record.self, from: data) {
                 if kind == "leave" {
-                    let ask = record.asks.first { $0.turn == turn } ?? record.asks.first
-                    return ask.map { Words(text: $0.text, sure: $0.turn == turn) }
+                    // One that says it is about another message is never shown for this one. An older page doesn't say.
+                    let ask = record.asks.first { turn == nil || $0.turn == turn } ?? record.asks.first { $0.turn == nil }
+                    return ask.map { Words(text: $0.text, sure: turn != nil && $0.turn == turn) }
                 }
                 let said = record.said.filter { $0.from != "me" && (turn == nil || $0.id == turn) }
                 return (said.last { $0.from != "app" } ?? said.last).map { Words(text: String(plainWords($0.text).prefix(600)), sure: $0.from != "app") }

@@ -5,14 +5,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenAmong, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -51,6 +52,7 @@ function fake(over = {}) {
     archivedScratch: (id) => (over.scratchOf || {})[id] || null,
     ghCacheOld: () => over.ghOld || [],
     size: (p) => over.sizes?.[p] ?? 2 * GIB,
+    browserSpace: () => ({ device: 1, free }),
     clonesIn: (dirs) => over.clones?.[dirs[0]] || [],
     scratch: () => over.scratchList || [],
     leakedClones: () => over.leaked || [],
@@ -496,6 +498,51 @@ test('leaked browser code-sign clones go on every pass, even above the floor, un
   const dry = fake({ freeGib: 900, leaked: [leaked[0]] });
   await pass({ dry_run: true }, dry.d);
   assert.deepEqual(dry.log.cache, []);
+});
+
+test('ordinary passes include observed browser-copy gains in returned and logged totals above the floor and while resting', async () => {
+  for (const resting of [false, true]) {
+    const dir = '/X/browser.code_sign_clone/code_sign_clone.last', gain = 64 * 1048576;
+    const f = fake({ leaked: [dir] }), rows = [];
+    let free = (resting ? 100 : 600) * GIB;
+    f.d.usage = () => ({ free });
+    f.d.browserSpace = () => ({ device: 1, free });
+    f.d.remove = (p) => { f.log.cache.push(p); free += gain; };
+    f.d.passLog = (r) => rows.push(r);
+    if (resting) Object.assign(f.log.state, { restUntil: NOW + 600000, restFree: free });
+    const r = await pass({}, f.d);
+    assert.equal(r.action, resting ? 'resting' : 'ok');
+    assert.equal(r.reclaimed.browserClones, gain);
+    assert.equal(r.reclaimedBytes, gain);
+    assert.equal(rows[0].reclaimedBytes, gain);
+    assert.equal(rows[0].after - rows[0].free, gain);
+    assert.equal(r.free, free);
+  }
+});
+
+test('near-floor lane output is reclaimed before a zero-return browser copy can consume the deadline', async () => {
+  const dir = '/X/browser.code_sign_clone/code_sign_clone.shared', target = '/lane/run/engine/target';
+  const f = fake({ freeGib: 45, leaked: [dir] }), order = [];
+  f.d.laneBuildOutputs = () => [{ dir: target, runDir: '/lane/run', alive: false }];
+  f.d.size = () => GIB;
+  f.d.browserSpace = () => ({ device: 1, free: 45 * GIB });
+  let clock = 0;
+  f.d.remove = (p) => { order.push(p); if (p === dir) clock += 150; };
+  const original = Date.now;
+  Date.now = () => clock;
+  try {
+    const r = await pass({ t: { floor: 40 * GIB, margin: 10 * GIB, passDeadline: 100 } }, f.d);
+    assert.deepEqual(order, [target, dir]);
+    assert.equal(r.reclaimed.laneBytes, GIB);
+    assert.equal(r.reclaimed.browserClones, 0);
+  } finally { Date.now = original; }
+});
+
+test('near the floor, old session files go before landed worktrees, which stay when that frees enough', async () => {
+  const f = fake({ freeGib: 45, archived: ['old'], scratchOf: { old: { id: 'old', dir: '/s/old', files: '/s/old/files' } }, landed: { '/w/landed': {} } });
+  await pass({ t: { floor: 40 * GIB, margin: 10 * GIB } }, f.d);
+  assert.deepEqual(f.log.cache, ['/s/old/files']);
+  assert.equal(f.log.landed, undefined);
 });
 
 test('Spotlight journals older than 3 days go every pass, safe mode included, each one logged, hard links counted once', async () => {
@@ -1671,6 +1718,20 @@ const withLane = (f, real, root) => {
   return root;
 };
 
+test('the shared Rust build folder is trimmed in every pass, resting and safe mode included, and a failure stops nothing', async () => {
+  const asked = [], shared = (o) => { asked.push(o); return { dir: '/pool', removed: 3, bytes: 5 * GIB, kept: 2, busy: 1 }; };
+  for (const [over, opts] of [[{ freeGib: 900 }, {}], [{ freeGib: 60 }, { t: { safeMode: true } }], [{ freeGib: 60 }, { dry_run: true }]]) {
+    const { d } = fake(over), said = [];
+    const r = await pass(opts, { ...d, trimSharedBuilds: shared }, (m) => said.push(m));
+    assert.ok(said.some((m) => /3 build\(s\) nobody used lately from the shared Rust build folder \/pool: 5\.0 GiB/.test(m)), said.join('\n'));
+    assert.equal(r.keeps['shared builds']['in use, or whether it is could not be checked'], 2);
+  }
+  assert.deepEqual(asked.map((o) => [o.quiet, o.publishedQuiet, o.dry]), [[2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, true]]);
+  const { d } = fake({ freeGib: 900 }), said = [];
+  const r = await pass({}, { ...d, trimSharedBuilds: () => { throw new Error('EIO'); } }, (m) => said.push(m));
+  assert.equal(r.action, 'ok'); assert.ok(said.some((m) => /could not trim the shared Rust build folder: EIO/.test(m)));
+});
+
 test('lane build output: a stopped run\'s nested engine/target goes near the floor, and is kept when space is plentiful', async () => {
   const { home, work, real } = await lanePool();
   const near = fake({ freeGib: 510 }); withLane(near, real);
@@ -2212,7 +2273,7 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
     agency: [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }], openFiles: ['/l/a/open.log'],
   });
   d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }];
-  d.gzipLog = (f) => { if (f === '/l/a/open.log') throw new Error('a process has it open'); log.gz.push(f); return GIB; };
+  d.gzipLogs = (files) => new Map(files.map((f) => (f === '/l/a/open.log' ? [f, { error: 'a process has it open' }] : (log.gz.push(f), [f, { saved: GIB }]))));
   d.junk = () => ['/code/junk'];
   d.openFresh = (x) => x === '/l/a/open.log';
   d.laneBuildOutputs = () => [{ dir: '/lane/engine/target', runDir: '/lane', alive: false }];
@@ -2230,24 +2291,187 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
 test('the Agency log stage takes the biggest logs first and ends at its own budget', async () => {
   const { d, log } = fake({});
   d.agencyLogs = () => [{ path: '/l/small.log', size: 1 }, { path: '/l/big.log', size: GIB }, { path: '/l/mid.log', size: 5 }];
-  d.gzipLog = (f) => { log.gz.push(f); return 1; };
-  await pass({ force: true, t: { safeMode: true } }, d);
-  assert.deepEqual(log.gz.filter((x) => x.startsWith('/l/')), ['/l/big.log', '/l/mid.log', '/l/small.log']);
-  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLog = (f) => { g.log.gz.push(f); return 1; };
+  const batches = [], gzipLogs = (files) => { batches.push(files); return new Map(files.map((f) => [f, { saved: 1 }])); };
+  d.gzipLogs = gzipLogs;
+  await pass({ force: true, t: { safeMode: true, agencyLogBatch: 2 } }, d);
+  assert.deepEqual(batches, [['/l/big.log', '/l/mid.log'], ['/l/small.log']]);
+  batches.length = 0;
+  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLogs = gzipLogs;
   await pass({ force: true, t: { safeMode: true, agencyLogBudget: -1 } }, g.d);
-  assert.deepEqual(g.log.gz.filter((x) => x.startsWith('/l/')), [], 'a spent budget leaves the rest for the next pass');
+  assert.deepEqual(batches, [], 'a spent budget leaves the rest for the next pass');
 });
 
-test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
+// Quiet logs in a made-up home, biggest first, and the paths each lsof was asked about.
+function quietLogs(count, { openAmong = realOpenAmong, ...more } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-logs-')), dir = path.join(home, '.local/agency/logs/session_1'), asked = [];
+  fs.mkdirSync(dir, { recursive: true });
+  const old = new Date(NOW - 3 * DAY);
+  const files = Array.from({ length: count }, (_, i) => {
+    const f = path.join(dir, `${String(i).padStart(3, '0')}.log`);
+    fs.writeFileSync(f, `line ${i}\n`.repeat(2000)); fs.utimesSync(f, old, old);
+    return f;
+  });
+  const deps = realDiskDeps({ home, openFresh: () => { throw new Error('one lsof per log'); }, openAmong: (list) => { asked.push(list); return openAmong(list, asked.length); }, ...more });
+  return { dir, files, asked, deps, names: () => fs.readdirSync(dir).sort(), done: () => fs.rmSync(home, { recursive: true }) };
+}
+
+test('Agency logs: a pass over many quiet logs runs lsof a handful of times, and a log opened while its batch is compressed is kept', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+  let fd = null, reads = 0;
+  const q = quietLogs(120);
+  const gzipLogs = (files, o) => q.deps.gzipLogs(files, { ...o, stop: () => { if (++reads === 60) fd = fs.openSync(q.files[7], 'r'); return o.stop(); } });
+  try {
+    const { d } = fake({});
+    Object.assign(d, { agencyLogs: q.deps.agencyLogs, gzipLogs, tidyLogs: q.deps.tidyLogs });
+    await pass({ force: true, t: { safeMode: true } }, d);
+    assert.ok(q.asked.length <= 4, `${q.asked.length} runs of lsof for 120 logs`);
+    assert.deepEqual(q.names(), q.files.map((f, i) => path.basename(f) + (i === 7 ? '' : '.gz')), 'only the opened log is as it was, with no copy beside it');
+  } finally { if (fd !== null) fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: a log that is open at the start is not compressed, and realOpenAmong knows it by another name', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(3), other = path.join(path.dirname(q.dir), 'other-name');
+  fs.linkSync(q.files[1], other);
+  const fd = fs.openSync(other, 'r');
+  try {
+    const r = q.deps.gzipLogs(q.files);
+    assert.match(r.get(q.files[1]).error, /open/);
+    assert.deepEqual(q.names(), ['000.log.gz', '001.log', '002.log.gz']);
+    assert.equal(realOpenAmong([q.files[1], path.join(q.dir, 'gone.log')]), null, 'a list lsof could not read whole gives no answer');
+  } finally { fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: when lsof gives no answer before the swap, every log of the batch stays and no copy is left', () => {
+  const q = quietLogs(3, { openAmong: (list, n) => (n === 1 ? () => false : null) });
+  const r = q.deps.gzipLogs(q.files);
+  assert.ok(q.files.every((f) => r.get(f).waiting && r.get(f).unanswered));
+  assert.deepEqual(q.names(), ['000.log', '001.log', '002.log']);
+  q.done();
+});
+
+test('Agency logs: what was compressed when time ran out is swapped in, and the rest waits', () => {
+  const q = quietLogs(3, { openAmong: () => () => false });
+  let asked = 0;
+  const r = q.deps.gzipLogs(q.files, { stop: () => ++asked > 2 });
+  assert.deepEqual(q.files.map((f) => Boolean(r.get(f).waiting)), [false, false, true]);
+  assert.deepEqual(q.names(), ['000.log.gz', '001.log.gz', '002.log']);
+  q.done();
+});
+
+test('Agency logs: a dry run asks lsof once and changes nothing', () => {
+  const q = quietLogs(3, { openAmong: () => (f) => f.endsWith('001.log') });
+  const r = q.deps.gzipLogs(q.files, { dry: true });
+  assert.deepEqual(q.files.map((f) => Boolean(r.get(f).error)), [false, true, false]);
+  assert.equal(q.asked.length, 1);
+  assert.deepEqual(q.names(), ['000.log', '001.log', '002.log']);
+  q.done();
+});
+
+test('Agency logs: a log opened just before its swap keeps what is written to it afterwards', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(4), rename = fs.renameSync;
+  let fd = null;
+  fs.renameSync = (from, to) => { if (from === q.files[2]) fd = fs.openSync(from, 'a'); return rename(from, to); };
+  syncBuiltinESMExports();
+  try {
+    assert.match(q.deps.gzipLogs(q.files).get(q.files[2]).error, /open/);
+    fs.writeSync(fd, 'late line\n');
+    assert.match(fs.readFileSync(q.files[2], 'utf8'), /late line/);
+    assert.deepEqual(q.names(), ['000.log.gz', '001.log.gz', '002.log', '003.log.gz']);
+  } finally { fs.renameSync = rename; syncBuiltinESMExports(); if (fd !== null) fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: a log rewritten during the swap by someone who has left again, or replaced by a new one, loses nothing', () => {
+  const q = quietLogs(2, { openAmong: (list, n) => {
+    if (n === 2) { fs.appendFileSync(list[0], 'late line\n'); fs.appendFileSync(list[1], 'late line\n'); fs.writeFileSync(q.files[1], 'new log\n'); }
+    return () => false;
+  } });
+  q.deps.gzipLogs(q.files);
+  assert.match(fs.readFileSync(q.files[0], 'utf8'), /line 0\n[^]*late line/);
+  assert.equal(fs.readFileSync(q.files[1], 'utf8'), 'new log\n');
+  assert.equal(q.names().length, 3);
+  assert.match(fs.readFileSync(path.join(q.dir, q.names()[1]), 'utf8'), /line 1\n[^]*late line/);
+  q.done();
+});
+
+for (const [when, n] of [['read', 1], ['swapped', 2]]) test(`Agency logs: one deleted as lsof starts, before the batch is ${when}, affects only itself`, { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(5, { openAmong: (list, asked) => { if (asked === n) fs.unlinkSync(list[1]); return realOpenAmong(list); } });
+  const fd = fs.openSync(q.files[3], 'r');
+  try {
+    const r = q.deps.gzipLogs(q.files);
+    assert.ok(![...r.values()].some((x) => x.waiting));
+    for (const i of [0, 2, 4]) assert.ok(r.get(q.files[i]).saved > 0 && fs.existsSync(`${q.files[i]}.gz`));
+    assert.ok(fs.existsSync(q.files[3]) && !fs.existsSync(`${q.files[3]}.gz`));
+    assert.equal(q.asked.length, 3);
+  } finally { fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: on a nearly full disk the copies never take the last of it, and every log that fits is still compressed', () => {
+  const MIB = 1048576, sizeOf = (f) => fs.statSync(path.join(q.dir, f)).size;
+  let disk = 0, least = Infinity;
+  const q = quietLogs(6, { openAmong: () => () => false, freeBytes: () => { const free = disk - q.names().reduce((n, f) => n + sizeOf(f), 0); least = Math.min(least, free); return free; } });
+  const old = new Date(NOW - 3 * DAY);
+  for (const [i, f] of q.files.entries()) { fs.writeFileSync(f, randomBytes(i === 5 ? 6 * MIB : MIB)); fs.utimesSync(f, old, old); }
+  disk = 11 * MIB + 5 * MIB; // 5 MiB free, for five copies of 1 MiB that must not all wait there together, and one of 6 MiB
+  const r = q.deps.gzipLogs(q.files);
+  assert.match(r.get(q.files[5]).error, /no room/);
+  assert.deepEqual(q.names(), [0, 1, 2, 3, 4].map((i) => `00${i}.log.gz`).concat('005.log'));
+  assert.ok(least >= MIB / 2, `${least} bytes were left at the worst moment`);
+  assert.ok(q.asked.length < 6);
+  q.done();
+});
+
+test('Agency logs: a pass killed at any step, twice, leaves nothing the next one does not put right', () => {
+  const text = (dir) => fs.readdirSync(dir).map((f) => zlib.gunzipSync(fs.readFileSync(path.join(dir, f))).toString());
+  // The logs of `home`, tidied and compressed by a process that is killed as it starts its nth change to a file.
+  const passKilledAt = (home, n) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import { realDiskDeps } from ${JSON.stringify(new URL('../src/disk-prune.mjs', import.meta.url).href)};
+    let left = ${n};
+    for (const op of ['writeFileSync', 'utimesSync', 'renameSync', 'linkSync', 'unlinkSync']) { const real = fs[op]; fs[op] = (...a) => { if (!--left) process.kill(process.pid, 'SIGKILL'); return real(...a); }; }
+    const d = realDiskDeps({ home: ${JSON.stringify(home)}, openAmong: () => () => false });
+    d.tidyLogs(Date.now() - 3600000); d.gzipLogs(d.agencyLogs(Date.now()).map((f) => f.path));
+  `], { encoding: 'utf8' });
+  let steps = 0;
+  for (let first = 1, killed = true; killed; first++) for (const second of [1, 2, 3, 4, 5]) {
+    const q = quietLogs(1), home = path.resolve(q.dir, '../../../..'), was = fs.readFileSync(q.files[0], 'utf8');
+    const r = passKilledAt(home, first);
+    killed = r.signal === 'SIGKILL';
+    if (killed) { steps = first; passKilledAt(home, second); } else assert.equal(r.status, 0, r.stderr);
+    passKilledAt(home, 0);
+    assert.deepEqual(q.names(), ['000.log.gz'], `killed at ${first}, then at ${second}`);
+    assert.deepEqual(text(q.dir), [was]);
+    q.done();
+    if (!killed) break;
+  }
+  assert.ok(steps >= 6, `${steps} steps`);
+});
+
+test('Agency logs: a log left aside goes back while it is still written to, and a .gz with other text stays', () => {
+  const q = quietLogs(2), [a, b] = q.files, dead = spawnSync(process.execPath, ['-e', '']).pid;
+  const mine = `${b}.${Date.now()}-${process.pid}.aside`;
+  fs.renameSync(a, `${a}.${Date.now()}-${dead}.aside`); fs.renameSync(b, mine);
+  fs.writeFileSync(`${a}.gz`, zlib.gzipSync('a newer log'));
+  fs.appendFileSync(`${q.dir}/${q.names()[0]}`, 'late line\n');
+  q.deps.tidyLogs(Date.now() - 3600000);
+  assert.ok(fs.existsSync(mine), 'a running pass keeps its own');
+  assert.equal(zlib.gunzipSync(fs.readFileSync(`${a}.gz`)).toString(), 'a newer log');
+  const back = q.names().filter((f) => /^000\..*\.log$/.test(f));
+  assert.equal(back.length, 1);
+  assert.match(fs.readFileSync(path.join(q.dir, back[0]), 'utf8'), /line 0\n[^]*late line/);
+  q.deps.tidyLogs(Date.now() + 1000);
+  assert.ok(fs.existsSync(b) && !fs.existsSync(mine), 'after an hour its number no longer protects it');
+  q.done();
+});
+
+test('Agency logs, on real files: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-logs-'));
   const sd = path.join(h, '.local/agency/logs/session_1'); fs.mkdirSync(sd, { recursive: true });
   const old = new Date(NOW - 3 * DAY), f = path.join(sd, 'a.log');
   fs.writeFileSync(f, 'line\n'.repeat(5000), { mode: 0o640 }); fs.utimesSync(f, old, old);
   fs.writeFileSync(path.join(sd, 'new.log'), 'x'); fs.writeFileSync(path.join(sd, 'keep.txt'), 'y'); fs.utimesSync(path.join(sd, 'keep.txt'), old, old);
-  const d = realDiskDeps({ home: h, openFresh: () => false });
+  const d = realDiskDeps({ home: h, openAmong: () => () => false });
   const found = d.agencyLogs(NOW - DAY);
   assert.deepEqual(found.map((x) => x.path), [f]);
-  d.gzipLog(f);
+  d.gzipLogs([f]);
   assert.equal(fs.existsSync(f), false);
   assert.equal(fs.statSync(`${f}.gz`).mtimeMs, old.getTime());
   assert.equal(fs.statSync(`${f}.gz`).mode & 0o777, 0o640);
@@ -2255,39 +2479,28 @@ test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byt
   fs.rmSync(h, { recursive: true });
 });
 
-test('safeMode fails closed when no fresh lsof is available, and gzipLog never overwrites a .gz or a log that changed', () => {
-  const { d, log } = fake({});
-  d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }];
-  d.gzipLog = (f) => { if (!d.openFresh) throw new Error('no fresh scan'); log.gz.push(f); return GIB; };
-  return pass({ force: true, t: { safeMode: true } }, d).then(() => {
-    assert.deepEqual(log.gz, [], 'no openFresh: counted as open');
-    const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-gz-'));
-    const f = path.join(h, 'a.log'); fs.writeFileSync(f, 'data\n'.repeat(100));
-    fs.writeFileSync(`${f}.gz`, 'other');
-    const rd = realDiskDeps({ home: h, openFresh: () => false });
-    assert.throws(() => rd.gzipLog(f), /already exists/);
-    assert.equal(fs.readFileSync(`${f}.gz`, 'utf8'), 'other');
-    assert.ok(fs.existsSync(f));
-    fs.rmSync(h, { recursive: true });
-  });
+test('Agency logs: a .gz that is already there is never overwritten', () => {
+  const q = quietLogs(1, { openAmong: () => () => false }), gz = `${q.files[0]}.gz`;
+  fs.writeFileSync(gz, 'other');
+  assert.match(q.deps.gzipLogs(q.files).get(q.files[0]).error, /already exists/);
+  assert.equal(fs.readFileSync(gz, 'utf8'), 'other');
+  assert.deepEqual(q.names(), ['000.log', '000.log.gz']);
+  assert.equal(q.asked.length, 0, 'and lsof is not asked about it');
+  q.done();
 });
 
-test('safeMode leaves gh cache alone; realOpenFresh fails closed; gzipLog keeps a log that changed during the open scan', async () => {
+test('safeMode leaves gh cache alone; realOpenFresh fails closed; an Agency log is kept when it changed while its batch was compressed', async () => {
   const { d, log } = fake({ ghOld: [{ path: '/h/.cache/gh/00/x', size: GIB }] });
   await pass({ force: true, t: { safeMode: true } }, d);
   assert.ok(!log.cache.includes('/h/.cache/gh/00/x'));
   assert.equal(realOpenFresh('/definitely/not/there'), false, 'a gone path is not open');
-  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-race-'));
-  const f = path.join(h, 'a.log'); fs.writeFileSync(f, 'data\n'.repeat(100));
-  let calls = 0;
-  const rd = realDiskDeps({ home: h, openFresh: () => { if (++calls === 2) fs.appendFileSync(f, 'late write\n'); return false; } });
-  assert.throws(() => rd.gzipLog(f), /changed while compressing/);
-  assert.ok(fs.existsSync(f) && !fs.existsSync(`${f}.gz`) && fs.readdirSync(h).length === 1, 'log kept, no gz, no temp left');
-  assert.match(fs.readFileSync(f, 'utf8'), /late write/);
-  const rd2 = realDiskDeps({ home: h, openFresh: () => true });
-  assert.throws(() => rd2.gzipLog(f), /open/);
-  assert.ok(fs.existsSync(f));
-  fs.rmSync(h, { recursive: true });
+  const q = quietLogs(2, { openAmong: () => () => false });
+  let reads = 0;
+  const r = q.deps.gzipLogs(q.files, { stop: () => { if (++reads === 2) fs.appendFileSync(q.files[0], 'late write\n'); return false; } });
+  assert.match(r.get(q.files[0]).error, /changed while compressing/);
+  assert.deepEqual(q.names(), ['000.log', '001.log.gz'], 'log kept, no gz, no temp left');
+  assert.match(fs.readFileSync(q.files[0], 'utf8'), /line 0\n[^]*late write/);
+  q.done();
 });
 
 test('realOpenFresh counts a path it cannot stat (permission denied) as open', { skip: process.getuid?.() === 0 }, () => {
@@ -2510,6 +2723,7 @@ test('the daily breakdown can measure a previously stalled cache when macOS hold
   const b = breakdown({ stalled: ['Caches/five'] }, DP.breakdownBudget);
   assert.equal(b.roots.caches, 14 * 1048576);
   assert.equal(b.stalled, undefined);
+  assert.equal(b.measurementReasons, undefined);
 });
 
 test('the daily row names missing cache sizes, keeps measured siblings and compares only complete totals', async (t) => {
@@ -2526,6 +2740,7 @@ test('the daily row names missing cache sizes, keeps measured siblings and compa
   await pass({ t: { growRow: 1 } }, f.d);
   assert.equal(rows[0].breakdown.why, 'daily');
   assert.deepEqual(rows[0].breakdown.stalled, ['Caches/five']);
+  assert.deepEqual(rows[0].breakdown.measurementReasons, [{ name: 'Caches/five', reason: 'unreadable' }]);
   assert.deepEqual(rows[0].breakdown.grew, []);
   const partial = f.log.state.breakdown;
   assert.equal(partial.roots.caches, 9 * 1048576);
@@ -2539,11 +2754,15 @@ test('the daily row names missing cache sizes, keeps measured siblings and compa
 test('a cache walk that times out within the remaining budget cannot report an empty cache', (t) => {
   const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (name, timeout) => {
     assert.ok(timeout > 0 && timeout <= 5000);
-    return { status: null, signal: 'SIGKILL', stdout: `0\t${name}\n` };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: `0\t${name}\n` };
   });
   const b = breakdown(undefined, 5000);
   assert.deepEqual(b.stalled, ['Caches/slow']);
   assert.deepEqual(b.unmeasured, ['caches']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
   assert.equal('caches' in b.roots, false);
 });
 
@@ -2554,24 +2773,92 @@ test('a cache the walk never reached keeps its full allowance next time', (t) =>
   });
   const skipped = breakdown(undefined, 0);
   assert.equal(skipped.stalled, undefined);
-  assert.ok(skipped.unmeasured.includes('caches'));
+  assert.deepEqual(skipped.unmeasured, ['Caches/late', 'caches']);
+  assert.deepEqual(skipped.measurementReasons, [
+    { name: 'Caches/late', reason: 'skipped' },
+    { name: 'caches', reason: 'skipped' },
+  ]);
   assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
 });
 
-test('a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
-  const folders = ['code', 'Library/Caches/partial', '.copilot/session-state/abc'];
+test('a breakdown preserves each reason when a cache or session total has multiple failures', (t) => {
+  const folders = ['Library/Caches/a', 'Library/Caches/b', '.copilot/session-state/a', '.copilot/session-state/b'];
+  const breakdown = breakdownFixture(t, folders, (name) => {
+    if (name === 'a') return { status: 1, stdout: '' };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: '' };
+  });
+  const b = breakdown();
+  for (const name of ['sessions', 'caches']) {
+    assert.deepEqual(b.measurementReasons.filter((entry) => entry.name === name).map((entry) => entry.reason).sort(), ['timed_out', 'unreadable']);
+  }
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'caches']);
+});
+
+test('a du killed for an unknown reason or unable to start is not reported as a timeout or unreadable folder', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/a', 'Library/Caches/b'], (name) => name === 'a'
+    ? { status: null, signal: 'SIGKILL', stdout: '' }
+    : { status: null, error: Object.assign(new Error('cannot start'), { code: 'ENOENT' }), stdout: null });
+  const b = breakdown();
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/a', reason: 'unknown' },
+    { name: 'Caches/b', reason: 'unknown' },
+    { name: 'caches', reason: 'unknown' },
+  ]);
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['caches']);
+});
+
+test('a real breakdown distinguishes a locked cache, a skipped walk and a fully read cache', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-locked-'));
+  const caches = path.join(home, 'Library', 'Caches'), locked = path.join(caches, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.mkdirSync(path.join(caches, 'readable'));
+  fs.writeFileSync(path.join(locked, 'file'), 'x');
+  fs.writeFileSync(path.join(caches, 'readable', 'file'), 'x');
+  fs.chmodSync(locked, 0);
+  try {
+    const breakdown = realDiskDeps({ home, state: path.join(home, '.state') }).breakdown;
+    const skipped = breakdown(undefined, 0);
+    assert.deepEqual(skipped.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')).map((entry) => entry.reason), ['skipped', 'skipped']);
+    const measured = breakdown(undefined, DP.breakdownBudget);
+    assert.deepEqual(measured.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')), [{ name: 'Caches/locked', reason: 'unreadable' }]);
+    assert.ok(measured.unmeasured.includes('Caches/locked'));
+    assert.ok(measured.roots.caches > 0);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a subprocess actually cut off by the walk deadline is attributed to timeout', { skip: !fs.existsSync('/bin/sleep') }, (t) => {
+  const run = childProcess.spawnSync;
+  const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (_name, timeout) =>
+    run('/bin/sleep', ['10'], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' }));
+  const b = breakdown(undefined, 3000);
+  assert.deepEqual(b.stalled, ['Caches/slow']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
+});
+
+test('a locked cache with a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
+  const folders = ['code', 'Library/Caches/locked', '.copilot/session-state/abc'];
   let partial = true;
   const breakdown = breakdownFixture(t, folders, (name) => ({
     status: partial ? 1 : 0, stdout: `${partial ? 1024 : 5120}\t${name}\n`,
   }));
   const b = breakdown({ roots: { code: 5 * 1048576, caches: 5 * 1048576, sessions: 5 * 1048576 }, sessionSizes: { abc: 5 * 1048576 } });
-  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/partial']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/locked']);
+  assert.ok(b.measurementReasons.some((entry) => entry.name === 'Caches/locked' && entry.reason === 'unreadable'));
   assert.equal(b.stalled, undefined);
   assert.equal(b.roots.caches, 1048576);
   assert.ok(b.top.every((x) => x.grew === 0));
   partial = false;
   const next = breakdown(b);
   assert.equal(next.sessionSizes.abc, 5 * 1048576);
+  assert.equal(next.measurementReasons, undefined);
   assert.ok(next.top.every((x) => x.grew === 0));
 });
 
@@ -2902,7 +3189,7 @@ test('build-sweep reports allocated Colima data without counting it as freed, ev
   assert.equal(action, 'swept');
   assert.deepEqual(preview, { ...row, action: 'preview' });
   assert.deepEqual(rows, [row]);
-  assert.deepEqual(writes.map((w) => w.at), [NOW]);
+  assert.deepEqual(writes.map((w) => w.at).filter(Boolean), [NOW]); assert.equal(writes.at(-1).at, NOW);
   assert.deepEqual(probes, [`${dir}/datadisk`, `${dir}/datadisk`]);
   assert.doesNotMatch(JSON.stringify([rows, lines]), /private-test|fixture/);
 });
@@ -2964,7 +3251,7 @@ test('build-sweep records retained space with its own installed job and no clean
   assert.deepEqual(probes, [`${dir}/datadisk`]);
   assert.equal(rows[0].freed, 0);
   assert.deepEqual(rows[0].removed, []);
-  assert.deepEqual(writes.map((w) => w.at), [NOW]);
+  assert.deepEqual(writes.map((w) => w.at).filter(Boolean), [NOW]); assert.equal(writes.at(-1).at, NOW);
   assert.doesNotMatch(JSON.stringify(rows), /private-test|plist|fixture/);
 });
 
@@ -2996,7 +3283,7 @@ test('build-sweep keeps previous cleanup and its log when a Colima probe is deni
   };
   const r = await buildSweep({ if_due: true }, d, (s) => lines.push(s));
   assert.deepEqual(removed, [cache]);
-  assert.deepEqual(writes.map((w) => w.at), [NOW]);
+  assert.deepEqual(writes.map((w) => w.at).filter(Boolean), [NOW]); assert.equal(writes.at(-1).at, NOW);
   assert.equal(rows[0].freed, GIB);
   assert.deepEqual(rows[0].colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
   assert.doesNotMatch(JSON.stringify([r, lines, rows]), /private-test/);

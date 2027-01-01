@@ -29,7 +29,7 @@
     "llms.txt"
   ],
   "dependencies": {
-    "@ouro.bot/hackamore": "github:ourostack/hackamore#v0.1.505",
+    "@ouro.bot/hackamore": "github:ourostack/hackamore#v0.1.514",
     "@ouro.bot/shepherd": "github:ourostack/shepherd#v0.22.62"
   },
   "engines": {

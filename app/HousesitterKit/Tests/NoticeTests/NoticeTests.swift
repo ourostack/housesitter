@@ -53,7 +53,7 @@ private final class Answers: URLProtocol {
 @Test @MainActor func anAnswerNotificationReadsAsPlainWords() async throws {
     try #require(URLProtocol.registerClass(Answers.self))
     defer { URLProtocol.unregisterClass(Answers.self) }
-    for (kind, turn, expected, silent) in Answer.cases.map({ ("answer", $0.id, $0.expected, false) }) + [("leave", "a", "Restart the Mac", false), ("answer", "long", "It was stopped before it finished.", true), ("leave", "a", "Open the garage", true)] {
+    for (kind, turn, expected, silent) in Answer.cases.map({ ("answer", $0.id, $0.expected, false) }) + [("leave", "a", "Restart the Mac", false), ("answer", "long", "It was stopped before it finished.", true), ("leave", "a", "Answered you.", true)] {
         Answers.silent = silent
         let began = Date.now
         let content = UNMutableNotificationContent()
@@ -64,7 +64,8 @@ private final class Answers: URLProtocol {
         let body: String = await withCheckedContinuation { continuation in
             notice.didReceive(request) { continuation.resume(returning: $0.body) }
         }
-        #expect(body == expected && -began.timeIntervalSinceNow < 15, "\(turn)")
+        // What the other KVM asks leave for is about another message, so the plain words stay.
+        #expect(body == expected && -began.timeIntervalSinceNow < (kind == "leave" && silent ? 25 : 15), "\(turn)")
     }
     Answers.silent = false
     let both = Told.kvms

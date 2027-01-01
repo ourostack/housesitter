@@ -4,6 +4,34 @@
 
 `<mac>` is the Mac's name in the config, its hostname or its tailnet name: `studio`, `adas-mac-studio` and `adas-mac-studio.<tailnet>.ts.net` are one Mac. The hostname is the entry's `watch.by` in the config: always the Mac's own hostname, never another Mac's.
 
+**A Mac's KVM can close macOS's box "Your system has run out of application memory".** Set `"memory_dialog_close_via_kvm": true` on that Mac's entry in its own config. It is off by default, and only `true` turns it on. The Mac's memory job uses it only where nothing may use Accessibility, only on the Mac it runs on, and presses only that box's round close button.
+
+It checks the box twice before the KVM gets any input, and again after each move of the pointer. The pointer first goes to a place in the box's title bar and then to the button, and macOS has to see it at both: that shows that this try's input reaches the Mac, also when an earlier try left the pointer on the button. It presses only when:
+
+- the login window has exactly one box open, in the same place each time, and nothing covers its close button;
+- the KVM's live picture is exactly as large as the Mac's screen, and shows the box's English words and a round button there;
+- macOS says that the pointer is on the button and that a press there reaches this box, within the last 3 seconds;
+- macOS says that the left mouse button is up, and no earlier press is still on its way;
+- the KVM doesn't say that its mouse is offline or busy;
+- the setting is still on.
+
+The press goes out once, on a connection to the KVM that is already open, and only while those 3 seconds last. It isn't sent while an earlier press is on file, or once the memory job that asked for it has ended. Another press needs a full new check.
+
+After a press, Housesitter tells the KVM to let go of the button until macOS has counted the press and says that the button is up. It does so for two minutes, and then once at every look, about every minute, also when the box is gone, the setting is off or the job was started again. Until then it neither moves the pointer nor presses, and the Mac's agent and the fleet page are told that the button may be down. A memory job listed in `launchd_disabled` still does this, and `housesitter hold` leaves it loaded, if it is, until the press is over or an attempt has ended without one. If the KVM is taken out of the config, Housesitter can't let go, and the warning ends once macOS says that the button is up and the press has landed or is more than 10 minutes old.
+
+Otherwise the box stays, and it tries again after five minutes. The latest reason is in `boxes[].why` in `memory.json`, and the one message to the Mac's agent has the first. It counts as closed once the box is gone from the list of windows and those of Orca, BlueBubbles, Messages and GitHub Copilot that ran before it still run. When one of them ended after the press, the message and the fleet page name it, whether the box is gone or not, and Housesitter doesn't press that box through the KVM again. While a press can still land, each look checks this again for about 10 minutes, so what a late press closed or ended is told too. What was seen to end well before a late press arrived is not put down to it. The apps are read before an attempt and after it, so an app that is named may also have ended by itself just before the press, and the message says so. When what a press did wasn't read within those 10 minutes, as on a Mac that slept, the message says so, and that box isn't pressed through the KVM again. A press that lands after the last look of those 10 minutes is the exception: when that look was in their last 3 minutes, nobody is told, and an open box can be pressed again. For a day after a press through the KVM, nothing says that no app was quit. It needs the KVM's own API (an `endpoints` entry that answers): the GitHub outbox can't move and press apart. When the KVM's own picture fails with an HTTP 5xx error, as on a GL-RM1PE at 2560x1440, the picture comes from the sitter on the KVM, which has to be current. Every move and press is in the action log, written before it is sent.
+
+**A small gap remains.** A press that the KVM has accepted has no expiry. If the KVM's USB stalls at that moment, the press can reach the Mac late, at the place where the box was, whatever is there by then.
+
+The button can also stay down for a while, and then a move of the pointer drags:
+
+- A press that arrives after the first two minutes holds the button until the next look, about a minute.
+- A press that arrives more than 10 minutes after it was sent is no longer watched for, so nothing lets it go.
+- While the KVM can't be reached or its USB stalls, nothing can let go. Housesitter keeps trying.
+- When the memory job is removed or unloaded, nothing lets go any more. `--uninstall` and `--uninstall-recovery` try once and say so if the button may stay down. Unloading it by hand with `launchctl` does neither. One click through the KVM lets go of the button.
+- A late press can also hit an app that Housesitter doesn't read. Only Orca, BlueBubbles, Messages and GitHub Copilot are read, so what happens to another app, or after those 10 minutes, isn't reported.
+- Someone else's click on the Mac while a press is on its way is counted as that press, which ends the letting go early.
+
 ```text
 housesitter demo                         the real evening it was built for, replayed (no hardware)
 housesitter demo night                   one bad night, rehearsed: a panic, a freeze, a changed password
@@ -12,7 +40,7 @@ housesitter adopt <mac> --address <ip>   set up a new KVM next to <mac>: three c
     [--this-mac] [--outbox] [--dry-run] [--fake]
                                          also update an existing older Housesitter plugin; leave its agent running.
                                          A plugin failure returns nonzero but does not block sitter startup or hardening.
-housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account|<name>> [--kvm] [--fake]
+housesitter secret <mac> <mac-password|kvm-admin|outbox-token|ntfy-token|apple-account|second-login|<name>> [--kvm] [--fake]
                                          store a secret (read from stdin, no echo) in this Mac's Keychain; any <name> of
                                          lower-case letters, digits and dashes (like setup-password) is housesitter/<mac>-<name>.
                                          --kvm also seals it on the KVM over SSH stdin (with nothing on stdin, the Keychain's
@@ -86,12 +114,14 @@ housesitter learn-prompt <mac> --i-see-the-field --filevault  teach FileVault du
 housesitter learn-prompt <mac> --i-see-the-field  teach the lock screen (see Password lessons below)
 housesitter learn-prompt <mac> --i-see-the-field --grid <x> <y>  the login window's list of users: x y is your
                                          account's tile, as fractions of the screen (0.48 0.87)
+housesitter learn-prompt <mac> --i-see-the-field --switch-to <second|agent> [<menu x> <menu y> <person x> <person y>]
+                                         a screen on the way to a second login and back (see Keep a second login open below)
 housesitter power-cycle <mac> --attended  you have looked: skip the frozen-desktop check (never the budgets)
 
 housesitter ls <mac>                     the Mac as state + the actions available now (Ouro Reins)
 housesitter do <mac> <action> ['<json>'] run one; refusals: action-unavailable, input-invalid, action-failed
 housesitter forget <mac> --yes           wipe the secrets from the KVM and stop the sitter
-housesitter peer send <text> [--re <id>] [--as <sender>] [--op root-key|seal-secret|signin] [--now]
+housesitter peer send <text> --why <reason> [--re <id>] [--as <sender>] [--op root-key|seal-secret|signin] [--now]
                                          Ouroboros to Housesitter, the agent on the KVM: free text through a secret gist,
                                          sent at once (only GitHub's rate limit can make it wait)
 housesitter peer authorize <mac> [--by <you>] [--ops root-key,seal-secret,signin] [--quote "<your words>"]
@@ -117,7 +147,7 @@ housesitter restart-copilot --heartbeat [--dry-run]   one probe of the app with 
                                          quits the app (SIGTERM, then SIGKILL to exact pids), relaunches it, resumes the working
                                          sessions and tells the agent once. A crash report and no app is relaunched the same way;
                                          a gap of 5+ minutes between its own runs is the Mac stopping, recorded with its cause
-                                         it also counts waiting sign-ins and prompts on the screen, and tells the agent once what keeps opening them
+                                         it also counts waiting sign-ins and tells the agent once what keeps opening them, and tells it once about each prompt up for 5 minutes
                                          turns: for each resumed session, did it take a turn, is it erroring, is it stuck busy; asks
                                          again once, and tells the agent by name only about what stays broken; --status shows it
 housesitter restart-copilot --os-updates [--now] [--window 2-5] [--dry-run]   one pass for a pending macOS update and for what Company Portal says is wrong with this Mac (no admin rights here):
@@ -132,7 +162,7 @@ housesitter restart-copilot --install-recovery [--mac <mac>] [--dry-run]   write
                                          caffeinate that keeps the Mac awake; --mac also installs that Mac's apple-account agent; --uninstall-recovery removes them;
                                          name jobs to install or remove only those: --install-recovery --calendar-jobs
 housesitter restart-copilot --calendar-jobs [--dry-run]   once per login, start what login should have started and did not, and tell this Mac's agent
-                                         what still is not right; on a Mac without the heartbeat, look for piled-up sign-ins and prompts;
+                                         what still is not right; on a Mac without the heartbeat, look for piled-up sign-ins and prompts up for 5 minutes;
                                          then check for missed calendar runs and overdue interval jobs;
                                          installed by --install-recovery at login and every 5 min. Output mtime is a proxy, not proof of a run.
 housesitter restart-copilot --cancel --why "<who asked and why>"   call off a foreground or detached restart. Before Quit, tell the sessions to carry on only if the original app is still running
@@ -154,13 +184,16 @@ housesitter deploy housesitter|shepherd [--ref <tag|branch|sha>] [--clone <dir>]
                                          No lock: safe to run twice. Never git pull in a live clone
                                          --install looks for a newer release every hour; for shepherd it also adds Shepherd's
                                          own job, which a Mac that updates housesitter this way gets by itself
+housesitter close-prompt <id> <read> --why "<who asked>" [--dry-run]   press the only button of a macOS box on this Mac, without a KVM. restart-copilot --status --json
+                                         gives the command as `close`, for a box with one button and nothing to fill in or choose. Refused once
+                                         the box says anything else, or while somebody is using this Mac
 housesitter steer [--repair] [--list] [--no-sessions] [--peer <device name>] [--install|--uninstall]   can another computer see and drive this Mac's
                                          agent sessions through Agency Hub? The daemon connected, tracking every session and under launchd; this Mac's
                                          device and live sessions readable in Hub's service; whether new sessions start with Remote control on.
                                          --repair puts the daemon back under launchd with track-all; --list shows the sessions as Hub reads them;
                                          --peer says whether this Mac can read another Mac's device (the laptop's view of the mini);
                                          --install loads bot.ouro.housesitter.steer (every 2 min, no model turns); exit 1 when something is wrong
-housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped, or while it takes its time to stop; it fails if the same process is still there on the next hourly run
+housesitter hold [--dry-run] [--json] [--quiet] [--why "<reason>"]   disable and unload the jobs listed under launchd_disabled in config, even idle timers; --dry-run checks and previews without changes; --quiet prints only changes and errors; bot.ouro.housesitter.hold runs it hourly (installed by --install-recovery); exit 1 if an action fails or a job cannot be verified disabled and unloaded; an Apple job that macOS won't unload passes once it is disabled and seen stopped, or while it takes its time to stop; it fails if the same process is still there on the next hourly run; the memory job passes while it stays on to let go of the KVM's mouse button, and a later run turns it off
 housesitter laptop-arrival <mac> [--config <file>] [--dry-run] [--status] [--install|--uninstall]   when a Mac that was away is back online, bring it up to
                                          date and tell the agent once: update and restart its Copilot app (sessions saved and resumed), unload the jobs
                                          this Mac took over, verify its Hub daemon; every step checks first, so a second run changes nothing
@@ -185,5 +218,30 @@ From three frames it keeps only drawn text: pixels brighter than what is on both
 macOS can hide the password field until a key is pressed, and Shift is not enough: where the taught hint is in its place and the field is not, the sitter presses Backspace, which shows the field and types nothing, and looks again. It presses that key on no other screen, and types the password only once the field shows.
 
 Lessons from before 0.3.32 are still read. One learned from marked rectangles can hold bits of the wallpaper, and one learned from bright pixels can hold the avatar: teach those screens again. A new lesson replaces the bright-pixel ones for its screen. The watch-only SSH key can't teach.
+
+## Keep a second login open
+
+Two people can use one Mac: the agent works in its login while yours stays open behind it. A restart closes yours. With this on, the sitter opens it again after a restart, then brings the agent's desktop back to the front. It's off until you name the second login, and it's tested only against a pretend Mac so far ([what's verified](../README.md#whats-verified)).
+
+**It acts once per restart, and only on screens you taught it.** It waits until the agent's desktop is in front and nobody has touched the Mac for a minute. It picks the second person in the user menu, types their password once, and comes back the same way with the agent's password. A login you close yourself stays closed until the next restart. A password that didn't open the login is never typed again; store it again, and it's used after the next restart. If both logins aren't open in the end, or it's still waiting after half an hour, you get a message with the step that failed and what to run.
+
+**It opens nothing in the second login and reads nothing there.** From the moment it leaves the agent's desktop until it sees it again, it takes no screenshot for anybody and refuses clicks and keys. If it can't come back, that stays so until somebody switches back to the agent's login at the Mac, or the Mac restarts.
+
+Set it up with the second person there, because it needs their password and shows their desktop. You click and type at the Mac itself, or through the KVM's own web page.
+
+1. In both logins, show Fast User Switching in the menu bar as each person's name (System Settings > Menu Bar). The sitter tells the logins apart by those names. Give both logins the same display resolution, because it learns pictures of one size.
+2. On the computer you run Housesitter from, add `"second_login": "<their short name>"` to the Mac's entry in `~/.config/housesitter/config.json`, and run `housesitter adopt <mac>`. `whoami` in their login prints the short name.
+3. Store their password: `housesitter secret <mac> second-login --kvm`. They type it; it isn't shown, and only the KVM keeps it.
+4. Teach the four screens in this order. Run `housesitter screenshot <mac>` before each command, and give each position as a fraction of the picture from its top left: in a picture 1280 wide, 1165 across is `0.91`.
+   - On the agent's desktop, click its name in the menu bar so the menu is open: `housesitter learn-prompt <mac> --i-see-the-field --switch-to second <menu x> <menu y> <person x> <person y>`, with the middle of the name in the menu bar, then the middle of the second person's name in the open menu. The sitter closes the menu.
+   - Open the menu again and pick the second person. At their empty password field: `housesitter learn-prompt <mac> --i-see-the-field --switch-to second`
+   - They log in and open the menu on their desktop: the same command with `--switch-to agent` and the four positions, now with the agent's name in the open menu.
+   - They open the menu again and pick the agent. At the agent's empty password field: `housesitter learn-prompt <mac> --i-see-the-field --switch-to agent`
+5. If you haven't taught the list of users yet, press Escape there and teach it with the agent's tile: `housesitter learn-prompt <mac> --i-see-the-field --grid <x> <y>`. A refused password can end on that list.
+6. Log the agent in. On that Mac, in the agent's login, run `housesitter watch-kvm <mac> --install` with an up-to-date Housesitter ([what that needs](../README.md#who-watches-the-kvm)). Its check-in says which logins are open. If another computer runs this Mac's watch too, `housesitter doctor <mac>` says which one the sitter goes by.
+
+Give the check-in three minutes, then run `housesitter doctor <mac>`. It names whatever is still missing, and says "both logins are open" when nothing is. Then restart the Mac once and watch its own screen without touching the mouse or keyboard: the second login should open and the agent's desktop come back within a few minutes.
+
+To turn it off, set `"second_login": null` and run `housesitter adopt <mac>`. The KVM then deletes their password and the four lessons. If their desktop is in front at that moment, pictures and input stay refused until it no longer is.
 
 Add `--json` to any command for machine output. `version --json` returns `{"version":"..."}` and `tailnet-policy --json` returns `{"policy":"..."}`, with the full policy text. The config file is `~/.config/housesitter/config.json`, or `$HOUSESITTER_CONFIG`.

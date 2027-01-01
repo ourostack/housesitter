@@ -16,8 +16,13 @@ const repo = process.env.GITHUB_REPOSITORY;
 /** Can this change alter the app on a phone? */
 export const inApp = (path) => /^app\//.test(path) && !/^app\/(UITests\/|HousesitterKit\/Tests\/|ship\.sh$)|\.(md|mjs)$/.test(path);
 
+/** The workflow whose runs on main hold the app's jobs. testflight.yml starts when it finishes. */
+export const TESTED_BY = "ci.yml";
+/** Did Ouro Feel pass on the Duo in this run? CI passes without it when a push changes nothing in the app. */
+export const duoPassed = (jobs) => jobs.some((j) => / on iPhone Duo/.test(j.name) && j.conclusion === "success");
+
 /**
- * The newest commit whose own App run passed, Ouro Feel on the Duo included, when its app differs from the last build that went out.
+ * The newest commit whose own CI run passed, Ouro Feel on the Duo included, when its app differs from the last build that went out.
  * commits: main's, newest first. passed(sha): did it? changed(a, b): the paths that differ. tries: { sha, state } of every attempt, newest first.
  */
 export function choose({ commits, passed, changed, tries }) {
@@ -62,8 +67,8 @@ async function until(what, ask) {
 const does = {
   pick() {
     const commits = run("git", ["rev-list", "--first-parent", "-n", "300", "HEAD"]).split("\n");
-    const green = new Map(gh(`repos/${repo}/actions/workflows/app.yml/runs?branch=main&event=push&status=success&per_page=50`).workflow_runs.map((r) => [r.head_sha, r.id]));
-    const passed = (sha) => green.has(sha) && gh(`repos/${repo}/actions/runs/${green.get(sha)}/jobs?per_page=100`).jobs.some((j) => / on iPhone Duo/.test(j.name) && j.conclusion === "success");
+    const green = new Map(gh(`repos/${repo}/actions/workflows/${TESTED_BY}/runs?branch=main&event=push&status=success&per_page=50`).workflow_runs.map((r) => [r.head_sha, r.id]));
+    const passed = (sha) => green.has(sha) && duoPassed(gh(`repos/${repo}/actions/runs/${green.get(sha)}/jobs?per_page=100`).jobs);
     const changed = (a, b) => run("git", ["diff", "--name-only", "--no-renames", a, b]).split("\n");
     const { sha = "", why } = choose({ commits, passed, changed, tries: attempts() });
     // The title is what the list of waits goes by: ourostack/.github tools/waiting/waiting.mjs.
