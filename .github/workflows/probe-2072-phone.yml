@@ -66,25 +66,57 @@ jobs:
         working-directory: release/app
         run: |
           set -o pipefail
-          python3 ../../fixture/scripts/page-sample.py 4173 > "$RUNNER_TEMP/2072-phone/fixture.log" 2>&1 & fixture_pid=$!
-          echo "Owned fictional fixture PID=$fixture_pid deadline=job timeout" | tee "$RUNNER_TEMP/2072-phone/processes.txt"
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name == "iPhone 17 Pro")][0].udid')
-          test -n "$phone" && test "$phone" != null
-          xcrun simctl list devices available -j | jq --arg phone "$phone" '.devices[][] | select(.udid == $phone)' >> "$RUNNER_TEMP/2072-phone/identity.txt"
+          phone=""
+          fixture_pid=""
+          echo "Owned disposable setup; deadline=job timeout" > "$RUNNER_TEMP/2072-phone/processes.txt"
           cleanup() {
-            if ps -p "$fixture_pid" -o command= | grep -Fq "fixture/scripts/page-sample.py"; then
-              kill "$fixture_pid"
-              wait "$fixture_pid" 2>/dev/null || true
-            fi
-            if ps -p "$fixture_pid" >/dev/null; then
-              echo "cleanup_pending fictional fixture PID=$fixture_pid" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+            if [ -n "$fixture_pid" ]; then
+              if ps -p "$fixture_pid" -o command= | grep -Fq "fixture/scripts/page-sample.py"; then
+                if kill "$fixture_pid"; then
+                  if wait "$fixture_pid"; then fixture_exit=0; else fixture_exit=$?; fi
+                  echo "Fictional fixture wait exit=$fixture_exit" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+                else
+                  echo "cleanup_pending fictional fixture kill PID=$fixture_pid" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+                fi
+              fi
+              if ps -p "$fixture_pid" >/dev/null; then
+                echo "cleanup_pending fictional fixture PID=$fixture_pid" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+              else
+                echo "Fictional fixture exited" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+              fi
             else
-              echo "Fictional fixture exited" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+              echo "Fictional fixture not started" >> "$RUNNER_TEMP/2072-phone/processes.txt"
             fi
-            xcrun simctl shutdown "$phone" && echo "Disposable simulator shut down" >> "$RUNNER_TEMP/2072-phone/processes.txt" ||
-              echo "cleanup_pending simulator=$phone" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+            if [ -n "$phone" ]; then
+              if xcrun simctl list devices available -j | jq -e --arg phone "$phone" '.devices[][] | select(.udid == $phone and .state == "Shutdown")' >/dev/null; then
+                echo "Disposable simulator already shut down" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+              else
+                xcrun simctl shutdown "$phone" && echo "Disposable simulator shut down" >> "$RUNNER_TEMP/2072-phone/processes.txt" ||
+                  echo "cleanup_pending simulator=$phone" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+              fi
+            else
+              echo "No disposable simulator selected" >> "$RUNNER_TEMP/2072-phone/processes.txt"
+            fi
           }
           trap cleanup EXIT
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/2072-phone/stock-devices.json"
+          xcrun simctl list runtimes -j > "$RUNNER_TEMP/2072-phone/stock-runtimes.json"
+          xcrun simctl list devicetypes -j > "$RUNNER_TEMP/2072-phone/stock-device-types.json"
+          phone=$(jq -r '[.devices[][] | select(.name == "iPhone 17 Pro")][0].udid' "$RUNNER_TEMP/2072-phone/stock-devices.json")
+          if [ -z "$phone" ] || [ "$phone" = null ]; then
+            phone=""
+            device_type=$(jq -r '[.devicetypes[] | select(.name == "iPhone 17 Pro")][0].identifier' "$RUNNER_TEMP/2072-phone/stock-device-types.json")
+            runtime=$(jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier' "$RUNNER_TEMP/2072-phone/stock-runtimes.json")
+            if [ -z "$device_type" ] || [ "$device_type" = null ] || [ -z "$runtime" ] || [ "$runtime" = null ]; then
+              echo "No stock iPhone 17 Pro device type and available iOS runtime; no native walk possible" | tee "$RUNNER_TEMP/2072-phone/setup-error.txt"
+              exit 1
+            fi
+            phone=$(xcrun simctl create "Independent release first use" "$device_type" "$runtime" 2> "$RUNNER_TEMP/2072-phone/simulator-create-error.log")
+            echo "Created one disposable stock iPhone 17 Pro with runtime=$runtime" >> "$RUNNER_TEMP/2072-phone/identity.txt"
+          fi
+          xcrun simctl list devices available -j | jq --arg phone "$phone" '.devices[][] | select(.udid == $phone)' >> "$RUNNER_TEMP/2072-phone/identity.txt"
+          python3 ../../fixture/scripts/page-sample.py 4173 > "$RUNNER_TEMP/2072-phone/fixture.log" 2>&1 & fixture_pid=$!
+          echo "Owned fictional fixture PID=$fixture_pid deadline=job timeout" >> "$RUNNER_TEMP/2072-phone/processes.txt"
           for _ in $(seq 60); do
             curl -fsS http://127.0.0.1:4173/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs.json" &&
               curl -fsS http://127.0.0.1:4193/api/macs > "$RUNNER_TEMP/2072-phone/fixture-macs-4193.json" && break
