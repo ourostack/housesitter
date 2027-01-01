@@ -373,10 +373,90 @@ test('standing prompts are reported independently without inventing a shared cau
   assert.doesNotMatch(m.sent.join('\n'), /Problem Reporter|prompts are piling up/);
 });
 
-test('short-lived replacement prompts do not create a second pile delivery path', async () => {
+test('three brief appearances get one informational repeat report, not individual notices', async () => {
   const m = mac({ log: 'securityd[1] displaying keychain prompt for /Applications/Azure VPN Client.app/Contents/PlugIns/MacTunnelExtension.appex(43844)' });
   for (let i = 0; i < 8; i += 1) { m.windows = i % 2 ? [] : [win(100 + i, 'SecurityAgent')]; await m.pass(i * 3); }
-  assert.equal(m.sent.length, 0, 'none stood long enough to need the recipient');
+  assert.equal(m.sent.length, 1);
+  assert.match(m.sent[0], /3 appearances.*password or keychain prompt/);
+  assert.match(m.sent[0], /not evidence of a shared cause/);
+  assert.match(m.sent[0], /Before this turn ends, pass this on/);
+  assert.doesNotMatch(m.sent[0], /Azure VPN|press|This is yours to fix/);
+});
+
+test('three crash reports in an hour or standing together get one notice', async () => {
+  for (const together of [false, true]) {
+    const m = mac();
+    for (let i = 0; i < 3; i += 1) {
+      m.windows = together ? [win(1, 'Problem Reporter'), win(2, 'Problem Reporter'), win(3, 'Problem Reporter')] : [win(i + 1, 'Problem Reporter')];
+      await m.pass(i * 4);
+    }
+    await m.pass(20);
+    assert.equal(m.sent.length, 1);
+    assert.match(m.sent[0], /3 appearances.*crash report window/);
+  }
+});
+
+test('repeat reports do not re-report an individual or their own members five minutes later', async () => {
+  const m = mac({ windows: [win(1, 'SecurityAgent')] });
+  await m.pass(0); await m.pass(5);
+  assert.equal(m.sent.length, 1);
+  m.windows.push(win(2, 'SecurityAgent'), win(3, 'SecurityAgent'));
+  await m.pass(7); await m.pass(12); await m.pass(20);
+  assert.equal(m.sent.length, 2);
+  assert.match(m.sent[1], /2 not previously reported/);
+  const together = mac({ windows: [win(1, 'SecurityAgent'), win(2, 'SecurityAgent'), win(3, 'SecurityAgent')] });
+  await together.pass(0); await together.pass(5); await together.pass(10);
+  assert.equal(together.sent.length, 1);
+});
+
+test('a repeat kind resets only after a full quiet day, including across restarted passes', async () => {
+  const m = mac();
+  const burst = async (at, first) => {
+    m.windows = [win(first, 'Problem Reporter'), win(first + 1, 'Problem Reporter'), win(first + 2, 'Problem Reporter')];
+    await m.pass(at);
+    m.windows = []; await m.pass(at + 2);
+  };
+  await burst(0, 1);
+  await burst(23 * 60, 4);
+  await burst(46 * 60, 7);
+  assert.equal(m.sent.length, 1, 'each appearance restarts the quiet period');
+  await m.pass(71 * 60);
+  await burst(72 * 60, 10);
+  assert.equal(m.sent.length, 2);
+});
+
+test('two appearances and mixed kinds do not trigger repeat reports', async () => {
+  const m = mac();
+  for (let i = 0; i < 4; i += 1) {
+    m.windows = i % 2 ? [] : [win(i + 1, 'Problem Reporter'), win(i + 11, 'SecurityAgent')];
+    await m.pass(i * 3);
+  }
+  assert.equal(m.sent.length, 0);
+});
+
+test('a failed repeat report retries as one report, not as individual prompts', async () => {
+  const m = mac({ told: false, windows: [win(1, 'SecurityAgent'), win(2, 'SecurityAgent'), win(3, 'SecurityAgent')] });
+  await m.pass(0); await m.pass(2);
+  assert.equal(m.sent.length, 1);
+  m.told = true;
+  await m.pass(5); await m.pass(10);
+  assert.equal(m.sent.length, 2);
+  assert.equal(m.sent[0], m.sent[1]);
+});
+
+test('a hold counts brief crash appearances without sending and reports them once released', async () => {
+  for (const release of [6.5, 70]) {
+    const m = mac();
+    for (let i = 0; i < 3; i += 1) {
+      m.windows = [win(i + 1, 'Problem Reporter')];
+      await m.pass(i * 2, { hold: true });
+    }
+    m.windows = []; await m.pass(6, { hold: true });
+    assert.equal(m.sent.length, 0);
+    await m.pass(release);
+    assert.equal(m.sent.length, 1);
+    assert.match(m.sent[0], /3 appearances.*crash report window/);
+  }
 });
 
 test('when the windows cannot be read, sign-ins are still counted', async () => {
