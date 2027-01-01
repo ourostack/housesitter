@@ -168,6 +168,8 @@ test('the way back puts the old engine on again, and the new one can no longer s
   fs.writeFileSync(path.join(m.bundle, 'state/ouro.db'), 'his');
   fs.writeFileSync(path.join(m.bundle, 'agent.json'), 'new');
   fs.writeFileSync(path.join(m.ouro, 'agent.json.before-v2'), 'old');
+  const meta = path.join(m.bundle, 'bundle-meta.json');
+  fs.writeFileSync(meta, '{"engine": "rust-v2", "previousEngine": null, "bundleSchemaVersion": 3, "migrations": {"arcV1Import": {"importer_version": 1}}}');
   fs.copyFileSync(path.join(SCRIPTS, 'S99ouro-v2'), path.join(m.init, 'S99ouro-v2'));
   for (const s of ['S99ouro', 'S99housesitter-watch']) fs.writeFileSync(path.join(m.init, s), `#!/bin/sh\necho "${s} $1" >>${m.data}/asked\necho "ouro running"\n`, { mode: 0o755 });
   fs.chmodSync(path.join(m.init, 'S99ouro-v2'), 0o755);
@@ -180,6 +182,7 @@ test('the way back puts the old engine on again, and the new one can no longer s
   assert.deepEqual([fs.existsSync(path.join(m.init, 'S99ouro-v2')), fs.existsSync(path.join(m.bundle, 'state/ouro.db'))], [false, false]);
   assert.equal(fs.readdirSync(path.join(m.bundle, 'state')).filter((f) => f.startsWith('ouro.db.v2-')).length, 1, 'what he did meanwhile is kept');
   assert.ok(m.asked().includes('S99ouro start'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(meta, 'utf8')), { bundleSchemaVersion: 3 }, 'the old engine hands nothing to an agent marked as ouro-v2\'s');
 });
 
 test('a move that was cut off is finished by running it again, and keeps the settings the old engine had', () => {
