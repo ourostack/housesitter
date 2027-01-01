@@ -1,6 +1,8 @@
 name: App
 # The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
 on:
+  # An explicit proof runs only on a standard hosted Mac; normal CI keeps its existing device coverage.
+  workflow_dispatch:
   # Required CI calls the whole workflow for app-affecting PRs, main pushes and merge groups.
   workflow_call:
     outputs:
@@ -13,8 +15,11 @@ concurrency:
   group: app-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  ideas-proof:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ideas-native.yml
   evidence:
-    if: always()
+    if: always() && github.event_name != 'workflow_dispatch'
     needs: [app, duo, feel]
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -32,6 +37,7 @@ jobs:
           UI_FEEL_EVIDENCE: ${{ needs.feel.outputs.passed }}
         run: node scripts/app-ci.mjs ui
   app:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -44,6 +50,8 @@ jobs:
       - name: Test the app
         working-directory: app
         run: |
+          node ../scripts/ideas-sample.mjs > "$RUNNER_TEMP/ideas-sample.log" 2>&1 & ideas=$!
+          trap 'kill "$ideas" 2>/dev/null || true; wait "$ideas" 2>/dev/null || true' EXIT
           python3 ../scripts/page-sample.py 4173 &
           node ../scripts/off-network-sample.mjs &
           xcodegen -q
@@ -127,6 +135,7 @@ jobs:
         with: { name: app-pictures, path: "${{ runner.temp }}/pictures" }
   # Two jobs, because one often runs out of time: its tests get about 46 minutes, and these take about that long.
   duo:
+    if: github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -144,6 +153,7 @@ jobs:
         cd app && xcodegen -q
   # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
   feel:
+    if: github.event_name != 'workflow_dispatch'
     permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:

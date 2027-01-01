@@ -30,6 +30,10 @@ targets:
       - package: HousesitterKit
       - package: OuroUIApple
         product: OuroHX
+      - package: OuroUIApple
+        product: OuroIdeas
+      - package: OuroUIApple
+        product: OuroIdeasService
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: bot.ouro.housesitter

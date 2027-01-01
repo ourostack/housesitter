@@ -1,6 +1,7 @@
 import CoreMotion
 import HousesitterKit
 import OuroHX
+import OuroIdeas
 import SwiftUI
 
 /// The house: every Mac a window, and Housesitter to ask.
@@ -14,10 +15,12 @@ struct HomeView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(Screens.self) private var screens
+    @Environment(Ideas.self) private var ideas
     @State private var path: [Mac.ID] = []
     @State private var asking: Asking?
     @State private var atDesk = false
     @State private var atAsked = false
+    @State private var atIdeas = false
     /// Where you are in what you asked for. Here, because folding an iPhone Duo builds its sheet again.
     @State private var askedPath: [String] = []
     @State private var askedAbout: Asking?
@@ -39,6 +42,7 @@ struct HomeView: View {
                 .ouroFoldSheet(isPresented: $atAsked, closeLabel: nil) { AskedView(path: $askedPath, asking: $askedAbout) }
                 .onChange(of: atAsked) { if !atAsked { (askedPath, askedAbout) = ([], nil) } }
                 .ouroFoldSheet(isPresented: $atDesk, closeLabel: nil) { DeskView() }
+                .ouroFoldSheet(isPresented: $atIdeas, closeLabel: nil) { IdeaBoard(ideas: ideas) }
         }
         .environment(\.sun, sun.dimmed(dark))
         // Trouble is never dressed up.
@@ -106,7 +110,7 @@ struct HomeView: View {
                     }
                 } else {
                     NavigationStack(path: $path) {
-                        Group { if fleet.macs.isEmpty, !fleet.hasOffNetworkReports, fleet.wantedTrouble == nil { Arrival() } else { front { path.append($0) } } }
+                        Group { if fleet.macs.isEmpty, !fleet.hasOffNetworkReports, fleet.wantedTrouble == nil { Arrival(ideas: ideas) { atIdeas = true } } else { front { path.append($0) } } }
                             .toolbarVisibility(.hidden, for: .navigationBar)
                             .navigationDestination(for: Mac.ID.self) { id in
                                 PushedPage {
@@ -139,7 +143,7 @@ struct HomeView: View {
     /// Goes where a tapped notification points, once it is known who to talk to. You let go of a Mac first.
     private func follow() {
         guard let tapped = alerts.tapped else { return }
-        (atDesk, atAsked) = (false, false)
+        (atDesk, atAsked, atIdeas) = (false, false, false)
         if tapped == .mac { (asking, path) = (nil, []) } else {
             guard let sitter = fleet.sitter else { return }
             if asking == nil { asking = Asking(sitter: sitter) }
@@ -164,6 +168,7 @@ struct HomeView: View {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if alerts.allowed != false { desk }
+                    IdeasRow(ideas) { atIdeas = true }.accessibilityIdentifier("home.ideas")
                 }
             }
             .frame(maxWidth: .infinity)
@@ -496,6 +501,8 @@ private struct Sill: View {
 
 /// Until the first Mac is found, which takes nothing from you but Tailscale being on.
 private struct Arrival: View {
+    let ideas: Ideas
+    let openIdeas: () -> Void
     @Environment(Fleet.self) private var fleet
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
@@ -511,6 +518,7 @@ private struct Arrival: View {
                         Text(more).foregroundStyle(Paint(scheme).soft)
                     }
                     if fleet.tailscaleOff { OuroButton("Open Tailscale", fullWidth: true, action: tailscale) }
+                    IdeasRow(ideas, openBoard: openIdeas).accessibilityIdentifier("home.ideas")
                 }
             }
             .frame(maxWidth: .infinity).padding(.bottom, 40)
