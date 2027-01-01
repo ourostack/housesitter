@@ -2,8 +2,9 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import subprocess
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -65,6 +66,43 @@ class PairedProbeTests(unittest.TestCase):
         result = probe.recorded_pid_exit(file, "fixture_child_pid", identity, json_record=True)
         self.assertFalse(result["exited"])
         identity.assert_not_called()
+
+    def test_streamed_readiness_and_pid_markers_are_recorded_by_the_runner(self):
+        child = Mock()
+        child.stdout.fileno.return_value = 1
+        child.args = ["synthetic-fixture"]
+        selector = Mock()
+        selector.__enter__ = Mock(return_value=selector)
+        selector.__exit__ = Mock(return_value=False)
+        selector.get_map.side_effect = [True, True, True, False]
+        selector.select.return_value = [(SimpleNamespace(fileobj=child.stdout), 1)]
+        chunks = [b"# PROBE_COMMAND_REA", b'DY\n# PROBE_FIXTURE_PID {"pid":42}\n# pass 1\n', b""]
+        with patch.object(probe.selectors, "DefaultSelector", return_value=selector), \
+                patch.object(probe.os, "read", side_effect=chunks), \
+                patch.object(Path, "write_text", autospec=True) as write:
+            text = probe.capture_case(child, "synthetic-arm")
+        self.assertIn("# pass 1", text)
+        self.assertEqual([c.args[0].name for c in write.call_args_list],
+                         ["synthetic-arm.command-ready", "synthetic-arm.fixture-pid.json"])
+        self.assertEqual(write.call_args_list[1].args[1], '{"pid": 42}')
+        child.wait.assert_called_once()
+
+    def test_malformed_marker_after_valid_pid_is_rejected(self):
+        for invalid in [b"{}", b"[]", b"true", b"not-json", b'{"pid":true}']:
+            with self.subTest(marker=invalid):
+                child = Mock()
+                child.args = ["synthetic-fixture"]
+                selector = Mock()
+                selector.__enter__ = Mock(return_value=selector)
+                selector.__exit__ = Mock(return_value=False)
+                selector.get_map.return_value = True
+                selector.select.return_value = [(SimpleNamespace(fileobj=child.stdout), 1)]
+                text = b'# PROBE_COMMAND_READY\n# PROBE_FIXTURE_PID {"pid":42}\n# PROBE_FIXTURE_PID ' + invalid + b"\n"
+                with patch.object(probe.selectors, "DefaultSelector", return_value=selector), \
+                        patch.object(probe.os, "read", return_value=text), \
+                        patch.object(Path, "write_text"):
+                    with self.assertRaises(ValueError):
+                        probe.capture_case(child, "synthetic-arm")
 
 
 if __name__ == "__main__":

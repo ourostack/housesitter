@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -32,6 +33,55 @@ def safe_text(text):
     return text[:8000]
 
 
+def capture_case(child, output, timeout=35):
+    deadline = time.monotonic() + timeout
+    captured, pending = bytearray(), bytearray()
+    ready, pid_seen = False, False
+
+    def observe(line):
+        nonlocal ready, pid_seen
+        message = line[2:] if line.startswith(b"# ") else line
+        if message.startswith(b"PROBE_COMMAND_READY"):
+            if ready or message != b"PROBE_COMMAND_READY":
+                raise ValueError("The selected fixture reported invalid or duplicate readiness")
+            Path(output + ".command-ready").write_text("ready")
+            ready = True
+        if message.startswith(b"PROBE_FIXTURE_PID"):
+            marker, _, payload = message.partition(b" ")
+            if marker != b"PROBE_FIXTURE_PID":
+                raise ValueError("The selected fixture reported an invalid PID marker")
+            record = json.loads(payload)
+            pid = record.get("pid") if isinstance(record, dict) else None
+            if pid_seen or type(pid) is not int or pid <= 0:
+                raise ValueError("The selected fixture did not report one valid child PID")
+            Path(output + ".fixture-pid.json").write_text(json.dumps({"pid": pid}))
+            pid_seen = True
+
+    with selectors.DefaultSelector() as selector:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(child.args, timeout, output=bytes(captured))
+            for key, _ in selector.select(timeout=min(remaining, 0.1)):
+                chunk = os.read(key.fileobj.fileno(), 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                captured.extend(chunk)
+                if len(captured) > 2 * 1024 * 1024:
+                    raise RuntimeError("The selected synthetic case exceeded its 2-MiB output limit")
+                pending.extend(chunk)
+                while b"\n" in pending:
+                    line, _, rest = pending.partition(b"\n")
+                    observe(bytes(line).rstrip(b"\r"))
+                    pending[:] = rest
+        if pending:
+            observe(bytes(pending).rstrip(b"\r"))
+        child.wait(timeout=max(0.001, deadline - time.monotonic()))
+    return bytes(captured).decode("utf-8", errors="replace")
+
+
 def worker():
     output, name, file, pattern, gate, triggered = sys.argv[2:]
     Path(output + ".worker-pid").write_text(str(os.getpid()))
@@ -48,25 +98,26 @@ def worker():
     command = [os.environ["PROBE_NODE"], "--test", "--test-timeout=30000",
                "--test-name-pattern=" + pattern, "test/" + file + ".test.mjs"]
     try:
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              env={**os.environ, "PROBE_PID_FILE": output + ".fixture-pid.json",
-                                   "PROBE_COMMAND_READY": output + ".command-ready",
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env={**os.environ, "PROBE_RECORD_PID": "1",
+                                   "PROBE_COMMAND_READY": "1",
                                    "PROBE_COMMAND_GATE": gate + ".command"}) as child:
             Path(output + ".pid").write_text(str(child.pid))
             try:
-                text, _ = child.communicate(timeout=35)
+                text = capture_case(child, output)
                 code = child.returncode
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError) as error:
                 child.kill()
-                text, _ = child.communicate(timeout=5)
-                text += "\nThe synthetic stand-in exceeded its 35-second deadline"
-                code = 124
+                tail, _ = child.communicate(timeout=5)
+                text = ((getattr(error, "output", None) or b"") + tail).decode("utf-8", errors="replace")
+                text += "\n" + safe_text(error)
+                code = 124 if isinstance(error, subprocess.TimeoutExpired) else 125
     except subprocess.TimeoutExpired as error:
         captured = error.stdout or ""
         text = captured.decode(errors="replace") if isinstance(captured, bytes) else captured
         text += "\nThe synthetic stand-in exceeded its bounded deadline"
         code = 124
-    except OSError as error:
+    except (OSError, ValueError, RuntimeError) as error:
         text = safe_text(error)
         code = 125
     end = time.monotonic()

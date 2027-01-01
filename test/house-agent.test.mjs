@@ -328,7 +328,7 @@ function mac(t, fleet, configFields = {}) {
       encoding: 'utf8', timeout: made.backlogFile ? 20000 : 60000, maxBuffer: made.backlogFile ? 16 * 1024 * 1024 : undefined, env: { ...process.env, HOME: dir, USERPROFILE: dir, HOUSESITTER_CONFIG: fleet ? config : undefined, HOUSESITTER_OURO: ouro, XPC_SERVICE_NAME: job ? LABEL : '0', SEEN: seen, MADE_UP: JSON.stringify({ ...made, launchd }), NO_COLOR: '1' },
     });
     const commandEnd = Number(process.hrtime.bigint()) / 1e9;
-    if (made.backlogFile && process.env.PROBE_PID_FILE) fs.writeFileSync(process.env.PROBE_PID_FILE, JSON.stringify({ pid: r.pid }));
+    if (made.backlogFile && process.env.PROBE_RECORD_PID === '1') console.log('PROBE_FIXTURE_PID ' + JSON.stringify({ pid: r.pid }));
     const all = fs.readFileSync(seen, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     return { ...r, all, commandStart, commandEnd, barrierSeconds, said: all.filter((x) => x.here).map(({ here }) => here.gone ? 'gone' : `ready=${here.ready}`), tags: all.filter((x) => x.here).map(({ here }) => here.agent) };
   };

@@ -5,7 +5,7 @@ export function commandBarrier() {
   if (!ready && !gate) return 0;
   if (!ready || !gate) throw new Error('The command barrier needs both owned file paths');
   const start = Number(process.hrtime.bigint()) / 1e9;
-  fs.writeFileSync(ready, 'ready');
+  console.log('PROBE_COMMAND_READY');
   const wait = new Int32Array(new SharedArrayBuffer(4));
   while (!fs.existsSync(gate)) {
     if (Number(process.hrtime.bigint()) / 1e9 - start >= 20) throw new Error('The command barrier exceeded its 20-second deadline');
