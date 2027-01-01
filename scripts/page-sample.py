@@ -9,6 +9,7 @@ import importlib.util
 import itertools
 import json
 import os
+from pathlib import Path
 import re
 import socketserver
 import struct
@@ -17,8 +18,27 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+native_results = os.environ.get("HOUSESITTER_FIXTURE_RESULTS")
+native_context = None
+if native_results:
+    fields = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_SHA")
+    native_context = {field: os.environ.get(field, "") for field in fields}
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not all(native_context.values()):
+        raise ValueError("Native fixture lifetime requires a complete GitHub-hosted job identity.")
+    native_results = Path(native_results).resolve()
+    native_results.relative_to(Path(os.environ["RUNNER_TEMP"]).resolve())
+    native_uid = str(uuid.UUID(os.environ["UDID"]))
+    native_limit = int(os.environ["HOUSESITTER_FIXTURE_SECONDS"])
+    if native_limit <= 0:
+        raise ValueError("Native fixture lifetime must have a positive deadline.")
+    native_began, native_clock = time.time(), time.monotonic()
+    print("Native fixture started: " + json.dumps({
+        "context": native_context, "udid": native_uid, "pid": os.getpid(),
+        "started_at": native_began, "deadline": native_began + native_limit,
+    }), file=sys.stderr, flush=True)
 spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
 page = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(page)
@@ -31,7 +51,10 @@ page.Handler.from_app = lambda self: self.headers.get("Origin", "").startswith("
 config = json.loads(args.pop(args.index("--config") + 1)) if "--config" in args else {}
 
 now = int(time.time() * 1000)
-wait_sample = json.loads(subprocess.check_output(["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True))
+wait_sample = json.loads(subprocess.check_output(
+    ["node", os.path.join(ROOT, "scripts", "asked-waits-sample.mjs")], text=True,
+    timeout=max(0.01, native_limit - time.monotonic() + native_clock) if native_context else None,
+))
 ago = lambda minutes: now - minutes * 60000
 for name, value in {
     "state.json": {"plug_feeds": "studio-plug", "ledger": [
@@ -281,7 +304,10 @@ def existing_macs():
     """The windows a pair of already-installed Macs get, not names chosen by the test."""
     sample = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sample)
-    records = subprocess.check_output(["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")], timeout=50)  # inside the minute Ouro check waits, so the log names it
+    records = subprocess.check_output(
+        ["node", os.path.join(ROOT, "test", "fixtures", "existing-macs.mjs")],
+        timeout=min(50, max(0.01, native_limit - time.monotonic() + native_clock)) if native_context else 50,
+    )
     for line in records.splitlines():
         body = json.loads(line)
         sample.HOME = tempfile.mkdtemp(prefix="existing-mac-")
@@ -409,4 +435,34 @@ page.Handler.do_GET = get
 
 server = page.serve(int(args[0]) if args and args[0].isdigit() else 4173)
 print("http://127.0.0.1:%d" % server.server_address[1], flush=True)
-server.serve_forever()
+native_finished = {}
+if native_context:
+    def finish_native_fixture():
+        try:
+            while time.monotonic() - native_clock < native_limit:
+                indexes = sorted(native_results.glob("**/native-metadata/index.json"))
+                if indexes:
+                    index = json.loads(indexes[0].read_text())
+                    if not isinstance(index, dict) or not isinstance(index.get("bundle"), str) or not index["bundle"] or not isinstance(index.get("cases"), list):
+                        raise ValueError("Native fixture received a malformed native result index.")
+                    native_finished.update(status="stopped", metadata=str(indexes[0]), reason="native tests exported")
+                    return
+                time.sleep(0.2)
+            raise TimeoutError("Native fixture reached its deadline without exported test results.")
+        except (OSError, ValueError, TimeoutError) as error:
+            native_finished.update(status="failed", error=str(error))
+        finally:
+            server.shutdown()
+
+    threading.Thread(target=finish_native_fixture, daemon=True).start()
+try:
+    server.serve_forever()
+finally:
+    server.server_close()
+if native_context:
+    print("Native fixture: " + json.dumps({
+        **native_finished, "context": native_context, "udid": native_uid, "pid": os.getpid(),
+        "started_at": native_began, "completed_at": time.time(),
+    }), file=sys.stderr, flush=True)
+    if native_finished["status"] != "stopped":
+        raise RuntimeError(native_finished["error"])
