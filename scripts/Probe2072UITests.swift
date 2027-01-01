@@ -44,11 +44,20 @@ import XCTest
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 40))
         for _ in 0..<8 where !item.isHittable || (ask.exists && item.frame.midY >= ask.frame.minY) {
-            app.swipeUp()
+            dragAboveAsk(item)
         }
         XCTAssertTrue(item.isHittable)
         if ask.exists { XCTAssertLessThan(item.frame.midY, ask.frame.minY) }
         item.tap()
+    }
+
+    private func dragAboveAsk(_ item: XCUIElement) {
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        let window = app.windows.firstMatch
+        let from = ask.frame.minY - 20
+        let distance = min(max(item.frame.midY - ask.frame.minY / 2, 120), from - 60)
+        let finger = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: item.frame.midX - window.frame.minX, dy: from - window.frame.minY))
+        finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .default, thenHoldForDuration: 0.3)
     }
 
     private func garage() -> XCUIElement {
@@ -63,7 +72,8 @@ import XCTest
         capture("2072-empty-house-first-window")
         _ = text("3 Macs need a look", timeout: 5)
         let empty = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Housesitter")).firstMatch
-        for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        for _ in 0..<8 where !empty.isHittable || empty.frame.midY >= ask.frame.minY { dragAboveAsk(empty) }
         capture("2072-empty-house-last-row")
         XCTAssertTrue(empty.exists)
         XCTAssertTrue(empty.label.localizedCaseInsensitiveContains("no Mac yet"))
@@ -85,7 +95,7 @@ import XCTest
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 40))
         capture("2072-largest-first-window")
-        for _ in 0..<8 where !frozen.isHittable || frozen.frame.maxY > ask.frame.minY { app.swipeUp() }
+        for _ in 0..<8 where !frozen.isHittable || frozen.frame.maxY > ask.frame.minY { dragAboveAsk(frozen) }
         capture("2072-largest-readable-status")
         XCTAssertTrue(frozen.isHittable)
         XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY)
