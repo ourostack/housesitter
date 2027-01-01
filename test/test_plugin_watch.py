@@ -461,6 +461,20 @@ class OnV2(PluginCase):
         self.assertEqual(self.w.tick()["agent"]["pending"], 1)
         self.assertEqual(self.turns(), ["peer-0000aa13"])
 
+    def test_a_takeover_whose_wake_failed_is_tried_again_though_he_read_the_inbox(self):
+        self.message("0000aa15", host="studio")
+        self.w.tick()
+        peer.inbox()
+        del self.up["studio-kvm"]
+        self.v2.refuse = 503
+        self.now += 61
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.v2.refuse = None
+        self.v2.asked.clear()
+        self.now += 31
+        self.assertEqual(self.w.tick()["peer_left"], {})
+        self.assertEqual(self.turns(), ["peer-0000aa15"])
+
     def test_a_message_he_read_himself_wakes_him_no_second_time(self):
         self.message("0000aa14")
         peer.inbox()

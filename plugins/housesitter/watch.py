@@ -311,6 +311,8 @@ class Watcher:
                 woken.append(m["id"])
             else:
                 missed = True
+                if looked:
+                    left[m["id"]] = 1  # still one he took over, and due for another look at once
         peer.write_json(self.woken_path, woken[-WOKEN_MAX:])
         # A wake that failed is tried again next time, and so is a message left to another strand, until it has been answered.
         st["peer_left"] = left
