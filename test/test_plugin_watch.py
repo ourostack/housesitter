@@ -428,6 +428,60 @@ class OnV2(PluginCase):
         self.w.tick()
         self.assertEqual(self.turns(), [])
 
+    def test_what_another_strand_answered_never_counts_as_waiting_here(self):
+        self.message("0000aa09", host="studio")
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+        self.put_message(OUT, "20261231T100000Z-0000bb09.json", {"v": 1, "id": "0000bb09", "at": peer.iso(self.now), "from": "housesitter@studio-kvm", "text": "Fine.", "re": "0000aa09"})
+        self.now += 61
+        self.w.tick()
+        self.now += 61
+        self.message("0000aa10", host="studio")  # the inbox changes, with the answered one still in it
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+
+    def answer(self, mid):
+        self.put_message(OUT, "20261231T100000Z-%s.json" % mid[::-1], {"v": 1, "id": mid[::-1], "at": peer.iso(self.now), "from": "housesitter@studio-kvm", "text": "Fine.", "re": mid})
+
+    def test_one_waiting_here_is_cleared_by_another_strands_answer_with_the_inbox_unchanged(self):
+        self.message("0000aa11")
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.now += 31
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.answer("0000aa11")
+        self.now += 31
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+
+    def test_reading_the_inbox_here_takes_nothing_over_and_drops_nothing(self):
+        self.message("0000aa13", host="studio")
+        self.w.tick()
+        peer.inbox()
+        self.now += 31
+        self.assertEqual(self.w.tick()["agent"]["pending"], 0)
+        del self.up["studio-kvm"]  # its KVM went quiet before it answered
+        self.now += 61
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.assertEqual(self.turns(), ["peer-0000aa13"])
+
+    def test_a_takeover_whose_wake_failed_is_tried_again_though_he_read_the_inbox(self):
+        self.message("0000aa15", host="studio")
+        self.w.tick()
+        peer.inbox()
+        del self.up["studio-kvm"]
+        self.v2.refuse = 503
+        self.now += 61
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.v2.refuse = None
+        self.v2.asked.clear()
+        self.now += 31
+        self.assertEqual(self.w.tick()["peer_left"], {})
+        self.assertEqual(self.turns(), ["peer-0000aa15"])
+
+    def test_a_message_he_read_himself_wakes_him_no_second_time(self):
+        self.message("0000aa14")
+        peer.inbox()
+        self.w.tick()
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.assertEqual(self.turns(), [])
+
     def test_while_it_cannot_tell_who_is_up_a_message_is_kept_not_dropped(self):
         up, self.up = self.up, {}
         self.message("0000aa08", host="studio", age=watch.LEFT_SEC + 5)

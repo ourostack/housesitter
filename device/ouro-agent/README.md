@@ -15,7 +15,7 @@ These are the files [docs/agent-setup.md](../../docs/agent-setup.md) puts on the
 | `S99ouro-v2` | `/etc/init.d/` | Starts, stops and looks after the agent on ouro-v2: `keep`, every minute, starts it again when it has ended and updates it once a day |
 | `way-back.sh` | `/userdata/ouro/kit/` | Back to the old engine, or off a KVM he was new on |
 | `get-ouro-v2.py` | `/userdata/ouro/kit/` | The newest ouro-v2 for this KVM, checked against GitHub's own digest |
-| `agent-json-v2.py` | `/userdata/ouro/kit/` | What ouro-v2 needs in his agent.json |
+| `agent-json-v2.py` | `/userdata/ouro/kit/` | What ouro-v2 needs in his agent.json, and the engine's own heartbeat and review left off |
 | `keep-talk.py` | `/userdata/ouro/kit/` | Brings along what was said in the app |
 | `boot-start.sh` | `/userdata/ouro/bin/`, root crontab `* * * * *` | When `/userdata` has under 64 MB free, clears logs over 1 MB, largest first, until 128 MB is free (never the sitter's or the watcher's logs, or an agent's session history); keeps `watch.log` to 4 MB plus one older copy; once a day, deletes compile cache nothing has read for 20 days; starts the sitter if it's down; once per boot, starts the agent's daemon, watcher and sampler |
 | `publish-agent-status.py` | `/userdata/ouro/bin/`, root crontab `7 * * * *` | Reports process presence, Telegram state and the sitter's reply check in `housesitter.agent.json` once an hour. The sitter reads process presence from `agent-processes.json` for up to 75 minutes. |

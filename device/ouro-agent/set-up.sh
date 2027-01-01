@@ -122,7 +122,8 @@ for f in S99housesitter-samples S99housesitter-watch S99ouro-v2; do cp "$KIT/$f"
 crontab -l 2>/dev/null | grep -q boot-start.sh || { crontab -l 2>/dev/null; echo "* * * * * $D/bin/boot-start.sh # Housesitter: the agent, its watcher and its memory samples"; } | crontab -
 "$INIT/S99ouro-v2" start
 n=0
-until ouro-v2 status --bundle "$B" --json 2>/dev/null | grep -q '"can_answer":true'; do
+# Until his first turn ouro-v2 says null for can_answer, which is fine: his model answered above.
+until ouro-v2 status --bundle "$B" --json 2>/dev/null | python3 -c 'import json,sys; d = json.load(sys.stdin)["data"]; sys.exit(not d["ready"] or d["can_answer"] is False)' 2>/dev/null; do
   n=$((n + 1)); [ $n -lt 60 ] || stop "he started and can't answer: ouro-v2 status --bundle $B. To put the old engine back: sh $KIT/way-back.sh --anyway"
   sleep 2
 done
