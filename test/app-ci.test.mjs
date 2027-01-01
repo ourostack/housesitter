@@ -189,7 +189,7 @@ test('required ci includes the whole App workflow without a second PR or main ru
 test('native app retries reuse one build and the midnight movie uses the tested phone and products', () => {
   const app = readFileSync(new URL('../.github/workflows/app.yml', import.meta.url), 'utf8');
   assert.equal((app.match(/xcodebuild build-for-testing/g) ?? []).length, 1);
-  assert.match(app, /build-for-testing[\s\S]*xcrun simctl boot "\$phone"[\s\S]*tests\(\)/);
+  assert.match(app, /build-for-testing[\s\S]*ci-simulator\.py" start[\s\S]*tests\(\)/);
   assert.match(app, /xcodebuild test-without-building[\s\S]*-derivedDataPath "\$RUNNER_TEMP\/app-build" -parallel-testing-enabled NO/);
   assert.match(app, /tests second \$failed/);
   assert.match(app, /echo "\$phone" > "\$RUNNER_TEMP\/app\/phone"/);
@@ -208,7 +208,7 @@ test('native app retries reuse one build and the midnight movie uses the tested 
 test('off-network proof builds before booting and retains both native cases and all producer evidence', () => {
   const proof = readFileSync(new URL('../.github/workflows/off-network.yml', import.meta.url), 'utf8');
   assert.equal((proof.match(/xcodebuild build-for-testing/g) ?? []).length, 1);
-  assert.match(proof, /build-for-testing[\s\S]*simctl boot "\$phone"[\s\S]*test-without-building/);
+  assert.match(proof, /build-for-testing[\s\S]*ci-simulator\.py" start[\s\S]*test-without-building/);
   assert.equal((proof.match(/-derivedDataPath "\$RUNNER_TEMP\/off-network-build"/g) ?? []).length, 2);
   assert.match(proof, /-parallel-testing-enabled NO/);
   assert.match(proof, /-only-testing:HousesitterUITests\/OffNetworkTests/);
@@ -217,5 +217,16 @@ test('off-network proof builds before booting and retains both native cases and 
   assert.match(proof, /name: synthetic-off-network-evidence\s+compression-level: 0/);
   for (const path of ['off-network.xcresult', 'off-network-pictures', 'sealed-sample.log']) {
     assert.ok(proof.includes(path), path);
+  }
+});
+
+test('native proofs prepare the same phone model through released Ouro', () => {
+  for (const name of ['app', 'off-network']) {
+    const workflow = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+    assert.match(workflow, /ouro-ui-apple\/v1\.28\.0\/scripts\/ci-simulator\.py/);
+    assert.match(workflow, /OURO_SIM_DEVICE=.*select\(\.name \| startswith\("iPhone"\)\)\]\[0\]\.name/);
+    assert.match(workflow, /ci-simulator\.py" start housesitter-[a-z-]+ --no-first-boot-jobs/);
+    assert.match(workflow, /ci-simulator\.py" wait housesitter-[a-z-]+ 1200 --no-first-boot-jobs/);
+    assert.match(workflow, /phone="\$UDID"/);
   }
 });

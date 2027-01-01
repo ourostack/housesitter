@@ -41,25 +41,29 @@ jobs:
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ci-simulator.py" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/v1.28.0/scripts/ci-simulator.py
       - name: Build the app's tests once
         working-directory: app
         run: |
           xcodegen -q
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           mkdir -p "$RUNNER_TEMP/app"
-          echo "$phone" > "$RUNNER_TEMP/app/phone"
           xcodebuild build-for-testing -quiet -project Housesitter.xcodeproj -scheme Housesitter \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/app-build" CODE_SIGNING_ALLOWED=NO \
             > "$RUNNER_TEMP/app/build.log" 2>&1 || { tail -60 "$RUNNER_TEMP/app/build.log"; exit 1; }
+      - name: Start the same phone model without first-day background work
+        run: |
+          export OURO_SIM_DEVICE=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].name')
+          python3 -I "$RUNNER_TEMP/ci-simulator.py" start housesitter-app --no-first-boot-jobs
+      - name: Wait for the prepared phone
+        run: python3 -I "$RUNNER_TEMP/ci-simulator.py" wait housesitter-app 1200 --no-first-boot-jobs
       - name: Test the app
         working-directory: app
         run: |
           python3 ../scripts/page-sample.py 4173 & page=$!
           node ../scripts/off-network-sample.mjs & sealed=$!
           trap 'kill "$page" "$sealed" 2>/dev/null || true; wait "$page" "$sealed" 2>/dev/null || true' EXIT
-          phone=$(cat "$RUNNER_TEMP/app/phone")
-          xcrun simctl boot "$phone"
-          xcrun simctl bootstatus "$phone" -b
+          phone="$UDID"
+          echo "$phone" > "$RUNNER_TEMP/app/phone"
           for script in ci-quiet-watch.sh ci-stalls.py; do
             curl -fsSL --retry 5 -o "$RUNNER_TEMP/$script" "https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9f4f4d1229ff967ab4dd484e20e13df4e447e255/scripts/$script"
           done
@@ -142,6 +146,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: app-pictures, path: "${{ runner.temp }}/pictures", compression-level: 0 }
+      - name: Stop this proof's simulator
+        if: always()
+        run: |
+          if [ -n "${UDID:-}" ]; then
+            state=$(xcrun simctl list devices -j | jq -r --arg id "$UDID" '.devices[][] | select(.udid == $id) | .state')
+            if [ "$state" = Booted ]; then xcrun simctl shutdown "$UDID"; fi
+            state=$(xcrun simctl list devices -j | jq -r --arg id "$UDID" '.devices[][] | select(.udid == $id) | .state')
+            test "$state" = Shutdown || { echo "::error::The proof's simulator did not shut down"; exit 1; }
+          fi
   # Two jobs, because one often runs out of time: its tests get about 46 minutes, and these take about that long.
   duo:
     strategy:
