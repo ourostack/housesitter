@@ -6,12 +6,66 @@ import test from 'node:test';
 import { assertInventory, createPlan, reference, selectJob, verifyRecordings as verifyNativeRecordings, gestureSignature } from '../scripts/native-plan.mjs';
 import { affectsApp } from '../scripts/app-ci.mjs';
 const pythonCommand = process.platform === 'win32' ? 'python' : 'python3';
-// Exercise the portable model without presenting the incomplete original legacy reference as a production pass.
-const verifyRecordings = (proof) => verifyNativeRecordings(proof, { requireCompleteReference: false });
+// These synthetic inputs exercise accounting, never native execution or performance.
+const verifyRecordings = verifyNativeRecordings;
+const ownerContext = { GITHUB_REPOSITORY: 'ourostack/housesitter', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1',
+  GITHUB_JOB: 'native', GITHUB_SHA: 'a'.repeat(40) };
+const ownedLedger = (uid, sdkJob = 'native') => ({ context: { ...ownerContext, GITHUB_JOB: sdkJob }, name: 'sdk-simulator',
+  created: [{ udid: uid, device: 'actual-device-type', runtime: 'actual-runtime' }],
+  shutdown: [{ udid: uid, before: { udid: uid, state: 'Booted' }, after: { udid: uid.toUpperCase(), state: 'Shutdown' } }], errors: [] });
+function ledgerEnvelope(ledger) {
+  const textContent = JSON.stringify(ledger);
+  return { path: `${ledger.name}.owned.json`, root: 0, textContent, ledger, bytes: Buffer.byteLength(textContent),
+    sha256: createHash('sha256').update(textContent).digest('hex'), diagnostics: [] };
+}
+function refreshMetadata(metadata) {
+  metadata.textContent = JSON.stringify(metadata.jsonContent);
+  metadata.bytes = Buffer.byteLength(metadata.textContent);
+  metadata.sha256 = createHash('sha256').update(metadata.textContent).digest('hex');
+}
+function sdkMetadata(cases, uid, bundle = 'recording.xcresult') {
+  const metadata = [{ path: 'native-metadata\\tests.json', jsonContent: { devices: [{ deviceId: uid, deviceName: 'sdk-simulator' }], testNodes: cases.map(({ method, result }) =>
+    ({ nodeType: 'Test Case', nodeIdentifier: method, result: { passed: 'Passed', failed: 'Failed', skipped: 'Skipped' }[result],
+      durationInSeconds: cases.find((actual) => actual.method === method).seconds })) } },
+  ...cases.map((actual, index) => {
+    actual.attachments = actual.attachments.map((attachment, number) => ({ ...attachment,
+      uuid: attachment.uuid ?? `ffffffff-0000-4000-8000-${(index * 1000 + number).toString(16).padStart(12, '0')}` }));
+    if (!actual.activities.length && !actual.contexts.length && actual.attachments.length) {
+      actual.activities = ['Recorded native attachments'];
+    }
+    const titles = [...actual.contexts.map((value) => `HOUSESITTER_NATIVE_CONTEXT ${JSON.stringify(value)}`), ...actual.activities];
+    return { path: `native-metadata\\activities\\${index}.json`,
+      jsonContent: { testIdentifier: actual.method, testRuns: [{ device: { deviceId: uid, deviceName: 'sdk-simulator' },
+        activities: titles.map((title, position) => ({ title, ...(position === 0 ? { attachments: actual.attachments.map(
+          ({ name, type, uuid }) => ({ name, uniformTypeIdentifier: type, uuid })) } : {}) })) }] } };
+  })];
+  metadata.push({
+    path: 'native-metadata\\index.json', jsonContent: { bundle: `/Users/runner/work/_temp/${uid}/${bundle}`,
+      cases: cases.map(({ method }, index) => ({ identifier: method, file: `activities/${index}.json` })) },
+  });
+  return metadata.map((metadata) => {
+    const textContent = JSON.stringify(metadata.jsonContent);
+    return { ...metadata, root: 0, textContent, bytes: Buffer.byteLength(textContent),
+      sha256: createHash('sha256').update(textContent).digest('hex') };
+  });
+}
+const fixtureEpoch = Date.parse('2027-01-01T00:00:00Z') / 1000;
+function rawLog(path, textContent) {
+  return { path, root: 0, textContent, bytes: Buffer.byteLength(textContent),
+    sha256: createHash('sha256').update(textContent).digest('hex') };
+}
+function fixtureLog(uid, sdkJob = 'phone', started = fixtureEpoch + 30, completed = fixtureEpoch + 530) {
+  const shared = { context: { ...ownerContext, GITHUB_JOB: sdkJob }, udid: uid, pid: 1234, started_at: started };
+  return rawLog('page-sample.log', `Native fixture started: ${JSON.stringify({ ...shared, deadline: started + 1800 })}\n` +
+    `Native fixture: ${JSON.stringify({ ...shared, completed_at: completed, status: 'stopped',
+      metadata: `/Users/runner/work/_temp/${uid}/native-metadata/index.json`, reason: 'native tests exported' })}\n`);
+}
 
 // Deliberately synthetic verifier inputs, never presented as native execution or footage.
 function recordings() {
-  return createPlan().jobs.map((job) => {
+  return createPlan().jobs.map((job, jobIndex) => {
+    const sdkJob = ['duo', 'fold'].includes(job.family) ? 'duo-tour' : job.family === 'feel' ? 'phone' : 'native';
+    const uid = `00000000-0000-4000-8000-${(jobIndex + 1).toString(16).padStart(12, '0')}`;
     const artifacts = [];
     const cases = job.expected.map((expected) => {
       const attachments = expected.attachments;
@@ -26,8 +80,8 @@ function recordings() {
           name: attachment.type === 'public.png' ? `${attachment.name}.png` : attachment.name,
           method: expected.method, bytes: 10, ...(shot ? { width: shot.width, height: shot.height } : {}),
           group: `${expected.method}:${stem}:${occurrence}`,
-          ...(attachment.type === 'public.json' ? { jsonContent: { check, passed: true, summary: 'synthetic verifier fixture' } } : {}),
-          ...(attachment.type === 'public.plain-text' ? { textContent: `PASS ${check}: synthetic verifier fixture` } : {}),
+          ...(attachment.name.endsWith('.json') ? { jsonContent: { check, passed: true, summary: 'synthetic verifier fixture' } } : {}),
+          ...(attachment.name.endsWith('.txt') ? { textContent: `PASS ${check}: synthetic verifier fixture` } : {}),
         });
       }
       if (['fold', 'duo'].includes(job.family)) {
@@ -39,6 +93,7 @@ function recordings() {
         jsonContent: { job: job.id, method: expected.method, scenario: job.scenario },
       });
       return { method: expected.method, result: expected.result, seconds: 1,
+        sdkRun: { device: { deviceId: uid } },
         contexts: /^(Feel|Duo)Tests\//.test(expected.method) ? [{ job: job.id, method: expected.method, scenario: job.scenario }] : [],
         activities: [...job.scenes, ...job.checks.find(({ method }) => method === expected.method).titles,
           ...job.gestures.find(({ method }) => method === expected.method).signatures],
@@ -50,7 +105,7 @@ function recordings() {
       videoTracks: [{ id: 1, codec: 'avc1', samples: 387, width: 1206, height: 2622 }],
       decode: { decoder: 'AVFoundation', status: 'completed', sha256: 'a'.repeat(64), seconds: 12.9,
         adapterSha256: createHash('sha256').update(readFileSync(new URL('../scripts/native-movie.swift', import.meta.url))).digest('hex'),
-        tracks: [{ id: 1, frames: 387, width: 1206, height: 2622, distinctFrames: 300 }] },
+        tracks: [{ id: 1, frames: 387, width: 1206, height: 2622, distinctFrames: 387 }] },
     });
     artifacts.forEach((artifact, index) => {
       artifact.root = 0;
@@ -69,7 +124,16 @@ function recordings() {
       }
     });
     return { job: job.id, seconds: 550, producers: job.producer, shutdown: 'verified-owned',
-      attempts: [{ job: job.id, cases, artifacts }],
+      run: { id: 1, run_attempt: 1, head_sha: ownerContext.GITHUB_SHA, repository: { full_name: ownerContext.GITHUB_REPOSITORY } },
+      nativeJob: { id: jobIndex + 100, run_id: 1, run_attempt: 1, head_sha: ownerContext.GITHUB_SHA,
+        name: `Native (${job.id})${job.family === 'feel' ? ' / phone' : ''}`,
+        status: 'completed', conclusion: 'success', started_at: '2027-01-01T00:00:00Z', completed_at: '2027-01-01T00:09:10Z' },
+      ownedLedgers: [ledgerEnvelope(ownedLedger(uid, sdkJob))],
+      attempts: [{ job: job.id, cases, artifacts, sdkMetadata: sdkMetadata(cases, uid),
+        rawLogs: job.family === 'feel' ? [fixtureLog(uid)] : job.movie ? [rawLog('movie.log', `Native movie: ${JSON.stringify({
+          context: { ...ownerContext }, udid: uid, status: 'recorded', name: job.movie.name, sha256: 'a'.repeat(64),
+          scenario: { fixture: 'midnight-every-mac-well', hour: '0' }, started_at: fixtureEpoch + 500,
+          completed_at: fixtureEpoch + 512.9 })}\n`)] : [] }],
     };
   });
 }
@@ -126,10 +190,18 @@ test('only the known producer clock portions can vary between complete native re
       return title.replaceAll('<sample-clock>', '12:35PM');
     });
   }
+  for (const recording of proof) {
+    const attempt = recording.attempts[0];
+    attempt.sdkMetadata = sdkMetadata(attempt.cases, attempt.cases[0].sdkRun.device.deviceId);
+  }
   assert.ok(clocks > 0);
   assert.equal(verifyRecordings(proof).jobs, 27);
   for (const recording of proof) for (const actual of recording.attempts[0].cases) {
     actual.activities = actual.activities.map((title) => title.replaceAll('12:35PM', '12:36PM'));
+  }
+  for (const recording of proof) {
+    const attempt = recording.attempts[0];
+    attempt.sdkMetadata = sdkMetadata(attempt.cases, attempt.cases[0].sdkRun.device.deviceId);
   }
   assert.equal(verifyRecordings(proof).jobs, 27);
   assert.notEqual(gestureSignature('Tap "Clock at 12:35PM" Button'), gestureSignature('Tap "Clock at 12:36PM" Button'));
@@ -147,8 +219,322 @@ test('structural movie metadata, stale decode proofs and static frame cards cann
 });
 
 test('the production gate cannot claim complete legacy evidence before the original native export is provided', () => {
-  assert.equal(verifyRecordings(recordings()).legacyComplete, false);
-  assert.throws(() => verifyNativeRecordings(recordings()), /complete original Duo\/fold native attachment exports/);
+  assert.equal(verifyRecordings(recordings()).legacyComplete, true);
+  const original = reference.cases.find(({ family }) => family === 'fold');
+  const proof = recordings();
+  const before = original.attachmentEvidence;
+  try {
+    original.attachmentEvidence = 'legacy-named-png-and-log';
+    assert.throws(() => verifyNativeRecordings(proof), /complete original Duo\/fold native attachment exports/);
+  } finally { original.attachmentEvidence = before; }
+});
+
+test('available original Duo SDK attachments are required without replacing the approved middle-tap gestures', () => {
+  const duo = reference.cases.filter(({ family }) => family === 'duo');
+  assert.equal(duo.length, 8);
+  assert.ok(duo.every(({ sdkOriginal, attachmentEvidence }) => sdkOriginal.result === 'passed' &&
+    attachmentEvidence === 'sdk-and-exported-png'));
+  const chat = duo.find(({ method }) => method === 'DuoTests/testTheChatOnTheOpenPhone()');
+  assert.ok(chat.sdkOriginal.gestures.includes('Tap "Ask Housesitter" Button'));
+  assert.ok(chat.gestures.some((title) => title.startsWith('Tap Window')));
+  const result = verifyRecordings(recordings());
+  assert.equal(result.originalRecords, 65);
+  assert.equal(result.legacyComplete, true);
+  assert.equal(createPlan().jobs.filter(({ family }) => family === 'duo').flatMap(({ expected }) => expected)
+    .flatMap(({ attachments }) => attachments).length, 2);
+  reject((proof) => {
+    const attempt = proof.find(({ job, attempts }) => selectJob(job).family === 'duo' && attempts[0].cases.some(({ method }) =>
+      method === 'DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()')).attempts[0];
+    attempt.artifacts = attempt.artifacts.filter(({ name }) => name !== 'ouro-feel-one-picture-moves-on-to-the-next.json');
+  }, /duplicate\/missing\/inconsistent Feel capture|exported attachments/);
+  reject((proof) => {
+    const actual = proof.filter(({ job }) => selectJob(job).family === 'duo').flatMap(({ attempts }) => attempts[0].cases).find(({ method }) =>
+      method === 'DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()');
+    actual.attachments = [];
+  }, /exported attachments|attachment records/);
+  for (const record of duo) for (const artifact of record.sdkOriginal.exports) {
+    assert.equal(createHash('sha256').update(artifact.textContent).digest('hex'), artifact.sha256);
+    assert.equal(Buffer.byteLength(artifact.textContent), artifact.bytes);
+  }
+});
+
+test('all actual fold capture obligations partition exactly and every native job needs its raw UID ledger', () => {
+  const jobs = createPlan().jobs;
+  assert.equal(jobs.filter(({ family }) => family === 'fold').flatMap(({ expected }) => expected)
+    .flatMap(({ attachments }) => attachments).length, 488);
+  for (const posture of ['open', 'half open']) for (const hour of ['13', '22']) {
+    const selected = jobs.filter((job) => job.family === 'fold' && job.scenario.posture === posture && job.scenario.hour === hour);
+    assert.equal(selected.flatMap(({ expected }) => expected).flatMap(({ attachments }) => attachments).length, 122);
+  }
+  reject((proof) => {
+    proof.find(({ job }) => job === 'fold-open-13-house').attempts[0].artifacts.splice(0, 1);
+  }, /Feel capture|exported attachments/);
+  const proof = recordings();
+  for (const recording of proof) {
+    const ledgers = recording.ownedLedgers;
+    recording.ownedLedgers = [];
+    assert.throws(() => verifyRecordings(proof), /owned shutdown/);
+    recording.ownedLedgers = ledgers;
+  }
+});
+
+test('shutdown markers, foreign context/UIDs, failed observations and physical UID reuse cannot pass', () => {
+  reject((proof) => { delete proof[0].ownedLedgers; }, /markers are not evidence/);
+  for (const mutate of [
+    (ledger) => { ledger.context.GITHUB_RUN_ID = '2'; },
+    (ledger) => { ledger.created = []; },
+    (ledger) => { ledger.created[0].runtime = ''; },
+    (ledger) => { ledger.shutdown = []; },
+    (ledger) => { ledger.shutdown[0].after.state = 'Booted'; },
+    (ledger) => { ledger.shutdown[0].before.udid = '11111111-1111-4111-8111-111111111111'; },
+    (ledger) => { ledger.shutdown[0].udid = '11111111-1111-4111-8111-111111111111'; },
+    (ledger) => { ledger.errors.push('SDK stop failed'); },
+  ]) reject((proof) => {
+    const ledger = proof[0].ownedLedgers[0].ledger;
+    mutate(ledger);
+    proof[0].ownedLedgers = [ledgerEnvelope(ledger)];
+  }, /owned shutdown/);
+  reject((proof) => { proof[0].ownedLedgers[0].ledger.shutdown = []; }, /raw ledger\/formatter/);
+  reject((proof) => { proof[0].nativeJob.head_sha = 'b'.repeat(40); }, /REST job identity/);
+  reject((proof) => {
+    const uid = proof[0].ownedLedgers[0].ledger.created[0].udid;
+    proof[1].ownedLedgers = [ledgerEnvelope(ownedLedger(uid))];
+    proof[1].attempts[0].cases.forEach((testCase) => { testCase.sdkRun.device.deviceId = uid; });
+    proof[1].attempts[0].sdkMetadata = sdkMetadata(proof[1].attempts[0].cases, uid);
+  }, /physical UID across different native leaves/);
+});
+
+test('retired boot UIDs and repeated verified observations survive full raw multiattempt ledgers', () => {
+  const proof = recordings(), recording = proof.find(({ job }) => job === 'duo-chat');
+  const finalUID = recording.ownedLedgers[0].ledger.created[0].udid;
+  const retiredUID = '11111111-1111-4111-8111-111111111111';
+  const first = ownedLedger(retiredUID, 'duo-tour');
+  const final = ownedLedger(finalUID, 'duo-tour');
+  final.created.unshift(first.created[0]);
+  final.shutdown.unshift(first.shutdown[0], structuredClone(first.shutdown[0]));
+  recording.ownedLedgers = [ledgerEnvelope(final)];
+  recording.attempts.push(structuredClone(recording.attempts[0]));
+  recording.attempts[0].cases[0].result = 'failed';
+  recording.attempts[0].cases[0].sdkRun.device.deviceId = retiredUID;
+  recording.attempts[0].sdkMetadata = sdkMetadata(recording.attempts[0].cases, retiredUID);
+  recording.attempts[0].ownedLedgers = [ledgerEnvelope(first)];
+  recording.attempts[1].sdkMetadata = sdkMetadata(recording.attempts[1].cases, finalUID, 'retry.xcresult');
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  final.shutdown[0].after.state = 'Booted';
+  recording.ownedLedgers = [ledgerEnvelope(final)];
+  assert.throws(() => verifyRecordings(proof), /did not observe Shutdown/);
+});
+
+test('raw SDK devices, context and REST timestamps must independently agree with ledger evidence', () => {
+  reject((proof) => { proof[0].ownedLedgers = null; }, /malformed raw leaf ledgers/);
+  reject((proof) => { proof[0].ownedLedgers[0].path = '..\\sdk-simulator.owned.json'; }, /relative physical/);
+  reject((proof) => { proof[0].ownedLedgers[0].sha256 = 'b'.repeat(64); }, /bytes\/digest/);
+  reject((proof) => { proof[0].attempts[0].sdkMetadata[0].jsonContent.devices[0].deviceId = '11111111-1111-4111-8111-111111111111'; }, /raw SDK metadata content\/digest/);
+  reject((proof) => {
+    const attempt = proof[0].attempts[0], uid = '11111111-1111-4111-8111-111111111111';
+    attempt.cases.forEach((actual) => { actual.sdkRun.device.deviceId = uid; });
+    attempt.sdkMetadata = sdkMetadata(attempt.cases, uid);
+  }, /current\/final UID/);
+  reject((proof) => { proof[0].nativeJob.completed_at = '2027-01-01T00:09:11Z'; }, /whole-job duration/);
+  reject((proof) => { proof[0].run.run_attempt = 2; proof[0].nativeJob.run_attempt = 2; }, /foreign GITHUB_RUN_ATTEMPT/);
+  reject((proof) => {
+    const metadata = proof[0].attempts[0].sdkMetadata;
+    metadata.push(structuredClone(metadata[0]));
+  }, /duplicate physical raw SDK/);
+  reject((proof) => {
+    const ledger = proof[0].ownedLedgers[0].ledger;
+    const foreignFinal = ownedLedger('11111111-1111-4111-8111-111111111111');
+    ledger.created.push(...foreignFinal.created);
+    ledger.shutdown.push(...foreignFinal.shutdown);
+    proof[0].ownedLedgers = [ledgerEnvelope(ledger)];
+  }, /final UID disagrees with final creation/);
+  reject((proof) => {
+    const attempt = proof[0].attempts[0];
+    const jsonContent = { bundle: 'recording.xcresult', cases: attempt.cases.map(({ method }, index) =>
+      ({ identifier: method, file: `activities\\${index + 1}.json` })) };
+    const textContent = JSON.stringify(jsonContent);
+    attempt.sdkMetadata.push({ path: 'native-metadata\\index.json', root: 0, jsonContent, textContent,
+      bytes: Buffer.byteLength(textContent), sha256: createHash('sha256').update(textContent).digest('hex') });
+  }, /raw SDK index\/activity identities disagree|duplicate raw SDK indexes/);
+});
+
+test('correct method/device metadata cannot hide contradictory raw SDK scenarios, actions, checks or attachments', () => {
+  for (const change of ['context', 'gesture', 'check', 'attachment']) reject((proof) => {
+    const recording = proof.find(({ job }) => job === 'duo-chat');
+    const metadata = recording.attempts[0].sdkMetadata.find(({ jsonContent }) => jsonContent.testIdentifier);
+    const activities = metadata.jsonContent.testRuns[0].activities;
+    if (change === 'context') activities[0].title = `HOUSESITTER_NATIVE_CONTEXT ${JSON.stringify({
+      job: 'duo-fold', method: recording.attempts[0].cases[0].method, scenario: { hour: '22' } })}`;
+    if (change === 'gesture') activities.find(({ title }) => gestureSignature(title)).title = 'Swipe right "Wrong screen"';
+    if (change === 'check') activities.push({ title: 'Ouro Feel: unrecorded wrong check' });
+    if (change === 'attachment') activities[0].attachments.push({ name: 'unrecorded.json',
+      uuid: '11111111-1111-4111-8111-111111111111', uniformTypeIdentifier: 'public.json' });
+    refreshMetadata(metadata);
+  }, /raw SDK\/formatted/);
+});
+
+test('actual native REST leaf names and SDK child keys bind every leaf including a legitimate Feel requeue', () => {
+  reject((proof) => { [proof[0].nativeJob, proof[1].nativeJob] = [proof[1].nativeJob, proof[0].nativeJob]; }, /named native leaf/);
+  reject((proof) => {
+    const ledger = proof[0].ownedLedgers[0].ledger;
+    ledger.context.GITHUB_JOB = 'unrelated_job';
+    proof[0].ownedLedgers = [ledgerEnvelope(ledger)];
+  }, /actual SDK GITHUB_JOB/);
+  reject((proof) => { proof[0].nativeJob.name += ' / Native (app-2)'; }, /named native leaf/);
+  const proof = recordings(), recording = proof.find(({ job }) => job === 'feel-clock');
+  const first = recording.attempts[0], final = structuredClone(first);
+  const oldUID = first.cases[0].sdkRun.device.deviceId, newUID = '11111111-1111-4111-8111-111111111111';
+  first.cases[0].result = 'failed';
+  first.sdkMetadata = sdkMetadata(first.cases, oldUID);
+  first.ownedLedgers = recording.ownedLedgers;
+  first.nativeJob = { ...recording.nativeJob, id: recording.nativeJob.id + 1000,
+    conclusion: 'failure', completed_at: '2027-01-01T00:01:40Z' };
+  first.rawLogs = [fixtureLog(oldUID, 'phone', fixtureEpoch + 30, fixtureEpoch + 90)];
+  final.cases[0].sdkRun.device.deviceId = newUID;
+  final.sdkMetadata = sdkMetadata(final.cases, newUID);
+  final.ownedLedgers = [ledgerEnvelope(ownedLedger(newUID, 'phone-again'))];
+  final.rawLogs = [fixtureLog(newUID, 'phone-again', fixtureEpoch + 130, fixtureEpoch + 530)];
+  recording.ownedLedgers = [];
+  recording.nativeJob.name = `app / Native (${recording.job}) / phone-again`;
+  recording.nativeJob.started_at = '2027-01-01T00:01:40Z';
+  recording.seconds = 450;
+  recording.attempts.push(final);
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  recording.nativeJob.name = `Native (${recording.job}) / phone`;
+  assert.throws(() => verifyRecordings(proof), /actual SDK GITHUB_JOB/);
+});
+
+test('Feel requires real paired fixture exit, actual owner/UID and matching SDK index provenance', () => {
+  for (const change of ['missing', 'cancelled', 'failed', 'owner', 'uid', 'pid', 'index', 'nested-index', 'deadline']) reject((proof) => {
+    const attempt = proof.find(({ job }) => job === 'feel-clock').attempts[0];
+    if (change === 'missing') { attempt.rawLogs = []; return; }
+    const lines = attempt.rawLogs[0].textContent.trim().split('\n');
+    if (change === 'cancelled') { attempt.rawLogs = [rawLog('page-sample.log', lines[0] + '\n')]; return; }
+    const exit = JSON.parse(lines[1].slice('Native fixture: '.length));
+    if (change === 'failed') { exit.status = 'failed'; exit.error = 'deadline reached'; }
+    if (change === 'owner') exit.context.GITHUB_JOB = 'unrelated_job';
+    if (change === 'uid') exit.udid = '11111111-1111-4111-8111-111111111111';
+    if (change === 'pid') exit.pid = 0;
+    if (change === 'index') exit.metadata = '/Users/runner/work/_temp/another-leaf/native-metadata/index.json';
+    if (change === 'nested-index') exit.metadata = exit.metadata.replace('/native-metadata/', '/unrecorded/native-metadata/');
+    if (change === 'deadline') exit.completed_at += 1801;
+    attempt.rawLogs = [rawLog('page-sample.log', `${lines[0]}\nNative fixture: ${JSON.stringify(exit)}\n`)];
+  }, /Native fixture/);
+});
+
+test('a complete movie still needs measured motion and raw midnight/same-owned-UID recorder provenance', () => {
+  reject((proof) => {
+    const movie = proof[0].attempts[0].artifacts.find(({ movie }) => movie);
+    movie.samples = movie.videoTracks[0].samples = movie.decode.tracks[0].frames = movie.decode.tracks[0].distinctFrames = 2;
+  }, /native movie motion/);
+  reject((proof) => {
+    proof[0].attempts[0].artifacts.find(({ movie }) => movie).decode.tracks[0].distinctFrames = 300;
+  }, /native movie motion/);
+  reject((proof) => { proof[0].attempts[0].rawLogs = []; }, /raw recorder context/);
+  for (const change of ['uid', 'clock']) reject((proof) => {
+    const attempt = proof[0].attempts[0];
+    const event = JSON.parse(attempt.rawLogs[0].textContent.slice('Native movie: '.length));
+    if (change === 'uid') event.udid = '11111111-1111-4111-8111-111111111111';
+    else event.scenario.hour = '13';
+    attempt.rawLogs = [rawLog('movie.log', `Native movie: ${JSON.stringify(event)}\n`)];
+  }, /Native movie/);
+});
+
+test('the exact released SDK simulator-owned copy role preserves actual Duo/fold/Feel ownership', () => {
+  const proof = recordings();
+  for (const recording of proof.filter(({ job }) => /^(duo|fold|feel)-/.test(job))) {
+    const ledger = recording.ownedLedgers[0].ledger;
+    ledger.name = recording.job.startsWith('feel-') ? 'ouro-feel-phone' : 'ouro-duo-tour';
+    recording.ownedLedgers = [{ ...ledgerEnvelope(ledger), path: 'simulator-owned.json' }];
+    for (const metadata of recording.attempts[0].sdkMetadata) {
+      const devices = [...(metadata.jsonContent.devices ?? []),
+        ...(metadata.jsonContent.testRuns ?? []).map(({ device }) => device)];
+      devices.forEach((device) => { device.deviceName = ledger.name; });
+      refreshMetadata(metadata);
+    }
+    if (recording.job.startsWith('feel-')) {
+      recording.attempts[0].sdkMetadata.forEach((metadata) => { metadata.path = `shots\\${metadata.path}`; });
+      const log = recording.attempts[0].rawLogs[0];
+      recording.attempts[0].rawLogs = [rawLog(log.path, log.textContent.replace('/native-metadata/', '/shots/native-metadata/'))];
+    }
+  }
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  proof.find(({ job }) => job === 'duo-chat').ownedLedgers[0].path = 'renamed-owned.json';
+  assert.throws(() => verifyRecordings(proof), /filename\/SDK name/);
+  reject((proof) => {
+    const metadata = proof.find(({ job }) => job === 'duo-chat').attempts[0].sdkMetadata[0];
+    metadata.jsonContent.devices[0].deviceName = 'foreign-simulator';
+    refreshMetadata(metadata);
+  }, /actual SDK simulator names disagree/);
+});
+
+test('every retained prior native case is finite and a retry runs exactly prior failures', () => {
+  for (const unknown of [true, false]) reject((proof) => {
+    const recording = proof.find(({ job }) => job === 'duo-chat'), attempt = recording.attempts[0];
+    const prior = structuredClone(attempt.cases[0]);
+    if (unknown) prior.method = 'DuoTests/testDoesNotExist()';
+    attempt.cases[0].rawOtherAttempts = [{ source: 'first.xcresult', cases: [prior], artifacts: [] }];
+  }, /missing\/extra|missing\/extra method|unneeded/);
+  const proof = recordings(), recording = proof.find(({ job }) => job === 'duo-back');
+  const initial = structuredClone(recording.attempts[0]), uid = initial.cases[0].sdkRun.device.deviceId;
+  initial.cases[1].result = 'failed';
+  initial.artifacts.forEach((artifact) => { artifact.path = `first\\${artifact.path}`; });
+  const final = recording.attempts[0];
+  final.cases = [final.cases[1]];
+  final.artifacts = final.artifacts.filter(({ method }) => method === final.cases[0].method);
+  final.artifacts.forEach((artifact) => { artifact.path = `second\\${artifact.path}`; });
+  final.sdkMetadata = sdkMetadata(final.cases, uid, 'second.xcresult');
+  final.cases[0].databaseSource = `/Users/runner/work/_temp/${uid}/second.xcresult/database.sqlite3`;
+  const source = `/Users/runner/work/_temp/${uid}/first.xcresult/database.sqlite3`;
+  initial.cases.forEach((actual) => { actual.source = source; });
+  final.cases[0].rawOtherAttempts = [
+    { source: `/Users/runner/work/_temp/${uid}/empty.xcresult/database.sqlite3`, cases: [], artifacts: [] },
+    { source, cases: initial.cases, artifacts: initial.artifacts },
+  ];
+  const text = initial.cases.map((actual) => {
+    const method = actual.method.split('/')[1].replace('()', '');
+    return `Test Case '-[DuoTests ${method}]' started.\n` +
+      actual.contexts.map((value) => `    t = 1.0s HOUSESITTER_NATIVE_CONTEXT ${JSON.stringify(value)}\n`).join('') +
+      actual.activities.map((title) => `    t = 1.0s ${title}\n`).join('') +
+      `Test Case '-[DuoTests ${method}]' ${actual.result} (1.0 seconds).\n`;
+  }).join('');
+  final.rawLogs = [{ ...rawLog('first.log', text), databaseSource: source }];
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  initial.cases[1].result = 'passed';
+  assert.throws(() => verifyRecordings(proof), /unneeded/);
+});
+
+test('movie routing shares the original midnight method and uses separately sealed native profiles', () => {
+  const plan = createPlan();
+  const owners = plan.jobs.filter(({ movie }) => movie);
+  assert.equal(owners.length, 1);
+  assert.ok(owners[0].expected.some(({ method }) => method === 'HouseTests/testFireworksAtMidnightWithEveryMacWell()'));
+  assert.ok(owners[0].estimatedSeconds < 600);
+  const routed = new Map();
+  for (const job of plan.jobs) {
+    const group = routed.get(job.nativeProfile.key) ?? [];
+    group.push(job.family);
+    routed.set(job.nativeProfile.key, group);
+    assert.equal(job.runner, null, 'the release seal, not a guessed host label, must resolve the runner');
+  }
+  assert.deepEqual([...new Set(routed.get('duo-fold'))].sort(), ['duo', 'fold']);
+  assert.deepEqual([...new Set(routed.get('feel-phone'))], ['feel']);
+});
+
+test('every retained raw native log independently agrees with the current SDK case', () => {
+  const proof = recordings(), attempt = proof.find(({ job }) => job === 'duo-chat').attempts[0];
+  const actual = attempt.cases[0], method = actual.method.split('/')[1].replace('()', '');
+  const textContent = `Test Case '-[DuoTests ${method}]' started.\n` +
+    actual.contexts.map((value) => `    t = 1.0s HOUSESITTER_NATIVE_CONTEXT ${JSON.stringify(value)}\n`).join('') +
+    actual.activities.map((title) => `    t = 1.0s ${title}\n`).join('') +
+    `Test Case '-[DuoTests ${method}]' passed (1.0 seconds).\n`;
+  const log = (textContent, path) => ({ path, root: 0, textContent, bytes: Buffer.byteLength(textContent),
+    sha256: createHash('sha256').update(textContent).digest('hex') });
+  attempt.rawLogs = [log(textContent, 'first.log'), log(textContent, 'test.log')];
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  const wrong = textContent.replace(actual.activities.find((title) => gestureSignature(title)), 'Swipe right "Wrong screen"');
+  attempt.rawLogs[1] = log(wrong, 'test.log');
+  assert.throws(() => verifyRecordings(proof), /retained native log.*ordered activities/);
 });
 
 test('all non-PNG exports need a real existing non-skipped owner or an explicit raw diagnostic obligation', () => {
@@ -230,11 +616,14 @@ test('the measured plan preserves all original families, delegated skips and com
     assert.equal(house.expected[0].shots.length, 8); // All four fixtures, shut and open, at this hour.
     assert.deepEqual(selectJob(`feel-screens-${hour}`).scenario.routes, ['house', 'part', 'mac', 'chat']);
   }
-  assert.deepEqual(JSON.parse(readFileSync(new URL('../app/UITests/NativeCases.json', import.meta.url))), plan);
+  // The test fixture consumes selection/context, not the verifier's newly completed SDK reference metadata.
+  const selection = ({ schema, jobs }) => ({ schema, jobs: jobs.map(({ id, family, selectors, scenario, expected, environment }) =>
+    ({ id, family, selectors, scenario, expected: expected.map(({ method, result }) => ({ method, result })), environment })) });
+  assert.deepEqual(selection(JSON.parse(readFileSync(new URL('../app/UITests/NativeCases.json', import.meta.url)))), selection(plan));
 });
 
 test('one strict CI selector rejects empty, unknown, malformed and inconsistent scenario/selector input', () => {
-  for (const path of ['scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'test/native-plan.test.mjs', 'test/test_native_results.py']) assert.equal(affectsApp([path]), true);
+  for (const path of ['scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'spec/native-duo-sdk.json', 'spec/native-fold-sdk.json', 'test/native-plan.test.mjs', 'test/test_native_results.py']) assert.equal(affectsApp([path]), true);
   for (const id of [undefined, '', ' ', 'feel-screens-99', 'feel-screens-13,feel-screens-22', 'HousesitterUITests/FeelTests', '{}']) {
     assert.throws(() => selectJob(id), /Native proof:/);
   }
@@ -293,12 +682,15 @@ test('raw attempts are retained and an exact failure-only retry cannot hide unru
   const first = recording.attempts[0];
   recording.attempts.push(structuredClone(first));
   first.cases[0].result = 'failed';
+  first.sdkMetadata = sdkMetadata(first.cases, first.cases[0].sdkRun.device.deviceId);
+  recording.attempts[1].sdkMetadata = sdkMetadata(recording.attempts[1].cases, first.cases[0].sdkRun.device.deviceId, 'retry.xcresult');
   assert.equal(verifyRecordings(proof).jobs, createPlan().jobs.length);
   assert.equal(first.cases[0].result, 'failed');
   reject((proof) => {
     const recording = proof.find(({ job }) => job === 'duo-chat');
     recording.attempts[0].cases[0].result = 'failed';
-    recording.attempts.push({ job: recording.job, cases: [], artifacts: [] });
+    recording.attempts.push({ job: recording.job, cases: [], artifacts: [],
+      sdkMetadata: sdkMetadata([], recording.attempts[0].cases[0].sdkRun.device.deviceId, 'empty.xcresult') });
   }, /no-test retry/);
   reject((proof) => { proof[0].attempts.push(structuredClone(proof[0].attempts[0])); }, /unneeded/);
 });
@@ -344,7 +736,7 @@ INSERT INTO Activities VALUES (2,NULL,'HOUSESITTER_NATIVE_CONTEXT {"job":"feel-s
 INSERT INTO Activities VALUES (NULL,2,'second raw record',3);
 INSERT INTO Attachments VALUES (2,'actual.json','public.json','uuid',1);
 """)
-with patch.object(Path,'rglob',return_value=iter([Path('result.xcresult/database.sqlite3')])), patch.object(Path,'is_file',return_value=False), patch.object(sqlite3,'connect',return_value=connection):
+with patch.object(Path,'rglob',lambda self,pattern: iter([Path('result.xcresult/database.sqlite3')] if pattern=='database.sqlite3' else [])), patch.object(Path,'is_file',return_value=False), patch.object(sqlite3,'connect',return_value=connection):
     cases=m['read_cases'](Path('.'))
 assert len(cases)==2 and cases[0]['contexts'][0]['job']=='feel-screens-13'
 assert cases[0]['attachments'][0]['name']=='actual.json'
