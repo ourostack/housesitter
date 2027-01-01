@@ -5,7 +5,10 @@ import XCTest
 @MainActor extension XCTestCase {
     /// Read overlapping portions of a record, including one taller than the viewport.
     func readWholeRecord(_ entry: XCUIElement, in app: XCUIApplication, above controls: XCUIElement? = nil, named name: String) {
-        XCTAssertTrue(entry.waitForExistence(timeout: 20), name)
+        guard entry.waitForExistence(timeout: 20) else {
+            XCTFail("no recorded entry: \(name)")
+            return
+        }
         guard let scroll = app.scrollViews.allElementsBoundByIndex.first(where: { $0.isHittable }) else {
             XCTFail("no visible scrolling record: \(name)")
             return
@@ -102,9 +105,9 @@ private extension XCUIElementQuery {
         let id: String?, about: String?
     }
 
-    private func conversation() async throws -> [Message] {
+    private func conversation(from source: URL? = nil) async throws -> [Message] {
         struct Record: Decodable { let said: [Message] }
-        let (data, response) = try await URLSession.shared.data(from: URL(string: "\(sample)/api/talk")!)
+        let (data, response) = try await URLSession.shared.data(from: (source ?? URL(string: sample)!).appendingPathComponent("api/talk"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         return try JSONDecoder().decode(Record.self, from: data).said
     }
@@ -808,8 +811,9 @@ private extension XCUIElementQuery {
     }
 
     func testAnApprovalOpensADetailsQuestionNotAnApproval() async throws {
+        let reset = URL(string: "\(sample)/sample/requests/single")!
+        addTeardownBlock { _ = try await URLSession.shared.data(from: reset) }
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/multiple")!)
-        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/requests/single")!)) }
         for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
             var drafts: [String] = []
             for id in ["request-one", "request-two"] {
@@ -866,28 +870,49 @@ private extension XCUIElementQuery {
             XCTAssertFalse(wait.label.contains("Tap this part"), wait.label)
             readRecord(wait, named: "wait without chat, \(name)")
         }
-        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+        for (mode, canAsk) in [("sitter-down", true), ("sitter-down-no-chat", false)] {
+          for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
             _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/multiple")!)
+            struct Report: Decodable {
+                struct Mac: Decodable { let name: String; let page: URL? }
+                let macs: [Mac]
+            }
+            let (data, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/api/macs")!)
+            let garage = try XCTUnwrap(JSONDecoder().decode(Report.self, from: data).macs.first { $0.name == "Garage mini" }?.page)
+            let before = try await conversation(from: garage)
             launch(adding: true, ["-looked", "YES"] + size)
             _ = see("Ask Housesitter", 40)
             tapAboveTheBox(see("What you asked for", 40), in: app)
-            _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/sitter-down")!)
+            _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/\(mode)")!)
             tapVisible(app.buttons["Request details for request-one"].firstMatch)
-            let unavailable = see("Housesitter isn’t reachable", 45)
-            readRecord(see("The exact action and the location"), named: "complete request with retained sitter down, \(name)")
-            readRecord(unavailable, named: "retained but unreachable sitter, \(name)")
-            XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
-            tapTheMiddle(of: app.navigationBars.buttons.firstMatch, in: app)
+            readRecord(see("The exact action and the location"), named: "complete request with \(mode), \(name)")
+            if canAsk {
+                let (_, response) = try await URLSession.shared.data(from: URL(string: "\(sample)/api/talk")!)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 503)
+                tapVisible(app.buttons["Ask Housesitter for missing details"].firstMatch)
+                XCTAssertTrue(words.waitForExistence(timeout: 20))
+                _ = see("Housesitter looks after your Macs", 40)
+                let draft = words.value as? String ?? ""
+                XCTAssertTrue(draft.contains("request-one") && draft.contains("not giving approval"), draft)
+                let after = try await conversation(from: garage)
+                XCTAssertEqual(after.count, before.count, "opening a question through another strand sends nothing")
+                picture("unsent question through another box, \(name)")
+                tapTheMiddle(of: app.navigationBars["Housesitter"].buttons["Close"], in: app)
+            } else {
+                readRecord(see("Housesitter isn’t reachable", 45), named: "retained sitter with no reachable chat strand, \(name)")
+                XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
+            }
+            tapTheMiddle(of: app.navigationBars["Request details"].buttons.firstMatch, in: app)
             tapVisible(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch)
             let reported = see("Waiting: a review of the invitation wording")
-            XCTAssertTrue(reported.label.contains("isn’t reachable to ask"), reported.label)
-            XCTAssertFalse(reported.label.contains("Tap this part"), reported.label)
-            readRecord(reported, named: "wait from another box while sitter is down, \(name)")
+            XCTAssertEqual(reported.label.contains("isn’t reachable to ask"), !canAsk, reported.label)
+            XCTAssertEqual(reported.label.contains("Tap this part"), canAsk, reported.label)
+            readRecord(reported, named: "wait from another box with \(mode), \(name)")
+          }
         }
     }
 
     private func tapVisible(_ button: XCUIElement) {
-        XCTAssertTrue(button.waitForExistence(timeout: 20))
         let scroll = app.scrollViews.allElementsBoundByIndex.first(where: { $0.isHittable })
         let screen = app.windows.firstMatch
         let bounds = screen.frame
@@ -897,25 +922,28 @@ private extension XCUIElementQuery {
         let bottom = viewport.maxY
         let span = bottom - top
         for _ in 0..<30 {
-            if button.frame.minY >= top && button.frame.maxY <= bottom && button.isHittable { break }
-            let up = button.frame.minY >= top
-            let x = min(viewport.maxX - 12, max(viewport.minX + 12, button.frame.midX))
+            // Lazy rows acquire a frame only when scrolling brings them near the viewport.
+            let frame: CGRect? = button.exists ? button.frame : nil
+            if let frame, frame.minY >= top && frame.maxY <= bottom && button.isHittable {
+                tapTheMiddle(of: button, in: app)
+                return
+            }
+            let up = frame.map { $0.minY >= top } ?? true
+            let x = min(viewport.maxX - 12, max(viewport.minX + 12, frame?.midX ?? viewport.midX))
             let y = top + span * (up ? 0.7 : 0.3)
             guard scroll != nil else {
-                XCTFail("the button is outside the visible surface: \(button.label)")
+                XCTFail("the requested button is outside a scrolling surface")
                 return
             }
             let start = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x - bounds.minX, dy: y - bounds.minY))
             start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: (up ? -1 : 1) * span * 0.4)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        XCTAssertTrue(button.isHittable)
-        XCTAssertGreaterThanOrEqual(button.frame.minY, top)
-        XCTAssertLessThanOrEqual(button.frame.maxY, bottom)
-        tapTheMiddle(of: button, in: app)
+        XCTFail("the requested button was not exposed after 30 bounded scrolls")
     }
 
     func testOldDeskNotesDoNotInventAMachineOrWhichFilesWereRemoved() async throws {
-        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/notes/current")!)) }
+        let reset = URL(string: "\(sample)/sample/notes/current")!
+        addTeardownBlock { _ = try await URLSession.shared.data(from: reset) }
         for history in ["current", "legacy", "mixed"] {
           _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/notes/\(history)")!)
           for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
@@ -965,8 +993,9 @@ private extension XCUIElementQuery {
     }
 
     func testPasswordHistoryDoesNotMatchSimilarNamesOrInventMissingDetails() async throws {
+        let reset = URL(string: "\(sample)/sample/history/original")!
+        addTeardownBlock { _ = try await URLSession.shared.data(from: reset) }
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/history/cases")!)
-        defer { XCTAssertNoThrow(try Data(contentsOf: URL(string: "\(sample)/sample/history/original")!)) }
         for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
             launch(adding: true, ["-looked", "YES"] + size)
             tapAboveTheBox(see("Studio", 40), in: app)

@@ -25,8 +25,9 @@ import Observation
     public private(set) var strands: [URL] = []
     /// A remembered conversation is not a promise that a new question can reach its box.
     public var reachableSitter: Sitter? {
-        guard let sitter, !identityTrouble.contains(sitter.kvm),
-              macs.contains(where: { $0.kvm == sitter.kvm && $0.reached && !$0.lost }) else { return nil }
+        guard let sitter, strands.contains(where: { strand in
+            !identityTrouble.contains(strand) && macs.contains { $0.kvm == strand && $0.reached && !$0.lost }
+        }) else { return nil }
         return sitter
     }
     /// What each KVM's Housesitter says it is working on, for itself rather than on a Mac.

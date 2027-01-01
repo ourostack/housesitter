@@ -252,7 +252,7 @@ class Garage(page.Handler):
         return super().relay(GARAGE_VIDEO if path == page.VIDEO else path, *more)
 
     def seen(self, owner):
-        return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], **({} if REQUESTS[0] == "no-chat" else {"housesitter": "Housesitter"}))]}
+        return {"macs": [dict(frozen, here=True, action=["power_cycle", "Restart"], **({} if REQUESTS[0] in ("no-chat", "sitter-down-no-chat") else {"housesitter": "Housesitter"}))]}
 
 
 garage = page.http.server.ThreadingHTTPServer(("127.0.0.1", 0), Garage)
@@ -369,7 +369,7 @@ def get(self):
     if self.path in ("/sample/notes/legacy", "/sample/notes/current", "/sample/notes/mixed"):
         desk_notes(legacy=not self.path.endswith("current"), mixed=self.path.endswith("mixed"))
         return self.answer(200, {"ok": True})
-    if self.path in ("/sample/requests/single", "/sample/requests/multiple", "/sample/requests/expired", "/sample/requests/no-chat", "/sample/requests/sitter-down"):
+    if self.path in ("/sample/requests/single", "/sample/requests/multiple", "/sample/requests/expired", "/sample/requests/no-chat", "/sample/requests/sitter-down", "/sample/requests/sitter-down-no-chat"):
         REQUESTS[0] = self.path.rsplit("/", 1)[1]
         tell_asked(int(time.time() * 1000))
         return self.answer(200, {"ok": True})
@@ -385,7 +385,7 @@ def get(self):
         ]
         page.save("state.json", state)
         return self.answer(200, {"ok": True})
-    if REQUESTS[0] == "sitter-down" and type(self) is page.Handler and self.path in ("/api/macs", "/api/talk", "/api/work"):
+    if REQUESTS[0] in ("sitter-down", "sitter-down-no-chat") and type(self) is page.Handler and self.path in ("/api/macs", "/api/talk", "/api/work"):
         return self.answer(503, {"error": "The synthetic reporting box is unavailable."})
     if self.path in ("/sample/macs/hold", "/sample/macs/go"):
         (TELLS.set if self.path.endswith("go") else TELLS.clear)()
