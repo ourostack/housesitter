@@ -8,7 +8,7 @@ import { mock } from 'node:test';
 
 const pkg = path.resolve(process.env.PROOF_PACKAGE);
 const source = path.resolve(process.env.PROOF_SOURCE);
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'consumer-2069-'));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'consumer-2069-')));
 const load = (base, file) => import(pathToFileURL(path.join(base, file)));
 const say = (scenario, observation) => console.log(JSON.stringify({ release: process.env.RELEASE, scenario, ...observation }));
 let failures = 0;
@@ -38,8 +38,9 @@ await observe('missing-program', async () => {
 
 await observe('worker', async () => {
   const { default: worker, House } = await load(source, 'push/worker.mjs');
+  const { agentReport } = await load(pkg, 'src/check-in.mjs');
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  for (const scenario of ['silence', 'unknown', 'short-negative', 'sustained-negative', 'one-ready', 'interrupted-negative']) {
+  for (const scenario of ['silence', 'unknown', 'short-negative', 'sustained-negative', 'one-ready', 'interrupted-negative', 'missing-program']) {
     mock.timers.enable({ apis: ['Date'], now: 1800000000000 });
     const objects = new Map(), calls = [];
     const env = { AGENT_NOTICES: 'on', SEAL: 'fictional isolated proof seal', APNS_KEY_ID: 'FIXTURE123', APNS_TEAM_ID: 'FIXTURE123', APNS_KEY_P8: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
@@ -70,6 +71,9 @@ await observe('worker', async () => {
       };
       const due = async () => { for (const obj of objects.values()) for (let i = 0; obj.at !== null && obj.at <= Date.now() && i < 12; i++) { obj.at = null; await obj.house.alarm(); } };
       await post(here); await report('1', true); await report('2', true);
+      const home = path.join(root, `outage-${scenario}`), file = path.join(home, 'answered.json');
+      fs.mkdirSync(path.join(home, 'AgentBundles', 'birch.ouro'), { recursive: true });
+      agentReport('Birch', { home, file, run: () => ({ status: 0, stdout: JSON.stringify({ data: { agent: 'birch', ready: true, daemon_running: true } }) }) });
       for (let minute = 0; minute < 25; minute++) {
         await post(here);
         if (scenario === 'unknown') { await report('1', null); await report('2', null); }
@@ -77,9 +81,13 @@ await observe('worker', async () => {
         if (scenario === 'sustained-negative') { await report('1', false); await report('2', false); }
         if (scenario === 'one-ready') { await report('1', false); await report('2', true); }
         if (scenario === 'interrupted-negative' && (minute < 3 || minute > 20)) { await report('1', false); await report('2', false); }
+        if (scenario === 'missing-program') {
+          const answer = agentReport('Birch', { home, file, run: () => ({ status: null, error: Object.assign(new Error('fictional missing program'), { code: 'ENOENT' }) }) });
+          if (answer) { await report('1', answer.ready); await report('2', answer.ready); }
+        }
         await due(); mock.timers.tick(60000); await due();
       }
-      say(scenario, { noticesBeforeRecovery: calls.map(x => x.kind) });
+      say(scenario, { noticesBeforeRecovery: calls.map(x => x.kind), noticeMinutes: calls.map(x => (x.at - 1800000000000) / 60000) });
       await report('1', true); await due(); mock.timers.tick(60000); await due(); await due();
       say(`${scenario}-recovery`, { notices: calls.map(x => x.kind) });
     } finally { globalThis.fetch = originalFetch; mock.timers.reset(); }
@@ -87,6 +95,10 @@ await observe('worker', async () => {
 });
 
 await observe('checkout-cleanup', async () => {
+  if (process.env.RELEASE === 'v0.6.314') {
+    say('checkout-not-selected', { reason: 'The last unfixed release for this cleanup comparison is v0.6.317' });
+    return;
+  }
   const { hygiene, HYGIENE, realHygieneDeps } = await load(pkg, 'src/worktree-hygiene.mjs');
   const env = { ...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_COMMITTER_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
   const g = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();

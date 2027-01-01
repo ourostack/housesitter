@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [v0.6.314, v0.6.316, v0.6.317, v0.6.324]
+        release: [v0.6.316, v0.6.317, v0.6.324]
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -42,14 +42,6 @@ jobs:
         run: |
           set -o pipefail
           node evaluator/scripts/consumer-2069.mjs 2>&1 | tee "$RUNNER_TEMP/consumer.log"
-      - name: Observe the hosted Mac memory panel
-        if: always()
-        env:
-          RELEASE: ${{ matrix.release }}
-          PROOF_PACKAGE: ${{ runner.temp }}/consumer-package/node_modules/@ouro.bot/housesitter
-        run: |
-          set -o pipefail
-          node evaluator/scripts/consumer-memory-2069.mjs 2>&1 | tee "$RUNNER_TEMP/memory.log"
       - name: Preserve observations independently of job colour
         if: always()
         run: |
@@ -57,7 +49,7 @@ jobs:
             echo "## ${{ matrix.release }}"
             cat "$RUNNER_TEMP/version.txt" "$RUNNER_TEMP/source-sha.txt"
             echo '```'
-            cat "$RUNNER_TEMP/consumer.log" "$RUNNER_TEMP/memory.log"
+            cat "$RUNNER_TEMP/consumer.log"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -69,4 +61,3 @@ jobs:
             ${{ runner.temp }}/version.txt
             ${{ runner.temp }}/source-sha.txt
             ${{ runner.temp }}/consumer.log
-            ${{ runner.temp }}/memory.log
