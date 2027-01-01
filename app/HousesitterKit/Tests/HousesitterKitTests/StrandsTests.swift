@@ -165,7 +165,8 @@ import Testing
     }
 
     /// The phone that sent it was closed before it heard, so another phone can't know where it went.
-    @Test func whatAnotherPhoneSentWaitsAndSaysWhy() async throws {
+    /// Short looks at the chat are enough, whichever KVM answers first.
+    @Test(arguments: [false, true]) func whatAnotherPhoneSentWaitsAndSaysWhy(otherAnswersLast: Bool) async throws {
         let a = try Strand("Studio"), b = try Strand("Garage"), sender = try #require(UserDefaults(suiteName: UUID().uuidString)), store = try #require(UserDefaults(suiteName: UUID().uuidString))
         var (talk, following) = open(a, b, sender)
         await talk.send("slowly count the Macs")
@@ -182,6 +183,7 @@ import Testing
         talk.lost = [b.kvm.url]
         await until("it says why it waits") { talk.said.contains { $0.text.contains("came from another phone") } }
         following.cancel()
+        if otherAnswersLast { try b.mark("slow", "1") }
         try b.plug()
         for _ in 0..<4 { // short looks count together
             (talk, following) = open(a, b, store)
@@ -191,6 +193,27 @@ import Testing
         }
         await until("it is answered", for: 20) { turns("hello, then Studio loses power", a) == 1 }
         #expect(turns("hello, then Studio loses power", b) == 0)
+    }
+
+    /// Another phone sent it to both, and both lost power before either was told to go ahead.
+    @Test(arguments: [false, true]) func whatBothHoldIsAnsweredOnce(otherAnswersLast: Bool) async throws {
+        let a = try Strand("Studio"), b = try Strand("Garage"), store = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let id = UUID().uuidString.lowercased()
+        for strand in [a, b] {
+            _ = try await strand.kvm.ask("/api/talk", ["text": "slowly count the Macs", "id": UUID().uuidString.lowercased()], as: Nothing.self)
+            _ = try await strand.kvm.ask("/api/talk", ["text": "on both", "id": id, "moves": true], as: Nothing.self)
+            strand.unplug()
+        }
+        try await Task.sleep(for: .seconds(12))
+        if otherAnswersLast { try b.mark("slow", "1") }
+        try a.plug()
+        try b.plug()
+        let (talk, following) = open(a, b, store)
+        talk.holding = 0
+        defer { following.cancel() }
+        await until("it is answered", for: 30) { turns("on both", a, b) > 0 }
+        try await Task.sleep(for: .seconds(12)) // long enough for both to be read again
+        #expect(turns("on both", a, b) == 1 && answers("on both", talk) == 1)
     }
 
     /// It takes what the phone sends and says nothing, which is what a phone sees of a KVM without power.
