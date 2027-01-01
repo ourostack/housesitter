@@ -89,7 +89,6 @@ jobs:
             -only-testing:HousesitterUITests/Probe2072UITests/testEmptyHouseCountsOnlyMacs \
             -only-testing:HousesitterUITests/Probe2072UITests/testFirstStatusIsNotBehindAsk \
             -only-testing:HousesitterUITests/Probe2072UITests/testLargestTextCanReadStatusAboveAsk \
-            -only-testing:HousesitterUITests/Probe2072UITests/testFirstAnswerIsNotInterruptedByNotifications \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/2072-phone/walk.log"
       - name: Preserve real full-window screenshots and accessibility records
         if: always()

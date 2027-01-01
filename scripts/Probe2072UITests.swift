@@ -60,15 +60,15 @@ import XCTest
         finger.press(forDuration: 0.05, thenDragTo: finger.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .default, thenHoldForDuration: 0.3)
     }
 
-    private func garage() -> XCUIElement {
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS[c] %@", "Garage mini", "Frozen since")).firstMatch
+    private func firstFrozenHouse() -> XCUIElement {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS[c] %@", "Studio", "Frozen since")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 40))
         return row
     }
 
     func testEmptyHouseCountsOnlyMacs() {
         launch(4193)
-        _ = garage()
+        _ = firstFrozenHouse()
         capture("2072-empty-house-first-window")
         _ = text("3 Macs need a look", timeout: 5)
         let empty = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Housesitter")).firstMatch
@@ -81,7 +81,7 @@ import XCTest
 
     func testFirstStatusIsNotBehindAsk() {
         launch(4193)
-        let frozen = garage()
+        let frozen = firstFrozenHouse()
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 40))
         capture("2072-ordinary-first-status")
@@ -91,7 +91,7 @@ import XCTest
 
     func testLargestTextCanReadStatusAboveAsk() {
         launch(4193, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        let frozen = garage()
+        let frozen = firstFrozenHouse()
         let ask = app.buttons["Ask Housesitter"].firstMatch
         XCTAssertTrue(ask.waitForExistence(timeout: 40))
         capture("2072-largest-first-window")
