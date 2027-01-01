@@ -98,7 +98,7 @@ const COMMAND_FLAGS = {
 // Commands that act on the Mac or send a message: other people see them, so Housesitter needs --why (its own
 // rule: the kit takes a reason and asks for none), and a --dry-run that
 // does not act is answered with what it would do. adopt, restart-copilot and laptop-arrival keep their own --dry-run.
-const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold', 'build-sweep', 'update-kvm']);
+const OWN_DRY_RUN = new Set(['adopt', 'restart-copilot', 'laptop-arrival', 'hold', 'build-sweep', 'update-kvm', 'close-prompt']);
 
 // --why is for an action someone asked for. A dry run or a --status look acts on nothing, and a job the person installed
 // on a timer runs as the person set it up, so these run without one. Each list is the flags a command's installed job

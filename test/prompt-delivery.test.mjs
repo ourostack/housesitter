@@ -1675,6 +1675,7 @@ test('close-prompt presses only the box that was read, and only where its one bu
   assert.match((await attempt('000000000000', box())).why, /has changed/);
   assert.match((await attempt(mark, null)).why, /could not be read/);
   assert.match((await closePrompt({ id: '8', mark }, { boxes: async () => ({ 7: box() }) })).why, /not on the screen/);
+  assert.deepEqual(await closePrompt({ id: '7', mark, dry: true }, { boxes: async () => ({ 7: box() }), close: async (id) => pressed.push(id) }), { ok: true, dry_run: true, would_press: 'OK' });
   assert.deepEqual(pressed, [], 'nothing was pressed in any of these');
 
   assert.match((await attempt(mark, box())).why, /could not be seen to go/);

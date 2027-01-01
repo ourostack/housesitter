@@ -387,6 +387,15 @@
       ]
     },
     {
+      "id": "cli:close-prompt", "group": "sitter-control", "effect": "write",
+      "when": "When a macOS box with one button is stuck on this Mac's screen, there's no KVM to press it with, and you have read it and judged closing it safe.",
+      "errors": [
+        { "code": "needs-why", "means": "close-prompt presses a button on this Mac's screen, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would press." },
+        { "code": "input-invalid", "means": "The prompt's id or its mark is missing.", "fix": "Copy the whole command from close, under prompts.up in housesitter restart-copilot --status --json." },
+        { "code": "action-failed", "means": "The box has changed, has more than one button, could not be read, or somebody is using this Mac. The message says which, and whether it may still be open.", "fix": "Read the prompts again with housesitter restart-copilot --status --json, and decide again." }
+      ]
+    },
+    {
       "id": "cli:build-sweep", "group": "sitter-control", "effect": "write",
       "when": "When disk is tight on an agent Mac: frees build output in idle worktrees no process has open. --dry-run lists it, idle agents' too; --install runs it daily, and every 10 min under the floor.",
       "errors": [
