@@ -8,8 +8,11 @@ import XCTest
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
     private var starts = 0
+    private var selection: NativeSelection?
 
     override func setUp() async throws {
+        try await super.setUp()
+        selection = try NativeSelection(self)
         continueAfterFailure = true
         // Another test can leave the phone on its side.
         XCUIDevice.shared.orientation = .portrait
@@ -18,7 +21,11 @@ import XCTest
     /// By day and after dark, whatever time it is: the house changes colour with the hour.
     private let hours = [("by day", "13"), ("after dark", "22")]
 
-    func testEveryScreen() async throws { for (light, hour) in hours { try await walk("shut, \(light)", hour: hour) } }
+    func testEveryScreen() async throws {
+        for (light, hour) in hours where selection?.includes(hour: hour) != false {
+            try await walk("shut, \(light)", hour: hour)
+        }
+    }
 
     /// Straight after launch: the first, and the next, which remembers its Macs.
     func testNothingOpensUnasked() {
@@ -80,8 +87,9 @@ import XCTest
         for _ in 0..<3 where app.frame.width > app.frame.height { try hinge.rotateRight() }
         XCTAssertGreaterThan(app.frame.height, app.frame.width, "the shut Duo is upright")
         for (posture, name) in [(OuroDuoHinge.Posture.open, "open"), (.partiallyOpen, "half open")] {
+            if selection?.includes(posture: name) == false { continue }
             try hinge.set(posture)
-            for (light, hour) in hours {
+            for (light, hour) in hours where selection?.includes(hour: hour) != false {
                 try await walk("\(name), \(light)", hour: hour, clock: {
                     sleep(2)
                     try hinge.shot("feel \(name) \(light) the clock")
@@ -307,36 +315,43 @@ import XCTest
             try shot(screen)
             XCTContext.runActivity(named: "\(screen), \(posture)") { _ in feel.look().forEach { feel.expect($0) } }
         }
-        start(hour)
-        try clock?()
-        try look("the house")
-        openItsWork()
-        try look("its own work")
+        if selection?.includes(route: "house") != false {
+            start(hour)
+            try clock?()
+            try look("the house")
+            openItsWork()
+            try look("its own work")
+        }
 
-        start(hour)
-        tapAboveTheBox(see("What you asked for"), in: app)
-        _ = see("Needs you")
-        try look("what you asked for")
-        let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
-        scroll(to: garden)
-        XCTAssertTrue(garden.isHittable)
-        garden.tap()
-        _ = see("Waiting: a review of the invitation")
-        _ = see("No one is listed for this")
-        try look("a part's recorded wait")
+        if selection?.includes(route: "part") != false {
+            start(hour)
+            tapAboveTheBox(see("What you asked for"), in: app)
+            _ = see("Needs you")
+            try look("what you asked for")
+            let garden = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+            scroll(to: garden)
+            XCTAssertTrue(garden.isHittable)
+            garden.tap()
+            _ = see("Waiting: a review of the invitation")
+            _ = see("No one is listed for this")
+            try look("a part's recorded wait")
+        }
 
-        start(hour)
-        tapAboveTheBox(see("Studio"), in: app)
-        let control = app.buttons["Control Studio"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout: 20))
-        try look("a Mac")
-        control.tap()
-        _ = see("The screen of Studio")
-        app.buttons["Keyboard"].firstMatch.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        try look("controlling a Mac, typing")
+        if selection?.includes(route: "mac") != false {
+            start(hour)
+            tapAboveTheBox(see("Studio"), in: app)
+            let control = app.buttons["Control Studio"].firstMatch
+            XCTAssertTrue(control.waitForExistence(timeout: 20))
+            try look("a Mac")
+            control.tap()
+            _ = see("The screen of Studio")
+            app.buttons["Keyboard"].firstMatch.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+            try look("controlling a Mac, typing")
+        }
 
         // A long chat with the keyboard up.
+        if selection?.includes(route: "chat") == false { return }
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start(hour)
         let list = "Conversation with Housesitter"

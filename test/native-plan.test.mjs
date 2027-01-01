@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { assertInventory, createPlan, reference, selectJob, verifyRecordings as verifyNativeRecordings, gestureSignature } from '../scripts/native-plan.mjs';
+import { affectsApp } from '../scripts/app-ci.mjs';
+const pythonCommand = process.platform === 'win32' ? 'python' : 'python3';
+// Exercise the portable model without presenting the incomplete original legacy reference as a production pass.
+const verifyRecordings = (proof) => verifyNativeRecordings(proof, { requireCompleteReference: false });
+
+// Deliberately synthetic verifier inputs, never presented as native execution or footage.
+function recordings() {
+  return createPlan().jobs.map((job) => {
+    const artifacts = [];
+    const cases = job.expected.map((expected) => {
+      const attachments = expected.attachments;
+      const occurrences = new Map();
+      for (const attachment of attachments) {
+        const shot = expected.shots.find((shot) => shot.label === attachment.name || shot.name === `${attachment.name}.png`);
+        const stem = attachment.name.replace(/\.(json|txt)$/, '');
+        const check = stem.replace(/^ouro-feel-/, '').replaceAll('-', ' ');
+        const occurrence = occurrences.get(attachment.name) ?? 0;
+        occurrences.set(attachment.name, occurrence + 1);
+        artifacts.push({
+          name: attachment.type === 'public.png' ? `${attachment.name}.png` : attachment.name,
+          method: expected.method, bytes: 10, ...(shot ? { width: shot.width, height: shot.height } : {}),
+          group: `${expected.method}:${stem}:${occurrence}`,
+          ...(attachment.type === 'public.json' ? { jsonContent: { check, passed: true, summary: 'synthetic verifier fixture' } } : {}),
+          ...(attachment.type === 'public.plain-text' ? { textContent: `PASS ${check}: synthetic verifier fixture` } : {}),
+        });
+      }
+      if (['fold', 'duo'].includes(job.family)) {
+        artifacts.push(...expected.shots.map((shot) => ({ ...shot, method: expected.method, bytes: 10 })));
+      }
+      if (/^(Feel|Duo)Tests\//.test(expected.method)) artifacts.push({
+        name: 'housesitter-native-context.json', method: expected.method, bytes: 10,
+        context: { job: job.id, method: expected.method, scenario: job.scenario },
+        jsonContent: { job: job.id, method: expected.method, scenario: job.scenario },
+      });
+      return { method: expected.method, result: expected.result, seconds: 1,
+        contexts: /^(Feel|Duo)Tests\//.test(expected.method) ? [{ job: job.id, method: expected.method, scenario: job.scenario }] : [],
+        activities: [...job.scenes, ...job.checks.find(({ method }) => method === expected.method).titles,
+          ...job.gestures.find(({ method }) => method === expected.method).signatures],
+        attachments,
+      };
+    });
+    if (job.movie) artifacts.push({
+      name: job.movie.name, movie: true, bytes: 100, seconds: 12.9, samples: 387, mediaBytes: 90,
+      videoTracks: [{ id: 1, codec: 'avc1', samples: 387, width: 1206, height: 2622 }],
+      decode: { decoder: 'AVFoundation', status: 'completed', sha256: 'a'.repeat(64), seconds: 12.9,
+        adapterSha256: createHash('sha256').update(readFileSync(new URL('../scripts/native-movie.swift', import.meta.url))).digest('hex'),
+        tracks: [{ id: 1, frames: 387, width: 1206, height: 2622, distinctFrames: 300 }] },
+    });
+    artifacts.forEach((artifact, index) => {
+      artifact.root = 0;
+      artifact.path = `${index}-${artifact.name}`;
+      artifact.sha256 = 'a'.repeat(64);
+      if (artifact.name.endsWith('.png')) artifact.validation = 'png-decoded';
+      if (artifact.name.endsWith('.mp4')) artifact.validation = 'mp4-decoded';
+      if (artifact.name.endsWith('.json')) {
+        artifact.textContent = JSON.stringify(artifact.jsonContent);
+        artifact.validation = 'json-parsed';
+      }
+      if (artifact.name.endsWith('.txt')) artifact.validation = 'text-decoded';
+      if (/\.(json|txt)$/.test(artifact.name)) {
+        artifact.bytes = Buffer.byteLength(artifact.textContent);
+        artifact.sha256 = createHash('sha256').update(artifact.textContent).digest('hex');
+      }
+    });
+    return { job: job.id, seconds: 550, producers: job.producer, shutdown: 'verified-owned',
+      attempts: [{ job: job.id, cases, artifacts }],
+    };
+  });
+}
+const reject = (mutate, pattern) => {
+  const proof = recordings();
+  mutate(proof);
+  assert.throws(() => verifyRecordings(proof), pattern);
+};
+function textArtifact(name, method, textContent = '{"extra":true}') {
+  return { name, method, textContent, root: 0, path: `extra-${name}`,
+    bytes: Buffer.byteLength(textContent), sha256: createHash('sha256').update(textContent).digest('hex'),
+    validation: name.endsWith('.json') ? 'json-parsed' : 'text-decoded',
+    ...(name.endsWith('.json') ? { jsonContent: JSON.parse(textContent) } : {}),
+  };
+}
+
+test('original pinches, targets, directions, geometry and gesture order cannot be replaced by scalar counts', () => {
+  const pinch = reference.cases.flatMap(({ gestures }) => gestures).find((title) => title.startsWith('Pinch'));
+  assert.ok(pinch, 'the original screen pinch must be measured and required');
+  assert.equal(gestureSignature(pinch), pinch);
+  assert.notEqual(gestureSignature('Swipe left "Screen"'), gestureSignature('Swipe right "Screen"'));
+  assert.notEqual(gestureSignature('Tap "Studio" Button'), gestureSignature('Tap "Wrong screen" Button'));
+  reject((proof) => {
+    for (const recording of proof) for (const actual of recording.attempts[0].cases) {
+      actual.activities = actual.activities.map((title) => title.startsWith('Swipe') ? 'Swipe right "Wrong screen"' : title);
+    }
+  }, /ordered scenario gestures/);
+  reject((proof) => {
+    const actual = proof.flatMap(({ attempts }) => attempts[0].cases).find(({ activities }) => activities.includes(pinch));
+    actual.activities.splice(actual.activities.indexOf(pinch), 1);
+  }, /ordered scenario gestures/);
+  reject((proof) => {
+    const actual = proof.flatMap(({ attempts }) => attempts[0].cases).find(({ activities }) => activities.includes(pinch));
+    actual.activities[actual.activities.indexOf(pinch)] = pinch.replace('scale 0.3', 'scale 0.4');
+  }, /ordered scenario gestures/);
+  reject((proof) => {
+    const actual = proof.flatMap(({ attempts }) => attempts[0].cases).find(({ activities }) => activities.some((title) => title.startsWith('Tap ')));
+    actual.activities[actual.activities.findIndex((title) => title.startsWith('Tap '))] = 'Tap "Wrong screen" Button';
+  }, /ordered scenario gestures/);
+  reject((proof) => {
+    const actual = proof.flatMap(({ attempts }) => attempts[0].cases).find(({ activities }) => new Set(activities.map(gestureSignature).filter(Boolean)).size >= 2);
+    const positions = actual.activities.map((title, index) => gestureSignature(title) ? index : -1).filter((index) => index >= 0);
+    const other = positions.find((index) => actual.activities[index] !== actual.activities[positions[0]]);
+    [actual.activities[positions[0]], actual.activities[other]] = [actual.activities[other], actual.activities[positions[0]]];
+  }, /ordered scenario gestures/);
+});
+
+test('only the known producer clock portions can vary between complete native repetitions', () => {
+  const proof = recordings();
+  let clocks = 0;
+  for (const recording of proof) for (const actual of recording.attempts[0].cases) {
+    actual.activities = actual.activities.map((title) => {
+      if (title.includes('<sample-clock>')) clocks += 1;
+      return title.replaceAll('<sample-clock>', '12:35PM');
+    });
+  }
+  assert.ok(clocks > 0);
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  for (const recording of proof) for (const actual of recording.attempts[0].cases) {
+    actual.activities = actual.activities.map((title) => title.replaceAll('12:35PM', '12:36PM'));
+  }
+  assert.equal(verifyRecordings(proof).jobs, 27);
+  assert.notEqual(gestureSignature('Tap "Clock at 12:35PM" Button'), gestureSignature('Tap "Clock at 12:36PM" Button'));
+  reject((proof) => {
+    const actual = proof.flatMap(({ attempts }) => attempts[0].cases).find(({ activities }) => activities.some((title) => title.includes('Build agent needs your OK before')));
+    actual.activities = actual.activities.map((title) => title.replace('Build agent needs your OK before', 'Wrong agent needs your OK before'));
+  }, /ordered scenario gestures/);
+});
+
+test('structural movie metadata, stale decode proofs and static frame cards cannot pass the full gate', () => {
+  reject((proof) => { proof[0].attempts[0].artifacts.find(({ movie }) => movie).validation = 'mp4-structured'; }, /verified hosted AVFoundation decode/);
+  reject((proof) => { delete proof[0].attempts[0].artifacts.find(({ movie }) => movie).decode; }, /trusted complete native movie decode/);
+  reject((proof) => { proof[0].attempts[0].artifacts.find(({ movie }) => movie).decode.sha256 = 'b'.repeat(64); }, /trusted complete native movie decode/);
+  reject((proof) => { proof[0].attempts[0].artifacts.find(({ movie }) => movie).decode.tracks[0].distinctFrames = 1; }, /trusted complete native movie decode/);
+});
+
+test('the production gate cannot claim complete legacy evidence before the original native export is provided', () => {
+  assert.equal(verifyRecordings(recordings()).legacyComplete, false);
+  assert.throws(() => verifyNativeRecordings(recordings()), /complete original Duo\/fold native attachment exports/);
+});
+
+test('all non-PNG exports need a real existing non-skipped owner or an explicit raw diagnostic obligation', () => {
+  reject((proof) => { proof[0].attempts[0].artifacts.push(textArtifact('extra.json', null)); }, /extra unassociated artifact/);
+  reject((proof) => { proof[0].attempts[0].artifacts.push(textArtifact('extra.txt', null, 'unassociated text')); }, /extra unassociated artifact/);
+  reject((proof) => { proof[0].attempts[0].artifacts.push(textArtifact('extra.json', 'FeelTests/testDoesNotExist()')); }, /unknown\/nonexistent method/);
+  reject((proof) => {
+    const recording = proof.find(({ attempts }) => attempts[0].cases.some(({ method }) => method === 'PagesTests/testSaveThePages()'));
+    recording.attempts[0].artifacts.push(textArtifact('extra.json', 'PagesTests/testSaveThePages()'));
+  }, /attached to skipped method/);
+  reject((proof) => {
+    const recording = proof.find(({ job }) => job === 'feel-clock');
+    recording.attempts[0].artifacts.push(textArtifact('extra.json', recording.attempts[0].cases[0].method));
+  }, /missing\/extra exported attachments/);
+});
+
+test('each repeated label needs distinct physical exports and consistent JSON/text capture identities', () => {
+  reject((proof) => {
+    const attempt = proof.find(({ job }) => job === 'feel-screens-13').attempts[0];
+    const first = attempt.artifacts.find((artifact) => artifact.name.endsWith('.json'));
+    const second = attempt.artifacts.findIndex((artifact) => artifact !== first && artifact.name === first.name);
+    assert.ok(second >= 0);
+    attempt.artifacts[second] = structuredClone(first);
+  }, /duplicate physical exported artifact identity/);
+  reject((proof) => {
+    const attempt = proof.find(({ job }) => job === 'feel-screens-13').attempts[0];
+    const first = attempt.artifacts.find((artifact) => artifact.name.endsWith('.json'));
+    const second = attempt.artifacts.find((artifact) => artifact !== first && artifact.name === first.name);
+    second.group = first.group;
+  }, /duplicate\/missing\/inconsistent Feel capture/);
+  reject((proof) => {
+    const actual = proof.find(({ job }) => job === 'fold-open-13-house').attempts[0].cases[0];
+    actual.activities.unshift(actual.activities[0]);
+  }, /duplicate scene sequence/);
+});
+
+test('parsed content and raw log/database scenarios must agree, not only the XCTest result', () => {
+  reject((proof) => {
+    const actual = proof.find(({ job }) => job === 'feel-screens-13').attempts[0].cases[0];
+    actual.logContexts = [{ job: 'feel-screens-22', method: actual.method, scenario: { hour: '22' } }];
+  }, /contradictory raw log\/database scenario/);
+  reject((proof) => { proof.find(({ job }) => job === 'feel-clock').attempts[0].artifacts[0].validation = 'signature-only'; }, /PNG needs/);
+  reject((proof) => {
+    const artifact = proof.find(({ job }) => job === 'feel-screens-13').attempts[0].artifacts.find(({ name }) => name.endsWith('.json'));
+    artifact.jsonContent.passed = false;
+  }, /inconsistent recorded JSON document/);
+  reject((proof) => {
+    const artifact = proof.find(({ job }) => job === 'feel-screens-13').attempts[0].artifacts.find(({ name }) => name.endsWith('.txt'));
+    artifact.textContent = 'not the recorded check';
+    artifact.bytes = Buffer.byteLength(artifact.textContent);
+    artifact.sha256 = createHash('sha256').update(artifact.textContent).digest('hex');
+  }, /inconsistent\/failed Feel JSON\/text content/);
+});
+
+test('the native parser rejects incomplete PNGs, malformed JSON and contradictory database/log contexts', () => {
+  const result = spawnSync(pythonCommand, ['-B', '-m', 'unittest', 'discover', '-s', 'test', '-p', 'test_native_results.py'], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('the measured plan preserves all original families, delegated skips and complete finite fixture states', () => {
+  assertInventory();
+  const plan = createPlan();
+  const result = verifyRecordings(recordings());
+  assert.equal(result.originalRecords, 65);
+  assert.equal(reference.cases.filter(({ family }) => family === 'app').length, 47);
+  const delegated = plan.jobs.filter(({ family }) => family === 'app').flatMap(({ expected }) => expected).filter(({ result }) => result === 'skipped');
+  assert.equal(delegated.length, 9);
+  for (const posture of ['open', 'half open']) for (const hour of ['13', '22']) {
+    const routes = plan.jobs.filter((job) => job.family === 'fold' && job.scenario.posture === posture && job.scenario.hour === hour)
+      .flatMap((job) => job.scenario.routes);
+    assert.deepEqual(routes.sort(), ['chat', 'house', 'mac', 'part']);
+    const scenes = plan.jobs.filter((job) => job.family === 'fold' && job.scenario.posture === posture && job.scenario.hour === hour)
+      .flatMap((job) => job.scenes);
+    assert.equal(scenes.length, 10);
+    assert.equal(new Set(scenes).size, 10);
+  }
+  for (const hour of ['13', '22']) {
+    const house = selectJob(`duo-houses-${hour}`);
+    assert.equal(house.expected[0].shots.length, 8); // All four fixtures, shut and open, at this hour.
+    assert.deepEqual(selectJob(`feel-screens-${hour}`).scenario.routes, ['house', 'part', 'mac', 'chat']);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(new URL('../app/UITests/NativeCases.json', import.meta.url))), plan);
+});
+
+test('one strict CI selector rejects empty, unknown, malformed and inconsistent scenario/selector input', () => {
+  for (const path of ['scripts/native-plan.mjs', 'scripts/native-results.py', 'scripts/native-movie.swift', 'spec/native-reference.json', 'test/native-plan.test.mjs', 'test/test_native_results.py']) assert.equal(affectsApp([path]), true);
+  for (const id of [undefined, '', ' ', 'feel-screens-99', 'feel-screens-13,feel-screens-22', 'HousesitterUITests/FeelTests', '{}']) {
+    assert.throws(() => selectJob(id), /Native proof:/);
+  }
+  const plan = createPlan();
+  plan.jobs.find(({ id }) => id === 'feel-screens-13').scenario.hour = '99';
+  assert.throws(() => assertInventory(plan), /inconsistent/);
+  const omitted = createPlan();
+  omitted.jobs = omitted.jobs.filter(({ family }) => family !== 'off-network');
+  assert.throws(() => assertInventory(omitted), /inventory/);
+  const selector = createPlan();
+  selector.jobs[0].selectors.push('HousesitterUITests/AppUITests/testDoesNotExist');
+  assert.throws(() => assertInventory(selector), /inconsistent/);
+  const future = spawnSync(process.execPath, ['-e', `
+const fs = require('node:fs');
+const read = fs.readFileSync, list = fs.readdirSync;
+fs.readdirSync = (...args) => [...list(...args), 'FutureUITests.swift'];
+fs.readFileSync = (file, ...args) => String(file).endsWith('FutureUITests.swift') ? 'func testANewNativeJob() {}' : read(file, ...args);
+require('node:module').syncBuiltinESMExports();
+import('./scripts/native-plan.mjs').then(({assertInventory}) => {
+  require('node:assert/strict').throws(() => assertInventory(), /unplanned native test source/);
+}).catch(error => { console.error(error); process.exitCode = 1; });
+`], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(future.status, 0, future.stderr);
+});
+
+test('missing, extra, duplicate, nonexistent, skipped and scenario-inconsistent native records fail closed', () => {
+  reject((proof) => proof.pop(), /missing jobs/);
+  reject((proof) => proof.push(proof[0]), /duplicate recording/);
+  reject((proof) => { proof[0].attempts[0].cases.pop(); }, /missing\/extra/);
+  reject((proof) => { proof[0].attempts[0].cases[1] = proof[0].attempts[0].cases[0]; }, /duplicate method/);
+  reject((proof) => { proof[0].attempts[0].cases[0].method = 'AppUITests/testDoesNotExist()'; }, /method/);
+  reject((proof) => { proof[0].attempts[0].cases.find(({ result }) => result === 'passed').result = 'skipped'; }, /no new skips/);
+  reject((proof) => { proof.find(({ job }) => job === 'feel-screens-13').attempts[0].cases[0].contexts = []; }, /scenario/);
+  reject((proof) => { proof.find(({ job }) => job === 'feel-screens-13').attempts[0].cases[0].contexts[0].scenario = { hour: '22' }; }, /scenario/);
+  reject((proof) => { const actual = proof.find(({ job }) => job === 'duo-houses-13').attempts[0].cases[0]; actual.contexts.push(actual.contexts[0]); }, /scenario/);
+});
+
+test('each state needs its actual checks and named real exported attachments, not just global method equality', () => {
+  reject((proof) => { proof.find(({ job }) => job === 'fold-open-13-chat').attempts[0].cases[0].activities.shift(); }, /scene sequence/);
+  reject((proof) => { const actual = proof.find(({ job }) => job === 'fold-open-13-chat').attempts[0].cases[0]; actual.activities.splice(actual.activities.findIndex((title) => title.startsWith('Ouro Feel:')), 1); }, /scenario checks/);
+  reject((proof) => { proof.find(({ job }) => job === 'fold-open-13-chat').attempts[0].cases[0].activities.pop(); }, /scenario gesture/);
+  reject((proof) => { proof.find(({ job }) => job === 'feel-screens-13').attempts[0].cases[0].attachments = []; }, /attachments/);
+  reject((proof) => { proof.find(({ job }) => job === 'feel-clock').attempts[0].artifacts.shift(); }, /screenshot|exported attachments/);
+  reject((proof) => { proof.find(({ job }) => job === 'feel-clock').attempts[0].artifacts.pop(); }, /exported scenario context/);
+  reject((proof) => { proof.find(({ job }) => job === 'duo-houses-13').attempts[0].artifacts[0].width++; }, /dimension/);
+  reject((proof) => { const attempt = proof.find(({ job }) => job === 'duo-houses-13').attempts[0]; attempt.artifacts.push(attempt.artifacts[0]); }, /duplicate/);
+  reject((proof) => { proof[0].attempts[0].artifacts.find(({ movie }) => movie).movie = false; }, /real midnight movie/);
+  reject((proof) => { proof[0].attempts[0].artifacts.find(({ movie }) => movie).seconds = 0; }, /real midnight movie/);
+  reject((proof) => { proof[0].seconds = 600; }, /below 600/);
+  reject((proof) => { proof[0].producers = []; }, /producer/);
+});
+
+test('raw attempts are retained and an exact failure-only retry cannot hide unrun tests', () => {
+  const proof = recordings();
+  const recording = proof.find(({ job }) => job === 'duo-chat');
+  const first = recording.attempts[0];
+  recording.attempts.push(structuredClone(first));
+  first.cases[0].result = 'failed';
+  assert.equal(verifyRecordings(proof).jobs, createPlan().jobs.length);
+  assert.equal(first.cases[0].result, 'failed');
+  reject((proof) => {
+    const recording = proof.find(({ job }) => job === 'duo-chat');
+    recording.attempts[0].cases[0].result = 'failed';
+    recording.attempts.push({ job: recording.job, cases: [], artifacts: [] });
+  }, /no-test retry/);
+  reject((proof) => { proof[0].attempts.push(structuredClone(proof[0].attempts[0])); }, /unneeded/);
+});
+
+test('the actual reader retains repeated original methods and rejects unfinished/no-case native logs', () => {
+  const python = spawnSync(pythonCommand, ['-B', '-c', `
+import runpy
+import sqlite3
+import struct
+from pathlib import Path
+from unittest.mock import patch
+m=runpy.run_path('scripts/native-results.py')
+text="""Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' started.
+    t = 1.0s HOUSESITTER_NATIVE_CONTEXT {"job":"feel-screens-13","method":"FeelTests/testEveryScreen()","scenario":{"hour":"13"}}
+Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' passed (1.0 seconds).
+Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' started.
+Test Case '-[HousesitterUITests.FeelTests testEveryScreen]' passed (2.0 seconds).
+"""
+with patch.object(Path,'read_text',return_value=text):
+    cases=m['log_cases'](Path('test.log'),Path('.'))
+assert len(cases)==2 and cases[0]['seconds']==1 and cases[1]['seconds']==2
+assert cases[0]['contexts'][0]['job']=='feel-screens-13'
+with patch.object(Path,'read_text',return_value=text.splitlines()[0]):
+    try: m['log_cases'](Path('test.log'),Path('.'))
+    except ValueError: pass
+    else: raise AssertionError('unfinished case accepted')
+with patch.object(Path,'rglob',return_value=iter([])):
+    try: m['read_cases'](Path('.'))
+    except ValueError: pass
+    else: raise AssertionError('no cases accepted')
+connection=sqlite3.connect(':memory:')
+connection.executescript("""
+CREATE TABLE TestCases(identifier TEXT);
+CREATE TABLE TestCaseRuns(testCase_fk INTEGER,result TEXT,duration REAL);
+CREATE TABLE Activities(parent_fk INTEGER,testCaseRun_fk INTEGER,title TEXT,startTime REAL);
+CREATE TABLE Attachments(activity_fk INTEGER,name TEXT,uniformTypeIdentifier TEXT,uuid TEXT,timestamp REAL);
+INSERT INTO TestCases VALUES ('FeelTests/testEveryScreen()');
+INSERT INTO TestCaseRuns VALUES (1,'Success',1);
+INSERT INTO TestCaseRuns VALUES (1,'Success',2);
+INSERT INTO Activities VALUES (NULL,1,'case root',0);
+INSERT INTO Activities VALUES (1,NULL,'Ouro Feel: the words are whole',1);
+INSERT INTO Activities VALUES (2,NULL,'HOUSESITTER_NATIVE_CONTEXT {"job":"feel-screens-13","method":"FeelTests/testEveryScreen()","scenario":{"hour":"13"}}',2);
+INSERT INTO Activities VALUES (NULL,2,'second raw record',3);
+INSERT INTO Attachments VALUES (2,'actual.json','public.json','uuid',1);
+""")
+with patch.object(Path,'rglob',return_value=iter([Path('result.xcresult/database.sqlite3')])), patch.object(Path,'is_file',return_value=False), patch.object(sqlite3,'connect',return_value=connection):
+    cases=m['read_cases'](Path('.'))
+assert len(cases)==2 and cases[0]['contexts'][0]['job']=='feel-screens-13'
+assert cases[0]['attachments'][0]['name']=='actual.json'
+assert 'Ouro Feel: the words are whole' in cases[0]['activities']
+assert not cases[1]['contexts'] and not cases[1]['attachments']
+def atom(kind,payload): return struct.pack('>I4s',8+len(payload),kind)+payload
+header=b'\\x00'*12+struct.pack('>II',1000,12900)
+samples=b'\\x00'*8+struct.pack('>I',387)
+movie=atom(b'ftyp',b'isom')+atom(b'moov',atom(b'mvhd',header)+atom(b'trak',atom(b'mdia',atom(b'minf',atom(b'stbl',atom(b'stsz',samples))))))+atom(b'mdat',b'recorded-samples')
+try: m['movie_metadata'](movie)
+except ValueError: pass
+else: raise AssertionError('sample counts without codec/tables/playable media are not movie proof')
+try: m['movie_metadata'](atom(b'ftyp',b'isom'))
+except ValueError: pass
+else: raise AssertionError('an empty MP4 header is not a movie')
+`], { encoding: 'utf8' });
+  assert.equal(python.status, 0, python.stderr);
+});
