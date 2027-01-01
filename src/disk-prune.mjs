@@ -33,7 +33,7 @@
 //   session untouched for 72 h; gh cache entries older than 24 h (see `archivedQuiet`); the leaked code-sign clones of
 //   Chromium browsers (see `leakedCloneQuiet`); whole session folders untouched for 14 days (known/archived), or for
 //   `unlistedSessionQuiet` (48 h by default, `disk_prune.unlisted_session_quiet_hours`) when the app never knew the session;
-//   idle Rust build outputs including standalone Cargo target directories under ~/code and dead-PID `.seeding-`/`.gone-`
+//   idle Rust build outputs including standalone Cargo target directories where agents keep work and dead-PID `.seeding-`/`.gone-`
 //   leftovers under ~/.cache/tandem-engine-target; the daily breakdown.
 //   Every pass records how long each phase took.
 // Each hour it records free space in a ledger; each day it measures where the bytes are and says which sources grew,
@@ -122,7 +122,7 @@ export const DP = {
   buildOutputQuiet: 2 * 3600000, // a build folder goes only after nothing in its checkout changed for this long
   sharedBuildQuiet: 2 * 3600000, // in the one Rust build folder cargo's config shares between checkouts, a build goes after this long unwritten
   sharedPublishedQuiet: 7 * 24 * 3600000, // ... and one of a published crate, which serves every checkout, after this
-  safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders under ~/code wait this long untouched
+  safeBuildOutputQuiet: 24 * 3600000, // in safe mode, standalone Cargo target folders wait this long untouched
   buildSearchBudget: 8 * 60000, // finding build output ends after this: with a thousand checkouts on a loaded Mac it took five minutes
   buildOutputBudget: 5 * 60000, // removing what it found then ends after this, however long the search took; the rest wait for the next pass
   // `housesitter build-sweep` (only the build-output stage) runs daily, and on every pass of its job under the floor, with this shorter quiet.
@@ -681,6 +681,8 @@ export async function pass(opts, deps, say = () => {}) {
       for (const id of rows?.archived || []) {
         if (late()) break;
         if (rows.live.has(id)) continue;
+        // Most archived ids have no history left to compress; asking Shepherd costs a sqlite3 process each.
+        if (deps.historyToCompress && !deps.historyToCompress(id)) continue;
         const r = await deps.compress(id, { dryRun: Boolean(opts.dry_run) });
         if (!r.ok) continue;
         const saved = opts.dry_run ? r.before : r.before - r.after;
@@ -1209,7 +1211,7 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // Idle build output: what each hourly retention removes and all `housesitter build-sweep` runs. Build folders found in every
 // worktree git lists for the repositories under the repo roots (Orca's and plain `git worktree add` ones alike), and in the app's
 // worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); Rust builds those checkouts link to outside
-// themselves, and ones there whose checkout is gone (`linkedBuildsIn`); standalone Cargo target folders under ~/code; dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
+// themselves, and ones there whose checkout is gone (`linkedBuildsIn`); standalone Cargo target folders where agents keep work (`agentFolders`); dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
 // no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
@@ -1754,45 +1756,51 @@ function holdsProtected(dir, depth = 4) {
   return false;
 }
 
-// Standalone non-git Cargo target directories directly under ~/code (e.g. ~/code/tandem-*-target):
-// holds Cargo's CACHEDIR.TAG, has no Cargo.toml at root and no .git checkout inside, and is not a symlink or held path.
+// A Cargo target directory that stands on its own: a real folder with a CACHEDIR.TAG and the `.rustc_info.json` Cargo keeps in every
+// target, no Cargo.toml at its root and no .git inside. The tag alone proves nothing: a Python environment has one, and so has Cargo's
+// own store of downloaded crates, with the same words in it.
+function isStandaloneCargo(dir) {
+  return Boolean(fileStat(dir, TAG) && fileStat(dir, '.rustc_info.json')) && !HELD.test(dir) && !fs.existsSync(path.join(dir, 'Cargo.toml')) && !holdsCheckout(dir);
+}
+// The ones directly under a folder (e.g. ~/code/tandem-*-target). `buildOutputsIn` finds them further down.
 export function standaloneCargoTargetsIn(codeDir) {
-  const out = [];
-  let ents; try { ents = fs.readdirSync(codeDir, { withFileTypes: true }); } catch { return out; }
-  for (const e of ents) {
-    if (!e.isDirectory() || e.isSymbolicLink()) continue;
-    const dir = path.join(codeDir, e.name);
-    if (HELD.test(dir)) continue;
-    if (!fs.existsSync(path.join(dir, 'CACHEDIR.TAG'))) continue;
-    if (fs.existsSync(path.join(dir, 'Cargo.toml')) || holdsCheckout(dir) || isEmptied(dir)) continue;
-    out.push({ dir, checkout: null, standalone: true });
-  }
-  return out;
+  let ents; try { ents = fs.readdirSync(codeDir, { withFileTypes: true }); } catch { return []; }
+  return ents.filter((e) => e.isDirectory()).map((e) => path.join(codeDir, e.name)).filter(isStandaloneCargo).map((dir) => ({ dir, checkout: null, standalone: true }));
+}
+// Where agents keep work besides the repositories: every folder in home except hidden ones, the ones macOS keeps for the person (looking
+// there makes it ask them) and saved work; and ~/.local/state, where tools give agents a folder each.
+export function agentFolders(home) {
+  const skip = new Set(['Library', 'Applications', ...personal].map((n) => n.toLowerCase()));
+  let ents; try { ents = fs.readdirSync(home, { withFileTypes: true }); } catch { ents = []; }
+  const own = ents.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !skip.has(e.name.toLowerCase())).map((e) => path.join(home, e.name));
+  return [...own, path.join(home, '.local', 'state')].filter((d) => !HELD.test(d));
 }
 
 // Build output under a folder, nested checkouts included: a `target` holding Cargo's CACHEDIR.TAG beside a Cargo.toml (so
 // `engine/target`), `node_modules/.cache`, a SwiftPM `.build` beside a Package.swift, and Xcode's `DerivedData`. Never descends
 // into `.git`, session folders, symlinks or the folders it returns. `lane` matches what the lane stage takes instead: any
 // `engine/target` or CACHEDIR.TAG `target`, and lane scratch (`LANE_SCRATCH`) that holds no checkout. `xcode` also takes Xcode's output under any other name.
-// A `target` beside a Cargo.toml that is a symlink is added to `links`, when given, for `linkedBuildsIn` to judge. Folders whose real
-// path is in `skip` were searched already.
-export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false, links = null, skip = null } = {}) {
+// A `target` beside a Cargo.toml that is a symlink is added to `links`, when given, for `linkedBuildsIn` to judge. A
+// standalone Cargo target folder in no checkout is added to `standalone`, when given. Folders whose real path is in `skip` were searched already.
+export function buildOutputsIn(root, { maxDepth = 8, lane = false, until = Infinity, xcode = false, links = null, standalone = null, skip = null } = {}) {
   const found = [];
   let at = root; try { at = fs.realpathSync(root); } catch { /* the walk finds nothing */ }
   const has = (...p) => fs.existsSync(path.join(...p));
-  const walk = (dir, depth) => {
+  const walk = (dir, depth, inCheckout) => {
     let ents; try { ents = Date.now() < until ? fs.readdirSync(dir, { withFileTypes: true }) : []; } catch { return; }
+    inCheckout ||= ents.some((e) => e.name === '.git');
     for (const e of ents) {
       if (links && e.name === 'target' && e.isSymbolicLink() && has(dir, 'Cargo.toml')) links.push(path.join(dir, e.name));
       if (!e.isDirectory() || e.isSymbolicLink() || e.name === '.git' || e.name === 'session-state') continue;
       const p = path.join(dir, e.name);
       if (e.name === 'node_modules') { if (!lane && has(p, '.cache')) found.push(path.join(p, '.cache')); continue; }
+      if (standalone && !inCheckout && isStandaloneCargo(p)) { standalone.push(p); continue; }
       if (e.name === 'target') { if (has(p, 'CACHEDIR.TAG') && (lane || has(dir, 'Cargo.toml')) || (lane && path.basename(dir) === 'engine')) found.push(p); continue; }
       if (lane ? LANE_SCRATCH.test(e.name) && !holdsCheckout(p) : (e.name === '.build' && has(dir, 'Package.swift')) || e.name === 'DerivedData' || (xcode && isXcodeOutput(p))) { found.push(p); continue; }
-      if (depth < maxDepth && !skip?.has(path.join(at, path.relative(root, p)))) walk(p, depth + 1);
+      if (depth < maxDepth && !skip?.has(path.join(at, path.relative(root, p)))) walk(p, depth + 1, inCheckout);
     }
   };
-  walk(root, 1);
+  walk(root, 1, Boolean(standalone && checkoutOf(path.join(root, 'x'))));
   return found;
 }
 // The nearest git checkout that holds a path, or null.
@@ -2232,7 +2240,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     if (idx.dirty()) { try { writeJson(indexFile, idx.data()); } catch { /* the next pass walks again */ } }
   };
   const nothingNewer = (d, ms) => { const r = sh('/usr/bin/find', [d, '-mtime', `-${Math.ceil(ms / 86400000)}`, '-print', '-quit'], { timeout: 300000 }); return !r.error && !r.stdout.trim(); };
-  let protectedPaths = null;
+  let protectedPaths = null, jobs = null;
   const commons = new Map();
   const gitCommon = (d) => { if (!commons.has(d)) commons.set(d, gitCommonDir(d)); return commons.get(d); };
   // A fetch, PR lookup or session archive can outlast the earlier proof. Git's own check skips ignored files.
@@ -2302,6 +2310,27 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       });
     }
     return out;
+  };
+  // The text of every launchd job, shell commands in it included, with home written out.
+  const jobTexts = () => colimaJobDirs.flatMap((dir) => {
+    let names; try { names = fs.readdirSync(dir); } catch { return []; }
+    return names.filter((n) => n.endsWith('.plist')).map((n) => { try { return fs.readFileSync(path.join(dir, n), 'utf8'); } catch { return ''; } });
+  }).map((text) => {
+    const plain = text.replace(/&quot;|&apos;|["']/g, '').replaceAll('&amp;', '&').replace(/\$HOME\b|\$\{HOME\}|~(?=[/\s<;&])/g, () => home);
+    return [plain, ...[...plain.matchAll(/<string>(\/[^<]+)<\/string>/g)].map((m) => canon(m[1]))].join('\n');
+  });
+  // Whether a launchd job runs from a build that stands alone. Such a build has no checkout to protect it, and nothing holds it open between
+  // two runs of the job. The job may name it or a path in it, or go to a folder above it and name the rest. `alone`: one that only goes
+  // to the folder it is in counts too, since a script there may run it; not home, which many jobs name.
+  const jobRunsFrom = (dir, { alone = false } = {}) => {
+    jobs ||= jobTexts();
+    const names = (text, p, end) => { for (let i = text.indexOf(p); i >= 0; i = text.indexOf(p, i + 1)) if (end.test(text[i + p.length] ?? '\n')) return true; return false; };
+    const at = /[/<\s;&|):]/, exact = /[<\s;&|):]/;
+    return [...new Set([dir, canon(dir)])].some((d) => jobs.some((text) => {
+      if (names(text, d, at) || (alone && path.dirname(d) !== canon(home) && path.dirname(d) !== home && names(text, path.dirname(d), exact))) return true;
+      for (let up = path.dirname(d); up !== '/'; up = path.dirname(up)) if (text.includes(`${path.relative(up, d)}/`) && names(text, up, exact)) return true;
+      return false;
+    }));
   };
   const load_protected = () => {
     if (protectedPaths) return;
@@ -2398,26 +2427,33 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
-    // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders directly under ~/code.
+    // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders under ~/code and
+    // wherever else agents keep work (`agentFolders`), where only those and links are looked for.
     // With `from`, the search starts at that place and goes round; `onCut` hears where the next one should start when `until` cut this one short.
     buildOutputs: ({ until = Infinity, xcode, from, onCut } = {}) => {
-      const seen = new Set(), out = [], links = [];
+      const seen = new Set(), out = [], links = [], alone = [];
       const add = (x) => { const real = canon(x.dir); if (!seen.has(real)) { seen.add(real); out.push(x); } };
       const turned = from !== undefined, trees = worktreesOf(reposUnder(repoRoots, { late: () => Date.now() >= until })).map((w) => ({ dir: w.dir, tree: true })), skip = new Set(turned ? trees.map((w) => canon(w.dir)) : []);
-      const roots = [wt, path.join(copilotHome, 'code'), path.join(home, 'code'), laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir }));
-      const all = [...trees, ...roots], places = turned ? inTurn(all, from, (p) => p.dir) : all;
+      const code = path.join(home, 'code'), roots = [wt, path.join(copilotHome, 'code'), code, laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir, standalone: dir === code ? alone : null })), own = new Set(roots.map((r) => canon(r.dir).toLowerCase())); // searched on their own terms
+      const agents = agentFolders(home).filter((dir) => !own.has(canon(dir).toLowerCase()));
+      if (!checkoutOf(path.join(home, 'x'))) alone.push(...agents.filter(isStandaloneCargo)); // the search looks only inside each
+      const others = agents.map((dir) => ({ dir, standalone: alone, only: true }));
+      const all = [...trees, ...roots, ...others], places = turned ? inTurn(all, from, (p) => p.dir) : all;
       // The time ran out before every checkout was listed, so what comes after the place it has can't be known: it keeps that one.
       const listed = Date.now() < until;
       if (turned && !listed && from) onCut?.(from);
       for (const [i, p] of places.entries()) {
-        for (const dir of buildOutputsIn(p.dir, { ...(p.tree ? {} : { maxDepth: 7 }), until, xcode, links, skip })) { const checkout = p.tree ? p.dir : checkoutOf(dir); if (checkout) add({ dir, checkout }); }
+        for (const dir of buildOutputsIn(p.dir, { ...(p.tree ? {} : { maxDepth: 7 }), until, xcode: xcode && !p.only, links, standalone: p.standalone, skip })) { if (p.only) continue; const checkout = p.tree ? p.dir : checkoutOf(dir); if (checkout) add({ dir, checkout }); }
         if (p.tree) skip.add(canon(p.dir)); // searched, or in its turn
         // One too big for a search of its own must not hold up the rest.
         if (turned && Date.now() >= until) { const next = listed && places[i || 1]; if (next) onCut?.(next.dir); break; }
       }
       const partial = Date.now() >= until;
-      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) add(path.dirname(b.dir) === canon(path.join(home, 'code')) ? { ...b, loose: true } : b); // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
-      for (const s of standaloneCargoTargetsIn(path.join(home, 'code'))) add(partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
+      const shared = sharedCargoTarget(home); // `trimSharedBuilds` has it
+      const single = [...(checkoutOf(path.join(code, 'x')) ? [] : standaloneCargoTargetsIn(code)), ...alone.filter((dir) => canon(dir) !== shared).map((dir) => ({ dir, checkout: null, standalone: true }))], loose = new Set(single.map((s) => canon(s.dir)));
+      const JOB = 'launchd or Housesitter runs from it';
+      for (const b of linkedBuildsIn(links, { parents: [path.join(home, '.cache', 'tandem-engine-target')], partial })) { if (jobRunsFrom(b.dir)) b.keep ||= JOB; add(loose.has(canon(b.dir)) ? { ...b, loose: true } : b); } // before the standalone ones, which don't know who links to them; `loose` waits as long as they do
+      for (const s of single) add(jobRunsFrom(s.dir, { alone: true }) ? { ...s, keep: JOB } : partial ? { ...s, keep: CUT_SHORT } : s); // a link to it may not have been found
       return out;
     },
     trimSharedBuilds: (o) => { const dir = sharedCargoTarget(home); return dir && !PROTECTED_PATH.test(dir) && !HELD.test(dir) ? { dir, ...trimSharedCargoTarget(dir, o) } : null; },
@@ -3198,6 +3234,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       } catch { /* none */ }
       return out.sort((a, b) => b.size - a.size);
     },
+    // An events.jsonl with no .gz beside it: the only history compressHistory would take.
+    historyToCompress: (id) => {
+      const file = path.join(sessions, id, 'events.jsonl');
+      return fs.existsSync(file) && !fs.existsSync(`${file}.gz`);
+    },
     // Shepherd's compressHistory: the one compress path, and the one ledger row (in this same disk-ledger.jsonl).
     compress: (id, o) => compressHistory(shepherd, id, o),
     // The app's sessions: archived ones, live ones, and every id it lists. null when the database cannot be read.
@@ -3217,7 +3258,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     },
     load: async () => {
       loaded = true;
-      openNow = null; protectedPaths = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
+      openNow = null; protectedPaths = null; jobs = null; ghLookups = 0; fetched.clear(); commons.clear(); hung.clear(); gitTimeouts.length = 0;
       const w = await q('SELECT w.path AS p FROM worktrees w JOIN workspaces k ON k.worktree_id = w.id WHERE k.archived_at IS NULL');
       const pool = await q('SELECT path FROM reusable_worktree_pool');
       const s = await readSessionRows();
