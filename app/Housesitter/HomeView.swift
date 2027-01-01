@@ -73,7 +73,7 @@ struct HomeView: View {
         .onChange(of: alerts.tapped, initial: true) { follow() }
         .onChange(of: fleet.sitter == nil) { follow() }
         .onChange(of: asking == nil) { if $1 { Task { await fleet.refreshAsks() } } } // you may just have given it leave
-        .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
+        .onChange(of: fleet.strands, initial: true) { if !$1.isEmpty { Told.keep($1) } }
     }
 
     private static var phoneIsDark: Bool {

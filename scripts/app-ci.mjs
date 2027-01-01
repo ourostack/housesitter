@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const inputs = new Set([
-  'device/page.py', 'scripts/page-sample.py', 'scripts/off-network-sample.mjs', 'scripts/asked-waits-sample.mjs',
+  'device/page.py', 'scripts/page-sample.py', 'test/fixtures/strand.py', 'scripts/off-network-sample.mjs', 'scripts/asked-waits-sample.mjs',
   '.github/workflows/app.yml', '.github/workflows/ci.yml',
   'scripts/app-ci.mjs', 'test/app-ci.test.mjs',
   'test/screen.h264', 'test/screen-garage.h264', 'test/fixtures/existing-macs.mjs',

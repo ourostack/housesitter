@@ -974,6 +974,195 @@ class Push(PageCase):
             page.catch_up(0.01)
             self.assertEqual((starts, page.waiting()), ([b], []), "neither is answered twice")
 
+    def test_what_may_have_been_sent_elsewhere_is_held_until_a_phone_settles_it(self):
+        a, b, c, begun = "a" * 32, "b" * 32, "c" * 32, []
+        moves = [{"id": i, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True} for i in (a, b)]
+        stays = {"id": c, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z"}
+
+        def stopped(seconds, kept):
+            self.put("waiting.json", kept)
+            os.utime(os.path.join(page.HOME, "waiting.json"), (time.time() - seconds,) * 2)
+            del begun[:]
+            page.hold_left()
+            page.next_up()
+            return begun
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}), patch.object(page, "offline", lambda: False), \
+                patch.object(page, "begin", lambda text, turn, *x, **k: begun.append(turn)):
+            self.assertEqual(stopped(2, moves), [a], "a restart")
+            self.assertEqual(stopped(-600, moves), [], "its clock went back")
+            self.assertEqual(stopped(600, moves + [stays]), [c], "one that only this KVM was sent goes on by itself, past those held")
+            self.assertEqual([row.get("held") for row in page.conversation()["said"]], [True, True])
+            page.next_up()
+            self.assertEqual(begun, [c], "reading releases nothing")
+            self.assertEqual(page.say({"text": "new", "id": "d" * 32, "moves": True})[0], 200)
+            self.assertEqual(begun, [c, "d" * 32], "and holds up nothing new")
+            self.assertEqual(page.say({"cancel": a, "moved": True}), (200, {"sent": False}))
+            self.assertEqual(page.say({"go": b})[0], 200)
+            self.assertEqual((begun[2:], page.waiting()), ([b], []))
+            self.assertEqual(page.say({"text": "hi", "id": a})[0], 410, "late, and refused")
+
+            with patch.object(page, "offline", lambda: True):
+                self.assertEqual(stopped(0, moves + [stays]), [c], "its network went while they waited")
+                self.assertEqual([w.get("held") for w in page.waiting()], [True, True])
+
+    def test_only_a_message_the_agent_never_had_is_given_back(self):
+        a, b, c = "a" * 32, "b" * 32, "c" * 32
+        row = {"text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True}
+        back = lambda turn: page.say({"cancel": turn, "moved": True})
+        self.addCleanup(page.TALKING.clear)
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}):
+            page.TALKING.add(c)
+            self.put("waiting.json", [dict(row, id=a, given=c, told=[]), dict(row, id=b)])
+            self.assertEqual((back(c), back(a), back(b)), ((200, {"sent": True}), (200, {"sent": True}), (200, {"sent": False})))
+            self.assertEqual([w["id"] for w in page.waiting()], [a])
+            with patch.object(page, "Agent", side_effect=AssertionError("it has said so already")):
+                self.assertEqual(back(b), (200, {"sent": False}))
+            with page.TELLING:  # the agent is slow to take another
+                self.assertEqual(back("9" * 32), (200, {"sent": False}), "it was never told this one")
+                page.claim("8" * 32)
+                self.assertEqual(back("8" * 32)[0], 503, "one is on its way to the agent: ask again")
+            self.assertFalse(page.claim("9" * 32), "and it never will be")
+            for at, sent in (("2020-01-01T00:00:00Z", False), ("2999-01-01T00:00:00Z", True)):
+                page.claim("7" * 32)
+                with patch.object(page, "recent", lambda line: {"events": [{"occurredAt": at, "turnId": "x"}], "lastSequence": 900}):
+                    self.assertEqual(back("7" * 32), (200, {"sent": sent}), "it isn't in the record" if not sent else "the record starts after it")
+                page.save("cancelled.json", [])
+            page.save("begun.json", {"7" * 32: "1970-01-01T00:00:00Z"})  # it had no clock, and all of the record is here
+            with patch.object(page, "recent", lambda line: {"events": [{"occurredAt": "2026-12-28T10:00:00Z", "turnId": "x"}], "lastSequence": 1}):
+                self.assertEqual(back("7" * 32), (200, {"sent": False}))
+            d = "e" * 32
+            self.put("waiting.json", [dict(row, id=d)])
+            self.assertEqual((page.say({"go": d}), page.say({"go": b})), ((200, {"ok": True, "has": True}), (200, {"ok": True, "has": False})))
+            self.assertEqual(back(d), (200, {"sent": True}), "its phone left it to this KVM, so no other phone moves it")
+            self.assertEqual(page.held(page.waiting()), page.waiting(), "and it answers alone after a restart")
+        page.TALKING.clear()
+        with patch.object(page, "Agent", side_effect=OSError("the agent is down")):
+            self.put("begun.json", {c: "2026-12-28T10:00:00Z"})
+            self.assertEqual((back(c), back("d" * 32)), ((200, {"sent": True}), (200, {"sent": False})), "it may have acted on the one it began")
+
+    def test_a_message_left_here_while_the_agent_was_asked_about_it_is_kept(self):
+        turn, line, gone = "a" * 32, MagicMock(), []
+
+        def ask(method, **more):
+            if not gone:
+                gone.append(page.go(turn))
+            return {"events": [], "lastSequence": 0}
+        line.ask, line.__enter__.return_value = ask, line
+        self.put("waiting.json", [{"id": turn, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True}])
+        page.claim(turn)
+        with patch.object(page, "Agent", lambda: line), patch.object(page, "next_up", lambda: None):
+            self.assertEqual(page.say({"cancel": turn, "moved": True}), (200, {"sent": True}))
+        self.assertEqual((gone, [w["id"] for w in page.waiting()]), ([True], [turn]))
+
+    def test_a_message_whose_receipt_was_lost_is_not_given_back(self):
+        turn, line = "a" * 32, MagicMock()
+        back = lambda: page.say({"cancel": turn, "moved": True})
+        self.addCleanup(page.TALKING.clear)
+        line.__enter__.return_value = line
+        with patch.object(page, "Agent", lambda: line), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}), patch.object(page, "next_up", lambda: None):
+            for answer, sent in ((OSError("timed out"), True), (page.Refused("no"), False), ({"accepted": False}, False)):
+                page.save("cancelled.json", [])
+                self.put("waiting.json", [])
+                page.TALKING.add("b" * 32)
+                line.ask = MagicMock(side_effect=[answer])
+                self.assertEqual(page.say({"text": "hi", "id": turn, "moves": True})[0], 200)
+                self.assertEqual(back(), (200, {"sent": sent}), repr(answer))
+            page.TALKING.clear()
+            page.save("cancelled.json", [])
+            page.unclaim(turn)
+            page.add(line, {"id": turn, "text": "hi", "about": None})
+            self.assertNotIn(turn, page.load("begun.json", {}), "the turn had ended, so the agent was told nothing")
+
+    def test_what_was_begun_outlasts_a_power_cut_when_another_is_refused(self):
+        begun, refused, order, replace = "a" * 32, "b" * 32, [], os.replace
+        page.claim(begun)
+        page.claim(refused)
+        with patch.object(page.os, "fsync", side_effect=lambda f: order.append("sync")), patch.object(page.os, "replace", side_effect=lambda *a: (order.append("replace"), replace(*a))):
+            page.unclaim(refused)
+        self.assertEqual(order[:2], ["sync", "replace"])
+        self.assertEqual(list(page.load("begun.json", {})), [begun])
+
+    def test_a_message_given_back_holds_up_none_behind_it(self):
+        a, b, began = "a" * 32, "b" * 32, []
+        self.put("waiting.json", [{"id": i, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True} for i in (a, b)])
+        with patch.object(page, "offline", lambda: False), patch.object(page, "begin", lambda text, turn, *x, **k: began.append(turn) or (page.refuse(a) or False if turn == a else None)):
+            page.next_up()
+        self.assertEqual((began, page.waiting()), ([a, b], []))
+
+    def test_a_message_given_back_while_the_agent_was_asked_about_it_never_starts(self):
+        turn, line = "a" * 32, MagicMock()
+
+        def ask(method, **more):
+            if method == "session.load":
+                self.assertEqual(page.say({"cancel": turn, "moved": True}), (200, {"sent": False}))
+                return {"events": [], "lastSequence": 0}
+            self.assertNotIn(method, ("turn.start", "turn.say"))
+        line.ask, line.__enter__.return_value = ask, line
+        self.addCleanup(page.TALKING.clear)
+        with patch.object(page, "Agent", lambda: line), patch.object(page, "next_up", lambda: None):
+            self.assertEqual(page.say({"text": "hi", "id": turn, "moves": True})[0], 410)
+            page.save("cancelled.json", [])
+            page.TALKING.add("b" * 32)
+            self.assertEqual(page.say({"text": "hi", "id": turn, "moves": True})[0], 410)
+        self.assertEqual(page.waiting(), [])
+
+    def test_a_message_that_was_stuck_here_does_not_start_after_the_phone_gave_up(self):
+        with patch.object(page, "AWAY", -1), patch.object(page, "Agent", MagicMock()), patch.object(page, "begin") as begin:
+            self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "moves": True})[1].get("untaken"), True)
+            begin.assert_not_called()
+            self.assertEqual(page.say({"text": "hi", "id": "a" * 32})[0], 200)
+
+    def test_a_message_whose_phone_has_hung_up_does_not_start(self):
+        phone, connection = socket.socketpair()
+        self.addCleanup(connection.close)
+        left = lambda: page.Handler.left(MagicMock(connection=connection))
+        with patch.object(page, "Agent", MagicMock()), patch.object(page, "begin") as begin:
+            self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "moves": True}, left)[0], 200)
+            phone.close()
+            self.assertEqual(page.say({"text": "hi", "id": "b" * 32, "moves": True}, left)[0], 503)
+            begin.assert_called_once()
+
+    def test_what_was_said_on_another_kvm_is_told_once_and_never_shown(self):
+        before = [{"from": "me", "id": "c" * 32, "about": "Mac mini", "text": "is it\n\n[well]?"}, {"from": "agent", "id": "c" * 32, "text": "Yes."}]
+        sent = []
+
+        class Line:
+            sock = MagicMock()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def ask(self, method, **more):
+                if method in ("turn.start", "turn.say"):
+                    sent.append(more["message"])
+                return {"accepted": True, "events": [], "lastSequence": 0}
+
+            def __iter__(self):
+                threading.Event().wait()
+        self.addCleanup(page.TALKING.clear)
+        with patch.object(page, "Agent", Line):
+            for bad in ("text", [7], [{"from": "app", "text": "x"}], [{"from": "me"}], [{"from": "me", "text": "x", "about": "two\nlines"}], before * 31):
+                self.assertEqual(page.say({"before": bad})[0], 400, bad)
+            self.assertEqual(page.say({"before": before, "more": 3})[0], 200)
+            self.assertEqual(page.say({"text": "and now?", "id": "a" * 32, "about": "Mac mini"})[0], 200)
+            page.say({"before": before + [{"from": "me", "text": "new"}]})
+            for turn in "bd":
+                self.assertEqual(page.say({"text": "and now?", "id": turn * 32, "about": "Mac mini"})[0], 200)
+            self.assertEqual([("Yes." in x, "3 earlier messages are left out" in x, '"text": "new"' in x) for x in sent], [(True, True, False), (False, False, True), (False, False, False)])
+            self.assertEqual([page.about_and_words(x) for x in sent], [("Mac mini", "and now?")] * 3)
+            self.assertEqual(len(page.unheard()[0]), 1, "kept until the turn has read it, in case that is cut off")
+        open_one = page.of_before([{"from": "me", "text": "restart it", "unanswered": "yes"}])
+        self.assertIn("don't say it was done", page.asked("and now?", None, open_one))
+        self.assertIn('"unanswered": true', page.asked("and now?", None, open_one))
+        self.assertNotIn("unanswered", sent[0])
+        page.keep_before([{"from": "me", "text": str(i)} for i in range(50)])
+        page.keep_before([{"from": "me", "text": str(i)} for i in range(50, 100)])
+        rows, more = page.unheard()
+        self.assertEqual((len(rows), rows[-1]["text"], more), (60, "99", 41))
+
     def test_a_message_about_another_mac_says_whose_it_is_and_that_this_one_stays_alone(self):
         self.put("macs.json", {"100.64.0.9": {"at": NOW, "name": "Ada's [old] iMac", "kind": "personal", "agent": "Ada's agent", "problems": []}})
         for about, says, never in ((None, "The screen, keyboard and power your tools reach are Mac mini's.", "about"), ("Mac mini", "about “Mac mini”. You look after every Mac", "Do nothing"),
@@ -985,7 +1174,7 @@ class Push(PageCase):
         self.assertEqual(page.about_and_words("About Mac mini: tidy it up"), ("Mac mini", "tidy it up"), "the app's first builds wrote it so")
         self.assertEqual(page.about_and_words("About lunch: soup"), (None, "About lunch: soup"))
         told = []
-        with patch.object(page, "tell", lambda *a: told.append(a[::2]) or True):
+        with patch.object(page, "tell", lambda *a: told.append(a[:3:2]) or True):
             for more in ({"words": "hi", "about": "Mac mini"}, {"text": "About Mac mini: hi"}, {"text": "hi"}):
                 self.assertEqual(page.say(dict(more, id="a" * 32))[0], 200)
             self.assertEqual(page.say({"text": "hi", "id": "a" * 32, "about": "two\nlines"})[0], 400)
@@ -1014,7 +1203,7 @@ class OneConversation(ServerCase):
             for about in ("Studio", "Garage", "Mac mini", "One that left", None):  # builds up to 27 call the words `message`, and two Macs may share a name
                 body = json.dumps({"message": "It's slow.\nLook?", "about": about, "id": self.ID})
                 self.assertEqual(self.ask("POST", "/api/talk", body, dict(ME, Origin="https://kvm-a.home.ts.net:8443", **{"X-Forwarded-Host": "kvm-a.home.ts.net:8443"}))[0], 200)
-                self.assertEqual(told.pop(), ("It's slow.\nLook?", self.ID, about))
+                self.assertEqual(told.pop()[:4], ("It's slow.\nLook?", self.ID, about, False))
         code, said, _ = self.ask("POST", "/api/check-in", json.dumps({"name": "Studio", "agent": "Grace", "takes": True}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))
         self.assertEqual((code, json.loads(said)), (200, {"ok": True, "asked": False}))
         self.assertEqual(self.ask("POST", "/api/mail", json.dumps({"message": self.ID, "id": "b" * 32, "text": "Done"}), dict(ME, **{"X-Forwarded-For": "100.64.0.8"}))[0], 404, "no other agent can answer here")
@@ -1411,7 +1600,7 @@ class TalkOnV2(PageCase):
         with open(os.path.join(bundle, "agent.json"), "w") as f:
             f.write("{}")
         self.told = []
-        for name, value in (("AGENTS", os.path.dirname(bundle)), ("tell_phones", lambda *a, **k: self.told.append(a)), ("AGENT_SOCKET", "/nowhere")):
+        for name, value in (("AGENTS", os.path.dirname(bundle)), ("tell_phones", lambda *a, **k: self.told.append(a)), ("AGENT_SOCKET", "/nowhere"), ("boot_id", lambda: "boot-1")):
             p = patch.object(page, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -1493,7 +1682,7 @@ class TalkOnV2(PageCase):
         self.v2.approvals = [{"id": "p1", "session_id": page.TALK, "digest": "d1", "title": "Approve `shell`"}, {"id": "p2", "session_id": "another", "digest": "d2", "title": "no"}]
         self.v2.finish("a" * 32, "", approval={"checkpoint_id": "p1"})
         self.until(lambda: self.told)
-        self.assertEqual((self.told, page.conversation()["asks"]), ([("leave", "a" * 32)], [{"id": "p1", "text": "Approve `shell`"}]))
+        self.assertEqual((self.told, page.conversation()["asks"]), ([("leave", "a" * 32)], [{"id": "p1", "text": "Approve `shell`", "turn": "a" * 32}]))
         self.assertEqual(page.say({"ask": "p1", "allow": True})[0], 200)
         self.until(lambda: len(self.told) == 2)
         self.assertEqual((self.v2.decided, self.rows()[-1][:2]), ([("p1", "d1", True)], ("agent", "Done, as you said.")))
@@ -1540,6 +1729,89 @@ class TalkOnV2(PageCase):
             def ask(self, method, **_):
                 return {"lastSequence": 1, "events": [{"turnId": "c", "type": "user_message", "occurredAt": "2020-01-01T00:00:00Z", "data": {"text": "Earlier"}}]}
         self.assertEqual([e["turnId"][0] for e in page.recent(Old())["events"]], ["c", "a", "a", "b"])
+
+    def back(self, turn):
+        return page.say({"cancel": turn, "moved": True})[1]["sent"]
+
+    def test_a_phone_gets_back_only_what_the_agent_cannot_have(self):
+        self.assertFalse(self.back("c" * 32))
+        self.assertEqual(page.say({"text": "late", "id": "c" * 32, "moves": True})[0], 410, "it went to another KVM, so it never starts here")
+        page.say({"text": "Is it awake?", "id": "a" * 32, "moves": True})
+        self.until(lambda: self.v2.turns)
+        page.say({"text": "And the other one?", "id": "b" * 32, "moves": True})
+        self.assertEqual((self.back("a" * 32), self.back("b" * 32)), (True, True), "the agent has both")
+        self.v2.finish("a" * 32, "Both are.")
+        self.until(lambda: self.told)
+        self.assertEqual((self.back("a" * 32), self.back("b" * 32)), (True, True), "and answered both")
+        self.assertEqual(list(self.v2.turns), ["a" * 32])
+
+    def test_one_the_daemon_would_not_take_goes_back(self):
+        page.say({"text": "Is it awake?", "id": "a" * 32, "moves": True})
+        self.until(lambda: self.v2.turns)
+        self.v2.refuse = 409
+        page.say({"text": "And the other one?", "id": "b" * 32, "moves": True})
+        self.v2.refuse = None
+        self.assertFalse(self.back("b" * 32))
+        self.v2.finish("a" * 32, "It is.")
+        self.until(lambda: self.told)
+        self.assertEqual((self.rows(), list(self.v2.turns)), ([("me", "Is it awake?", None), ("agent", "It is.", None)], ["a" * 32]))
+
+    def test_after_a_power_cut_what_the_other_kvm_may_have_done_does_not_go_on(self):
+        for moves, boot, ends in ((True, "boot-2", ("app", page.ENDS["turn_cancelled"])), (True, "boot-1", ("agent", "Done.")), (False, "boot-2", ("agent", "Done."))):
+            with self.subTest(moves=moves, boot=boot):
+                turn = os.urandom(16).hex()
+                page.note(turn, "user_message", text="Restart the Mac", **({"boot": "boot-1"} if moves else {}))
+                self.v2.turns[turn], self.v2.boot = {"over": threading.Event(), "report": {}}, boot
+                del self.told[:]
+                page.catch_up(wait=0.05)
+                if ends[0] == "agent":  # one that is over keeps its answer, whatever the boot
+                    self.v2.finish(turn, "Done.")
+                self.until(lambda: self.told and not page.TALKING)
+                self.assertEqual(self.rows()[-1][:2], ends)
+
+    def test_what_was_answered_before_a_power_cut_keeps_its_answer(self):
+        page.note("a" * 32, "user_message", text="Restart the Mac", boot="boot-1")
+        self.v2.turns["a" * 32], self.v2.boot = {"over": threading.Event(), "report": {}}, "boot-2"
+        self.v2.finish("a" * 32, "Restarted.")
+        page.catch_up(wait=0.05)
+        self.until(lambda: self.told)
+        self.assertEqual(self.rows()[-1][:2], ("agent", "Restarted."))
+
+    def test_a_turn_that_outlives_a_power_cut_is_not_told_what_the_other_kvm_may_have_done(self):
+        page.say({"text": "Is it awake?", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        page.say({"text": "Restart it", "id": "b" * 32, "moves": True})
+        self.v2.finish("a" * 32, "It is.")
+        self.until(lambda: "b" * 32 in self.v2.turns)
+        page.say({"text": "And the other one", "id": "c" * 32, "moves": True})
+        self.v2.finish("b" * 32, "Both restarted.")
+        self.until(lambda: len(self.told) == 2)
+        self.assertEqual([(path.rpartition("/")[2], body.get("boot_id")) for path, body in self.v2.asked], [("messages", None), ("messages", "boot-1"), ("steer", None)])
+
+    def test_what_a_turn_was_told_stays_with_it_before_the_page_has_picked_it_up_again(self):
+        page.note("a" * 32, "user_message", text="Is it awake?")
+        page.note("a" * 32, "said", asked="b" * 32, text="And the other one?")
+        page.claim("b" * 32)
+        page.waiting(lambda _: [{"id": "b" * 32, "text": "And the other one?", "about": None, "moves": True, "held": True, "given": "a" * 32, "told": []}])
+        self.assertTrue(self.back("b" * 32), "the turn may be reading it")
+        page.note("a" * 32, "turn_completed")
+        self.assertFalse(self.back("b" * 32), "it ended without")
+
+    def test_what_was_said_on_another_kvm_goes_along_once_also_through_a_restart_of_the_page(self):
+        page.say({"before": [{"from": "me", "id": "e" * 32, "text": "Call it Otto"}, {"from": "agent", "id": "e" * 32, "text": "Otto it is."}]})
+        page.say({"text": "What is it called?", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        self.assertIn("Otto it is.", self.v2.asked[0][1]["message"])
+        self.assertEqual(self.rows(), [("me", "What is it called?", None)])
+        page.TALKING.clear()  # the page stops and starts again
+        page.catch_up(wait=0.05)
+        self.until(lambda: len(self.v2.asked) > 1)
+        self.assertEqual(self.v2.asked[1][1], self.v2.asked[0][1], "the same turn goes on, told the same")
+        self.v2.finish("a" * 32, "Otto.")
+        self.until(lambda: self.told)
+        page.say({"text": "Thanks", "id": "b" * 32})
+        self.until(lambda: "b" * 32 in self.v2.turns)
+        self.assertNotIn("Otto it is.", self.v2.asked[-1][1]["message"])
 
     def test_while_the_agent_is_down_the_app_hears_so(self):
         self.v2.stop()

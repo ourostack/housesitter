@@ -21,6 +21,26 @@ for f in ouro.db ouro.db-wal ouro.db-shm; do [ ! -e "$B/state/$f" ] || mv "$B/st
 rm -f "$INIT/S99ouro-v2"
 if [ -x "$INIT/S99ouro" ]; then
   [ ! -f "$D/agent.json.before-v2" ] || mv "$D/agent.json.before-v2" "$B/agent.json"
+  # The old engine runs, but hands nothing to an agent marked as ouro-v2's. ouro-v2 has no command that takes its mark away.
+  python3 - "$B/bundle-meta.json" <<'P' || { echo "✗ he is still marked as ouro-v2's, so the old engine would answer nobody. Put $B/bundle-meta.json right, then run this again"; exit 1; }
+import json, os, sys
+path = sys.argv[1]
+if os.path.exists(path):
+    with open(path) as f:
+        meta = json.load(f)
+    if meta.get("engine") == "rust-v2":
+        before = meta.pop("previousEngine", None)
+        del meta["engine"]
+        if before:
+            meta["engine"] = before
+        if isinstance(meta.get("migrations"), dict):
+            meta["migrations"].pop("arcV1Import", None)
+            if not meta["migrations"]:
+                del meta["migrations"]
+        with open(path + ".new", "w") as f:
+            json.dump(meta, f, indent=2)
+        os.replace(path + ".new", path)
+P
   "$INIT/S99ouro" start; "$INIT/S99housesitter-watch" restart
   echo "✓ back on the old engine: $("$INIT/S99ouro" status)"
 else
