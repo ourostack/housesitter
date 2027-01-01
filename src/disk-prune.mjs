@@ -453,7 +453,7 @@ export async function pass(opts, deps, say = () => {}) {
     const b = deps.breakdown?.(st0.breakdown, t.breakdownBudget); if (!b) return;
     const since = st0.breakdown?.at ? iso(st0.breakdown.at) : null;
     stamp({ breakdown: { ...b, at: now, since, free: before.free, ...(typeof dataUsed === 'number' ? { dataUsed } : {}) }, peakFree: { at: now, free: before.free } }); bdRan = true;
-    bdInfo = { why, since, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
+    bdInfo = { why, since, ...extra, ...(fallBase ? { fallSince: { at: iso(fallBase.at), free: fallBase.free } } : {}), ...(b.stalled?.length ? { stalled: b.stalled } : {}), ...(b.unmeasured?.length ? { unmeasured: b.unmeasured } : {}), ...(b.measurementReasons?.length ? { measurementReasons: b.measurementReasons } : {}), grew: (b.top || []).filter((x) => Math.abs(x.grew || 0) > t.growRow).map((x) => ({ name: x.name, size: x.size, grew: x.grew })) };
   });
   // The fall is measured from the highest free space seen since the last breakdown (the breakdown's own free space to begin with), so a
   // fall after a recovery counts; a state from before that was recorded falls back to the previous pass.
@@ -2770,35 +2770,49 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const roots = { sessions, worktrees: wt, code: path.join(home, 'code'), caches: path.join(home, 'Library', 'Caches'), trash: path.join(home, '.Trash'), rescue: rescueRoot };
       // The walk has a budget: on a loaded Mac one du of ~/code took over an hour and held the pass. A root it didn't finish is
       // named in `unmeasured` and left out, so it isn't read as a root that emptied.
-      const until = Date.now() + budget, stalled = [], unmeasured = [];
+      const until = Date.now() + budget, stalled = [], unmeasured = [], measurementReasons = [], measurementReasonNames = new Map();
+      const addMeasurementReason = (name, reason) => {
+        if (!measurementReasonNames.has(name)) measurementReasonNames.set(name, new Set());
+        const reasons = measurementReasonNames.get(name);
+        if (reasons.has(reason)) return;
+        reasons.add(reason);
+        measurementReasons.push({ name, reason });
+      };
       const readDu = (p, cap) => {
         const timeout = Math.min(cap, until - Date.now());
         if (timeout < 1000) return null; // Not attempted, so it didn't stall.
         // As in measureFolders, yield CPU but don't let taskpolicy hold the read past its deadline.
         const r = sh('/usr/bin/nice', ['-n', '10', '/usr/bin/du', '-sk', p], { timeout, killSignal: 'SIGKILL' });
         const bytes = Number(/^(\d+)\s/.exec(r.stdout)?.[1]) * 1024;
-        if (r.error || r.signal || !Number.isSafeInteger(bytes)) return { bytes: null };
-        return { bytes, complete: r.status === 0 };
+        if (r.error || r.signal || !Number.isSafeInteger(bytes))
+          return { bytes: null, reason: r.error?.code === 'ETIMEDOUT' ? 'timed_out' : r.error || r.signal || r.status == null || r.status === 0 ? 'unknown' : 'unreadable' };
+        return { bytes, complete: r.status === 0, ...(r.status === 0 ? {} : { reason: 'unreadable' }) };
       };
-      const duOrNull = (p) => {
+      const duOrNull = (p, name) => {
         const r = readDu(p, 3600000);
+        if (!r?.complete) addMeasurementReason(name, r?.reason ?? 'skipped');
         return r?.complete ? r.bytes : null;
       };
       // One stalled child must not hide its siblings. Give it a minute next time, whatever held it up.
       const cachesBytes = (dir) => {
         let names;
-        try { names = fs.readdirSync(dir); } catch { return null; }
+        try { names = fs.readdirSync(dir); } catch { addMeasurementReason('caches', 'unreadable'); return null; }
         let total = 0, measured = 0;
+        const causes = new Set();
         for (const n of names) {
           const name = `Caches/${n}`;
           const r = readDu(path.join(dir, n), prev?.stalled?.includes(name) ? 60000 : 600000);
-          if (!r) { unmeasured.push(name); continue; }
-          if (r.bytes == null) { stalled.push(name); continue; }
-          if (!r.complete) unmeasured.push(name); // du printed only the part it could read.
+          if (!r) { unmeasured.push(name); addMeasurementReason(name, 'skipped'); causes.add('skipped'); continue; }
+          if (r.bytes == null) { stalled.push(name); addMeasurementReason(name, r.reason); causes.add(r.reason); continue; }
+          if (!r.complete) { unmeasured.push(name); addMeasurementReason(name, 'unreadable'); } // du printed only the part it could read.
           total += r.bytes;
           measured++;
         }
-        return names.length && !measured ? null : total;
+        if (names.length && !measured) {
+          for (const cause of causes) addMeasurementReason('caches', cause);
+          return null;
+        }
+        return total;
       };
       // The rest of the disk, by top-level child, so a fall that is not agent storage still has a name: ~/Library/Metadata (Spotlight),
       // every other ~/Library child, the rest of ~/.copilot and of home. The folders macOS asks the user's leave to read are left out.
@@ -2812,7 +2826,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       try { ids = fs.readdirSync(sessions); } catch (e) { sessionsComplete = e.code === 'ENOENT'; }
       if (ids) {
         for (const id of ids) {
-          const bytes = index().size(id, path.join(sessions, id), duOrNull);
+          const bytes = index().size(id, path.join(sessions, id), (p) => duOrNull(p, 'sessions'));
           if (bytes == null) sessionsComplete = false;
           else ses[id] = bytes;
         }
@@ -2821,8 +2835,11 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const sessionBytes = sessionsComplete ? Object.values(ses).reduce((a, b) => a + b, 0) : null;
       const sizes = {};
       for (const [k, p] of Object.entries(roots)) {
-        const v = k === 'sessions' ? sessionBytes : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p);
-        if (v == null) unmeasured.push(k); else sizes[k] = v;
+        const v = k === 'sessions' ? sessionBytes : !fs.existsSync(p) ? 0 : k === 'caches' ? cachesBytes(p) : duOrNull(p, k);
+        if (v == null) {
+          unmeasured.push(k);
+          if (!measurementReasonNames.has(k)) addMeasurementReason(k, 'unreadable');
+        } else sizes[k] = v;
       }
       // Swap lives in its own APFS volume: what the kernel says is used, and what that volume has consumed.
       const m = /used = ([\d.]+)([MG])/.exec(String(sh('/usr/sbin/sysctl', ['-n', 'vm.swapusage']).stdout));
@@ -2847,7 +2864,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
         list.push({ name: `session ${id.slice(0, 8)}`, size, grew: before == null ? 0 : size - before });
       }
       const sessionSizes = Object.fromEntries(largest.slice(0, limit));
-      return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
+      return { roots: sizes, sessionSizes, ...(stalled.length ? { stalled } : {}), ...(unmeasured.length ? { unmeasured } : {}), ...(measurementReasons.length ? { measurementReasons } : {}), top: list.sort((a, b) => (b.grew > 0 ? b.grew : 0) - (a.grew > 0 ? a.grew : 0) || b.size - a.size) };
     },
     // True when nothing in d changed for `ms`: in-process lstat/readdir walk (no subprocess per folder), failing closed on any unreadable entry.
     // With `byGit`, d is a checkout, and a folder's own new time doesn't count when Git sees nothing new or missing in it.
