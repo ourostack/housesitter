@@ -40,9 +40,26 @@ import XCTest
         add(tree)
     }
 
+    private func tapAboveAsk(_ item: XCUIElement) {
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 40))
+        for _ in 0..<8 where !item.isHittable || (ask.exists && item.frame.midY >= ask.frame.minY) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(item.isHittable)
+        if ask.exists { XCTAssertLessThan(item.frame.midY, ask.frame.minY) }
+        item.tap()
+    }
+
+    private func garage() -> XCUIElement {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS[c] %@", "Garage mini", "Frozen since")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 40))
+        return row
+    }
+
     func testEmptyHouseCountsOnlyMacs() {
         launch(4193)
-        _ = text("Ask Housesitter")
+        _ = garage()
         capture("2072-empty-house-first-window")
         _ = text("3 Macs need a look", timeout: 5)
         let empty = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Housesitter")).firstMatch
@@ -53,20 +70,20 @@ import XCTest
     }
 
     func testFirstStatusIsNotBehindAsk() {
-        launch(4185)
-        let ask = text("Ask Housesitter")
-        let frozen = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Frozen since")).firstMatch
-        XCTAssertTrue(frozen.waitForExistence(timeout: 40))
+        launch(4193)
+        let frozen = garage()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
         capture("2072-ordinary-first-status")
         XCTAssertTrue(frozen.isHittable)
         XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY)
     }
 
     func testLargestTextCanReadStatusAboveAsk() {
-        launch(4185, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        let ask = text("Ask Housesitter")
-        let frozen = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Frozen since")).firstMatch
-        XCTAssertTrue(frozen.waitForExistence(timeout: 40))
+        launch(4193, extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let frozen = garage()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 40))
         capture("2072-largest-first-window")
         for _ in 0..<8 where !frozen.isHittable || frozen.frame.maxY > ask.frame.minY { app.swipeUp() }
         capture("2072-largest-readable-status")
@@ -111,10 +128,12 @@ import XCTest
     func testFirstAnswerIsNotInterruptedByNotifications() async throws {
         _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/chat/new")!)
         launch(4173)
+        _ = text("Kitchen iMac with a rather long name")
         let studio = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Studio")).firstMatch
-        XCTAssertTrue(studio.waitForExistence(timeout: 40))
-        studio.tap()
-        app.navigationBars.buttons.firstMatch.tap()
+        tapAboveAsk(studio)
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 20))
+        back.tap()
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         text("Ask Housesitter").tap()
         let field = app.textViews.firstMatch

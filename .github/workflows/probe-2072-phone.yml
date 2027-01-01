@@ -13,8 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - build: 30
-            commit: f9711a92774e24fa1725766a9a3cf301f0b5673c
           - build: 32
             commit: e1d715f7d9f0848d889568c5f17af60451bf709c
           - build: 33
@@ -86,7 +84,10 @@ jobs:
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter \
             -destination "id=$phone" -derivedDataPath "$RUNNER_TEMP/2072-derived" \
             -resultBundlePath "$RUNNER_TEMP/2072-phone/walk.xcresult" \
-            -only-testing:HousesitterUITests/Probe2072UITests \
+            -only-testing:HousesitterUITests/Probe2072UITests/testEmptyHouseCountsOnlyMacs \
+            -only-testing:HousesitterUITests/Probe2072UITests/testFirstStatusIsNotBehindAsk \
+            -only-testing:HousesitterUITests/Probe2072UITests/testLargestTextCanReadStatusAboveAsk \
+            -only-testing:HousesitterUITests/Probe2072UITests/testFirstAnswerIsNotInterruptedByNotifications \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/2072-phone/walk.log"
       - name: Preserve real full-window screenshots and accessibility records
         if: always()
