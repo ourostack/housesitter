@@ -137,13 +137,33 @@ def worker():
         sys.exit(1)
 
 
-def load():
+def load(ready):
     end = time.monotonic() + 500
+    ready.write_text(json.dumps({"pid": os.getpid()}))
     while time.monotonic() < end:
         start = time.monotonic()
         while time.monotonic() - start < 0.08:
             sum(i * i for i in range(10000))
         time.sleep(0.02)
+
+
+def load_identity(child, ready, identity, script, timeout=10):
+    # macOS Python can re-exec into its app bundle before entering this script.
+    deadline = time.monotonic() + timeout
+    while not ready.exists():
+        if child.poll() is not None:
+            raise RuntimeError("The owned load worker exited before readiness")
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The owned load worker did not become ready within its deadline")
+        time.sleep(0.05)
+    record = json.loads(ready.read_text())
+    pid = record.get("pid") if isinstance(record, dict) else None
+    if type(pid) is not int or pid != child.pid or child.poll() is not None:
+        raise RuntimeError("Load readiness did not identify the running owned child")
+    current = identity(child.pid)
+    if not current or script + " load " not in current:
+        raise RuntimeError("Could not confirm the ready owned load process")
+    return current
 
 
 def command_span(arm):
@@ -315,14 +335,14 @@ def main():
         if types["True"] != "interactive (4)" or types["False"] == types["True"]:
             raise RuntimeError("launchd did not distinguish omitted ProcessType from Interactive")
         # Both arms of every pair see the same two 80%-duty, self-expiring workers.
-        for _ in range(min(2, os.cpu_count() or 1)):
-            child = subprocess.Popen([sys.executable, script, "load"])
+        for index in range(min(2, os.cpu_count() or 1)):
+            ready = root / ("load-%d.ready" % index)
+            child = subprocess.Popen([sys.executable, script, "load", str(ready)])
             loaders.append(child)
-            loader_identities[child.pid] = identity(child.pid)
-            if not loader_identities[child.pid] or script not in loader_identities[child.pid]:
-                raise RuntimeError("Could not confirm the owned load process")
+            loader_identities[child.pid] = load_identity(child, ready, identity, script)
         (root / "processes.json").write_text(json.dumps([
-            {"pid": c.pid, "identity": safe_text(loader_identities[c.pid]), "deadline_seconds": 500} for c in loaders
+            {"pid": c.pid, "identity": safe_text(loader_identities[c.pid]),
+             "ready": True, "deadline_seconds": 500} for c in loaders
         ], indent=2))
         time.sleep(5)
         for index, (name, file, pattern) in enumerate(CASES):
@@ -432,7 +452,7 @@ def main():
             "Command-only intervals exclude construction, assertions and both barriers. Outer durations include launch-to-worker "
             "latency, the test harness, fixture and command-barrier waiting; the initial worker barrier is excluded. No production classifications changed.",
             "Two bounded 80%-duty CPU workers; four concurrent matched pairs per job, alternating launch order.",
-            "Measurement has a hard 480-second deadline; load self-expires at 500 seconds; each worker has a 60-second alarm, "
+            "Measurement has a hard 480-second deadline; load readiness has a 10-second deadline and load self-expires at 500 seconds; each worker has a 60-second alarm, "
             "20-second worker and command barrier limits and a 35-second test deadline. The workflow has a twelve-minute hard deadline.",
             "Material slowdown requires all four command-only pairs >=1.5x and >=1 second saved. "
             "Any deadline, incomplete pair or unverified cleanup is inconclusive. Earlier small fixtures are not rerun, so scaling cannot be attributed.",
@@ -464,6 +484,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "worker":
         worker()
     elif len(sys.argv) > 1 and sys.argv[1] == "load":
-        load()
+        load(Path(sys.argv[2]))
     else:
         main()

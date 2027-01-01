@@ -23,6 +23,38 @@ def pair(a=(1, 4), b=(1, 2)):
 
 
 class PairedProbeTests(unittest.TestCase):
+    def test_load_identity_is_recorded_after_interpreter_startup(self):
+        child = Mock(pid=42)
+        child.poll.return_value = None
+        ready = Mock()
+        ready.exists.side_effect = [False, True]
+        ready.read_text.return_value = '{"pid":42}'
+        bootstrap = "42 Fri Jan 1 08:37:20 2027 /opt/python paired-probe.py load synthetic.ready"
+        stable = "42 Fri Jan 1 08:37:20 2027 /Framework/Python paired-probe.py load synthetic.ready"
+        identity = Mock(side_effect=lambda pid: stable if ready.read_text.called else bootstrap)
+        with patch.object(probe.time, "sleep"):
+            self.assertEqual(probe.load_identity(child, ready, identity, "paired-probe.py"), stable)
+        identity.assert_called_once_with(42)
+
+    def test_load_readiness_rejects_wrong_child_exit_and_deadline(self):
+        for record in ['{"pid":true}', '{"pid":43}', '[]', 'not-json']:
+            with self.subTest(record=record):
+                child = Mock(pid=42)
+                child.poll.return_value = None
+                ready = Mock()
+                ready.read_text.return_value = record
+                identity = Mock()
+                with self.assertRaises((RuntimeError, ValueError)):
+                    probe.load_identity(child, ready, identity, "paired-probe.py")
+                identity.assert_not_called()
+        for exited, timeout, message in [(0, 10, "exited"), (None, 0, "deadline")]:
+            child = Mock(pid=42)
+            child.poll.return_value = exited
+            ready = Mock()
+            ready.exists.return_value = False
+            with self.assertRaisesRegex(RuntimeError, message):
+                probe.load_identity(child, ready, Mock(), "paired-probe.py", timeout)
+
     def test_overlapping_harnesses_do_not_prove_overlapping_commands(self):
         with self.assertRaisesRegex(ValueError, "did not overlap"):
             probe.command_pair(pair((1, 2), (3, 4)))
