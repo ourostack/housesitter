@@ -100,12 +100,22 @@ jobs:
           if [ -z "$phone" ] || [ "$phone" = null ]; then
             phone=""
             device_type=$(jq -r '[.devicetypes[] | select(.name == "iPhone 17 Pro")][0].identifier' "$RUNNER_TEMP/2072-phone/stock-device-types.json")
-            runtime=$(jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier' "$RUNNER_TEMP/2072-phone/stock-runtimes.json")
+            runtime=$(jq -r --arg device_type "$device_type" '[.runtimes[] | select(.isAvailable == true and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")) and any(.supportedDeviceTypes[]; .identifier == $device_type))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier' "$RUNNER_TEMP/2072-phone/stock-runtimes.json")
             if [ -z "$device_type" ] || [ "$device_type" = null ] || [ -z "$runtime" ] || [ "$runtime" = null ]; then
               echo "No stock iPhone 17 Pro device type and available iOS runtime; no native walk possible" | tee "$RUNNER_TEMP/2072-phone/setup-error.txt"
               exit 1
             fi
-            phone=$(xcrun simctl create "Independent release first use" "$device_type" "$runtime" 2> "$RUNNER_TEMP/2072-phone/simulator-create-error.log")
+            if created_phone=$(xcrun simctl create "Independent release first use" "$device_type" "$runtime" 2> "$RUNNER_TEMP/2072-phone/simulator-create-error.log"); then
+              if [[ ! "$created_phone" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+                echo "Invalid simulator handle: $created_phone" | tee -a "$RUNNER_TEMP/2072-phone/simulator-create-error.log"
+                exit 1
+              fi
+              phone="$created_phone"
+            else
+              printf '%s\n' "$created_phone" >> "$RUNNER_TEMP/2072-phone/simulator-create-error.log"
+              cat "$RUNNER_TEMP/2072-phone/simulator-create-error.log"
+              exit 1
+            fi
             echo "Created one disposable stock iPhone 17 Pro with runtime=$runtime" >> "$RUNNER_TEMP/2072-phone/identity.txt"
           fi
           xcrun simctl list devices available -j | jq --arg phone "$phone" '.devices[][] | select(.udid == $phone)' >> "$RUNNER_TEMP/2072-phone/identity.txt"
