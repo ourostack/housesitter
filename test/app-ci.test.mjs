@@ -12,7 +12,7 @@ test('all app and simulator inputs require evidence; unrelated sources do not', 
   for (const path of ['app/Housesitter/TalkView.swift', 'app/UITests/AppUITests.swift', 'device/page.py', 'scripts/page-sample.py', '.github/workflows/app.yml', '.github/workflows/ci.yml', 'scripts/app-ci.mjs', 'test/app-ci.test.mjs', 'test/screen.h264', 'test/screen-garage.h264', 'test/fixtures/existing-macs.mjs', 'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs', 'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs']) {
     assert.equal(affectsApp([path]), true, path);
   }
-  for (const path of ['scripts/off-network-sample.mjs', 'src/asked.mjs', 'src/card-sessions.mjs', 'src/sealed-asked.mjs']) {
+  for (const path of ['.github/workflows/off-network.yml', 'scripts/off-network-sample.mjs', 'src/asked.mjs', 'src/card-sessions.mjs', 'src/sealed-asked.mjs']) {
     assert.equal(affectsApp([path]), true, path);
   }
   assert.equal(affectsApp(['README.md', 'src/watchdog.mjs', 'device/sitter.py']), false);
