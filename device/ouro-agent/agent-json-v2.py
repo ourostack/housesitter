@@ -12,7 +12,7 @@ import sys
 
 # What ouro-v2 shows by itself (FRONT in the engine's toolset/discovery.rs), which a list in agent.json replaces, and his promises.
 ENGINE = ["send_message", "shell", "read_file", "look_up", "web_search", "peek_session", "hand_off", "load_skill", "schedule_task", "track_promise"]
-ROUNDS = {  # way-back.sh takes away what has paused_by_the_move
+ROUNDS = {  # they stay after the way back: the old engine skips a paused one, and a file that is gone starts the round on his other KVMs
     "heartbeat": ("Heartbeat", "30m", "Your regular round. Look at what changed and at the promises coming due, and take the next step on what is yours to do now. "
                   "Message a person only if they would want to hear it now. If nothing changed, rest."),
     "ax-review": ("AX review", "weekly", "Run `ouro-v2 ax usage --days 30 --json`. Find the tool you trip over most, and say what would fix it. If nothing stands out, rest."),
@@ -21,7 +21,6 @@ ROUND = """---
 title: %s
 cadence: %s
 status: paused
-paused_by_the_move: true
 ---
 This is off because every round is a model turn, which your owner may pay for, and you had none before. Start it only when your owner asks for it.
 

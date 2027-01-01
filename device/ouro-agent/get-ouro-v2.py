@@ -21,13 +21,21 @@ def get(url):
 
 def ask(what):
     """GitHub's API, as this KVM's GitHub account when it has one: without, everything in the house shares 60 questions an hour."""
-    request = urllib.request.Request(API + what, headers={"User-Agent": "housesitter"})
     try:
         with open(os.environ.get("HOUSESITTER_TOKEN_FILE", "/userdata/ouro/secrets/github-token")) as f:
-            request.add_unredirected_header("Authorization", "Bearer " + f.read().strip())
+            token = f.read().strip()
     except OSError:
-        pass
-    with urllib.request.urlopen(request, timeout=120) as r:
+        token = ""
+    request = urllib.request.Request(API + what, headers={"User-Agent": "housesitter"})
+    if token:
+        request.add_unredirected_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=120) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if not token or e.code != 401:
+            raise
+    with get(API + what) as r:  # the token has ended, and these answers are public
         return json.load(r)
 
 

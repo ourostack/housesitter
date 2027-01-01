@@ -168,9 +168,6 @@ test('the way back puts the old engine on again, and the new one can no longer s
   fs.writeFileSync(path.join(m.bundle, 'state/ouro.db'), 'his');
   fs.writeFileSync(path.join(m.bundle, 'agent.json'), 'new');
   fs.writeFileSync(path.join(m.ouro, 'agent.json.before-v2'), 'old');
-  fs.mkdirSync(path.join(m.bundle, 'habits'));
-  fs.writeFileSync(path.join(m.bundle, 'habits/heartbeat.md'), '---\nstatus: paused\npaused_by_the_move: true\n---\n');
-  fs.writeFileSync(path.join(m.bundle, 'habits/mine.md'), '---\ncadence: daily\n---\n');
   fs.copyFileSync(path.join(SCRIPTS, 'S99ouro-v2'), path.join(m.init, 'S99ouro-v2'));
   for (const s of ['S99ouro', 'S99housesitter-watch']) fs.writeFileSync(path.join(m.init, s), `#!/bin/sh\necho "${s} $1" >>${m.data}/asked\necho "ouro running"\n`, { mode: 0o755 });
   fs.chmodSync(path.join(m.init, 'S99ouro-v2'), 0o755);
@@ -180,7 +177,6 @@ test('the way back puts the old engine on again, and the new one can no longer s
   const r = m.sh('way-back.sh');
   assert.match(r.stdout, /back on the old engine: ouro running/, r.stderr);
   assert.equal(fs.readFileSync(path.join(m.bundle, 'agent.json'), 'utf8'), 'old');
-  assert.deepEqual(fs.readdirSync(path.join(m.bundle, 'habits')), ['mine.md'], "the engine's own rounds go, his stay");
   assert.deepEqual([fs.existsSync(path.join(m.init, 'S99ouro-v2')), fs.existsSync(path.join(m.bundle, 'state/ouro.db'))], [false, false]);
   assert.equal(fs.readdirSync(path.join(m.bundle, 'state')).filter((f) => f.startsWith('ouro.db.v2-')).length, 1, 'what he did meanwhile is kept');
   assert.ok(m.asked().includes('S99ouro start'));
@@ -234,11 +230,12 @@ test('the newest ouro-v2 with a build for this KVM is fetched, whatever else the
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-get-')), repo = '/repos/ourostack/ouroboros';
   fs.mkdirSync(path.join(dir, 'pkg'));
   fs.writeFileSync(path.join(dir, 'pkg/ouro-v2'), 'the engine');
-  fs.writeFileSync(path.join(dir, 'token'), 'synthetic-token\n');
   assert.equal(spawnSync('tar', ['-czf', path.join(dir, 'a.tgz'), '-C', dir, 'pkg/ouro-v2']).status, 0);
   const archive = fs.readFileSync(path.join(dir, 'a.tgz')), digest = 'sha256:' + createHash('sha256').update(archive).digest('hex');
+  const asked = [];
   const server = http.createServer((q, r) => {
-    if ((q.url === '/a.tgz') === (q.headers.authorization === 'Bearer synthetic-token')) return r.writeHead(403).end(); // the API knows the KVM, and the download never sees its token
+    asked.push([q.url === '/a.tgz' ? 'download' : 'api', q.headers.authorization]);
+    if (q.headers.authorization === 'Bearer ended') return r.writeHead(401).end();
     const build = (os_) => ({ name: `ouro-v2-${os_}.tar.gz`, digest, browser_download_url: `http://127.0.0.1:${server.address().port}/a.tgz` });
     const json = {
       [`${repo}/git/matching-refs/tags/v2-`]: ['v2-2.0.9', 'v2-2.0.805', 'v2-alpha.7', 'v2-2.0.806', 'v2-2.0.807'].map((t) => ({ ref: `refs/tags/${t}` })),
@@ -250,8 +247,13 @@ test('the newest ouro-v2 with a build for this KVM is fetched, whatever else the
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   try {
-    const p = spawn('python3', [path.join(SCRIPTS, 'get-ouro-v2.py'), path.join(dir, 'bin')], { env: { ...process.env, HOUSESITTER_TOKEN_FILE: path.join(dir, 'token'), HOUSESITTER_GITHUB_API: `http://127.0.0.1:${server.address().port}` }, stdio: 'inherit' });
-    assert.equal(await new Promise((done) => p.on('close', done)), 0);
-    assert.equal(fs.readFileSync(path.join(dir, 'bin/ouro-v2'), 'utf8'), 'the engine');
+    for (const token of ['synthetic-token', 'ended']) {
+      fs.writeFileSync(path.join(dir, 'token'), token + '\n');
+      const p = spawn('python3', [path.join(SCRIPTS, 'get-ouro-v2.py'), path.join(dir, token)], { env: { ...process.env, HOUSESITTER_TOKEN_FILE: path.join(dir, 'token'), HOUSESITTER_GITHUB_API: `http://127.0.0.1:${server.address().port}` }, stdio: 'inherit' });
+      assert.equal(await new Promise((done) => p.on('close', done)), 0, token);
+      assert.equal(fs.readFileSync(path.join(dir, token, 'ouro-v2'), 'utf8'), 'the engine');
+    }
+    assert.deepEqual(asked[0], ['api', 'Bearer synthetic-token'], 'it asks as the KVM');
+    assert.ok(asked.every(([what, token]) => what === 'api' || !token), 'the download never sees the token');
   } finally { server.close(); }
 });
