@@ -22,7 +22,7 @@ housesitter strand mini                  # first move him from the old engine to
 housesitter strand attic --from mini     # then bring him to attic's KVM from mini's
 ```
 
-Run it again after a stop, and it finishes. `--dry-run` says what it would do. It never touches the sitter, and stops before changing anything when the KVM is short of memory or room, or his model doesn't answer.
+The config on the controller has to say each Mac's hostname (`macs.attic.watch.by`), because he knows a Mac's messages and heartbeat by it. Run it again after a stop, and it finishes. `--dry-run` says what it would do. It never touches the sitter, and stops before changing anything when the KVM is short of memory or room, or his model doesn't answer.
 
 **One memory.** Every strand works from the same private repository, and the copies tell each other what they did in small encrypted notes there ([One agent on several machines](https://github.com/ourostack/ouroboros/blob/main/engine/README.md#one-agent-on-several-machines-ouro-v2)). The KVMs never talk to each other directly, so a tailnet policy that keeps them apart can stay.
 

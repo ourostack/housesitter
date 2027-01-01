@@ -9,7 +9,9 @@ const ROOT = path.join(import.meta.dirname, '..');
 const HOME = '/userdata/ouro';
 // What one strand takes from another. His git comes along because the firmware has none.
 const OWN = ['git', 'secrets/github-token', 'secrets/git-credentials', 'home/.gitconfig', 'home/.ouro-cli/vault-unlock'];
-const FACTS = `. ${HOME}/env.sh; B=$(ls -d "$HOME"/AgentBundles/*.ouro | head -1); [ -n "$B" ] || exit 3; umask 077; {
+const FACTS = `. ${HOME}/env.sh; B=$(ls -d "$HOME"/AgentBundles/*.ouro | head -1); [ -n "$B" ] || { echo "Housesitter doesn't live there" >&2; exit 3; }
+[ -x /etc/init.d/S99ouro-v2 ] && [ -f ${HOME}/records-on-v2 ] || { echo "he is still on the old engine there, which would answer what the new one answers. Move him first: housesitter strand, with that Mac's name" >&2; exit 3; }
+umask 077; {
 echo "AGENT=$(basename "$B" .ouro)"; echo "BUNDLE_REMOTE=$(git -C "$B" remote get-url origin)"
 [ -z "$HOUSESITTER_PEER_IN" ] || echo "PEER_IN=$HOUSESITTER_PEER_IN"; [ -z "$HOUSESITTER_PEER_OUT" ] || echo "PEER_OUT=$HOUSESITTER_PEER_OUT"; } > ${HOME}/strand.env`;
 

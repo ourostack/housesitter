@@ -842,7 +842,10 @@ class AgentV2:
             try:
                 r = self.http("conversations/%s/messages" % TALK, body)
                 while r and r.get("approval"):
-                    note(turn, "permission_requested")
+                    try:
+                        note(turn, "permission_requested")
+                    except OSError:
+                        pass  # no room to write it down; the phone hears of it all the same
                     r = self.decided(r["approval"]["checkpoint_id"])
                 if r is None:
                     raise OSError("it went down while it did what it got leave for")

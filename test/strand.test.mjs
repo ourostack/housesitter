@@ -169,6 +169,9 @@ test('the way back puts the old engine on again, and the new one can no longer s
   fs.copyFileSync(path.join(SCRIPTS, 'S99ouro-v2'), path.join(m.init, 'S99ouro-v2'));
   for (const s of ['S99ouro', 'S99housesitter-watch']) fs.writeFileSync(path.join(m.init, s), `#!/bin/sh\necho "${s} $1" >>${m.data}/asked\necho "ouro running"\n`, { mode: 0o755 });
   fs.chmodSync(path.join(m.init, 'S99ouro-v2'), 0o755);
+  assert.match(m.sh('way-back.sh').stdout, /can't say whether he also lives on another KVM/);
+  assert.equal(m.engine('status').status, 0);
+  m.put('copies', '{"data": {"copies": [{"name": "here-kvm", "here": true, "alive": true, "stopped": false}]}}');
   const r = m.sh('way-back.sh');
   assert.match(r.stdout, /back on the old engine: ouro running/, r.stderr);
   assert.equal(fs.readFileSync(path.join(m.bundle, 'agent.json'), 'utf8'), 'old');

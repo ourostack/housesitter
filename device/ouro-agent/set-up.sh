@@ -82,7 +82,7 @@ step "$(ouro-v2 --version)"
 
 # 5. The plugin, his hands on the Mac. `housesitter update-kvm` keeps it new from here on.
 P=$HOME/.ouro-cli/plugins/housesitter
-[ -f "$P/mcp/server.py" ] || { mkdir -p "$HOME/.ouro-cli/plugins"; cp -r "$KIT/plugin" "$P"; }
+[ -f "$P/mcp/server.py" ] || { mkdir -p "$HOME/.ouro-cli/plugins"; rm -rf "$P.coming" "$P"; cp -r "$KIT/plugin" "$P.coming"; mv "$P.coming" "$P"; }
 step "plugin $(sed -n 's/.*"version": *"\([0-9.]*\)".*/\1/p' "$P/.claude-plugin/plugin.json")"
 
 # 6. Himself.
@@ -112,7 +112,7 @@ if [ -x "$INIT/S99ouro" ] && { [ ! -f "$CAME" ] || pgrep -f daemon-entry.js >/de
   step "the old engine has stopped"
 fi
 python3 "$KIT/agent-json-v2.py" "$B/agent.json" "$D/env.sh" "$P/mcp/server.py"
-[ -f "$CAME" ] || ouro-v2 migrate-arc --bundle "$B" --json >"$D/samples/migrate-arc.json" || stop "his records didn't come over: see $D/samples/migrate-arc.json. Run this again, or put the old engine back: sh $KIT/way-back.sh"
+[ -f "$CAME" ] || ouro-v2 migrate-arc --bundle "$B" --json >"$D/samples/migrate-arc.json" || stop "his records didn't come over: see $D/samples/migrate-arc.json. Run this again, or put the old engine back: sh $KIT/way-back.sh --anyway"
 : >"$CAME"
 step "his settings and records are ready for ouro-v2"
 
@@ -123,7 +123,7 @@ crontab -l 2>/dev/null | grep -q boot-start.sh || { crontab -l 2>/dev/null; echo
 "$INIT/S99ouro-v2" start
 n=0
 until ouro-v2 status --bundle "$B" --json 2>/dev/null | grep -q '"can_answer":true'; do
-  n=$((n + 1)); [ $n -lt 60 ] || stop "he started and can't answer: ouro-v2 status --bundle $B. To put the old engine back: $KIT/way-back.sh"
+  n=$((n + 1)); [ $n -lt 60 ] || stop "he started and can't answer: ouro-v2 status --bundle $B. To put the old engine back: sh $KIT/way-back.sh --anyway"
   sleep 2
 done
 "$INIT/S99housesitter-samples" start; "$INIT/S99housesitter-watch" restart
