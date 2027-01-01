@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class FakeV2:
     def __init__(self, state):
         self.state, self.turns, self.said, self.approvals, self.decided, self.refuse = state, {}, [], [], [], None
-        self.lock, self.asked = threading.RLock(), []
+        self.lock, self.asked, self.boot = threading.RLock(), [], "boot-1"
         os.makedirs(state, exist_ok=True)
         open(os.path.join(state, "ouro.db"), "w").close()
         self.start()
@@ -51,19 +51,14 @@ class FakeV2:
                             return self.reply(409, {"code": "not_steerable"})
                         me.said.append({"role": "user", "text": body["text"]})
                     return self.reply(202, {"ok": True, "state": "queued"})
-                if self.path.endswith("/cancel"):
-                    with me.lock:
-                        under_way = [t for t in me.turns.values() if not t["over"].is_set()]
-                        for t in under_way:
-                            t["report"] = {"status": "cancelled", "text": ""}
-                            t["over"].set()
-                    return self.reply(200, {"ok": True, "cancelled": bool(under_way)})
                 if self.path.endswith("/decide"):
                     me.decided.append((self.path.split("/")[3], body["digest"], body["approved"]))
                     me.approvals = []
                     return self.reply(200, {"status": "completed", "text": "Done, as you said.", "approval": None})
                 with me.lock:
                     turn = me.turns.get(body["inbound_key"])
+                    if body.get("boot_id", me.boot) != me.boot and not (turn and turn["over"].is_set()):  # from the release with ouroboros#ENGINE
+                        return self.reply(200, {"status": "cancelled", "text": ""})
                     if turn:
                         return self.reply(200, {"status": "duplicate", "text": "already handled; the model was not called again"} if turn["over"].is_set() else {"status": "in_progress", "text": ""})
                     turn = me.turns[body["inbound_key"]] = {"over": threading.Event(), "report": {}}

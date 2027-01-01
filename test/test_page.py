@@ -987,7 +987,7 @@ class Push(PageCase):
             page.next_up()
             return begun
         with patch.object(page, "Agent", MagicMock()), patch.object(page, "recent", lambda line: {"events": [], "lastSequence": 0}), patch.object(page, "offline", lambda: False), \
-                patch.object(page, "begin", lambda text, turn, *x: begun.append(turn)):
+                patch.object(page, "begin", lambda text, turn, *x, **k: begun.append(turn)):
             self.assertEqual(stopped(2, moves), [a], "a restart")
             self.assertEqual(stopped(-600, moves), [], "its clock went back")
             self.assertEqual(stopped(600, moves + [stays]), [c], "one that only this KVM was sent goes on by itself, past those held")
@@ -1085,7 +1085,7 @@ class Push(PageCase):
     def test_a_message_given_back_holds_up_none_behind_it(self):
         a, b, began = "a" * 32, "b" * 32, []
         self.put("waiting.json", [{"id": i, "text": "hi", "about": None, "at": "2026-12-28T09:59:00Z", "moves": True} for i in (a, b)])
-        with patch.object(page, "offline", lambda: False), patch.object(page, "begin", lambda text, turn, *x: began.append(turn) or (page.refuse(a) or False if turn == a else None)):
+        with patch.object(page, "offline", lambda: False), patch.object(page, "begin", lambda text, turn, *x, **k: began.append(turn) or (page.refuse(a) or False if turn == a else None)):
             page.next_up()
         self.assertEqual((began, page.waiting()), ([a, b], []))
 
@@ -1600,7 +1600,7 @@ class TalkOnV2(PageCase):
         with open(os.path.join(bundle, "agent.json"), "w") as f:
             f.write("{}")
         self.told = []
-        for name, value in (("AGENTS", os.path.dirname(bundle)), ("tell_phones", lambda *a, **k: self.told.append(a)), ("AGENT_SOCKET", "/nowhere")):
+        for name, value in (("AGENTS", os.path.dirname(bundle)), ("tell_phones", lambda *a, **k: self.told.append(a)), ("AGENT_SOCKET", "/nowhere"), ("boot_id", lambda: "boot-1")):
             p = patch.object(page, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -1756,68 +1756,37 @@ class TalkOnV2(PageCase):
         self.until(lambda: self.told)
         self.assertEqual((self.rows(), list(self.v2.turns)), ([("me", "Is it awake?", None), ("agent", "It is.", None)], ["a" * 32]))
 
-    def cut_off(self, gone, moves=True):
-        """A turn under way when this KVM's page stopped, `gone` seconds ago. The daemon goes on with it by itself."""
-        self.v2.turns["a" * 32] = {"over": threading.Event(), "report": {}}
-        page.note("a" * 32, "user_message", text=page.asked("Restart the Mac", None))
-        if moves:
-            self.put("running.json", {"a" * 32: False})
-            os.utime(os.path.join(page.HOME, "running.json"), (time.time() - gone,) * 2)
-        page.hold_left()
-        page.catch_up(wait=0.05)
-
-    def test_a_message_its_phone_may_have_moved_is_noted_until_its_turn_ends(self):
-        page.say({"text": "Restart the Mac", "id": "a" * 32, "moves": True})
-        self.assertEqual(page.running(), {"a" * 32: False})
-        self.v2.finish("a" * 32, "Done.")
-        self.until(lambda: self.told)
-        self.assertEqual(page.running(), {})
-        page.say({"text": "Is it awake?", "id": "b" * 32})
-        self.assertEqual(page.running(), {}, "no other KVM can have this one")
-        self.until(lambda: "b" * 32 in self.v2.turns)
-        page.say({"text": "And restart it", "id": "c" * 32, "moves": True})
-        self.assertEqual(page.running(), {"b" * 32: False}, "but what it reads meanwhile can be elsewhere too")
-
-    def test_after_a_power_cut_what_the_other_kvm_may_have_done_is_stopped(self):
-        self.cut_off(3600)
-        self.until(lambda: self.told)
-        self.assertEqual(self.rows(), [("me", "Restart the Mac", None), ("app", page.ENDS["turn_cancelled"], None)])
-        self.assertEqual((self.v2.turns["a" * 32]["report"]["status"], page.running(), self.back("a" * 32)), ("cancelled", {}, True))
-
-    def test_a_short_restart_or_a_home_with_one_kvm_goes_on_with_the_turn(self):
-        for gone, moves in ((2, True), (3600, False)):
-            with self.subTest(gone=gone, moves=moves):
-                self.told.clear()
-                self.v2.turns.clear()
-                if os.path.exists(os.path.join(page.HOME, "talked.jsonl")):
-                    os.remove(os.path.join(page.HOME, "talked.jsonl"))
-                self.cut_off(gone, moves)
-                self.v2.finish("a" * 32, "Done.")
+    def test_after_a_power_cut_what_the_other_kvm_may_have_done_does_not_go_on(self):
+        for moves, boot, ends in ((True, "boot-2", ("app", page.ENDS["turn_cancelled"])), (True, "boot-1", ("agent", "Done.")), (False, "boot-2", ("agent", "Done."))):
+            with self.subTest(moves=moves, boot=boot):
+                turn = os.urandom(16).hex()
+                page.note(turn, "user_message", text="Restart the Mac", **({"boot": "boot-1"} if moves else {}))
+                self.v2.turns[turn], self.v2.boot = {"over": threading.Event(), "report": {}}, boot
+                del self.told[:]
+                page.catch_up(wait=0.05)
+                if ends[0] == "agent":  # one that is over keeps its answer, whatever the boot
+                    self.v2.finish(turn, "Done.")
                 self.until(lambda: self.told and not page.TALKING)
-                self.assertEqual(self.rows()[-1][:2], ("agent", "Done."))
-                self.assertFalse([path for path, _ in self.v2.asked if path.endswith("/cancel")])
+                self.assertEqual(self.rows()[-1][:2], ends)
 
     def test_what_was_answered_before_a_power_cut_keeps_its_answer(self):
-        self.v2.said.append({"role": "assistant", "text": "Restarted."})
-        with patch.object(page, "catch_up", lambda **_: None):
-            self.cut_off(3600)
-        self.v2.turns["a" * 32]["over"].set()
+        page.note("a" * 32, "user_message", text="Restart the Mac", boot="boot-1")
+        self.v2.turns["a" * 32], self.v2.boot = {"over": threading.Event(), "report": {}}, "boot-2"
+        self.v2.finish("a" * 32, "Restarted.")
         page.catch_up(wait=0.05)
         self.until(lambda: self.told)
         self.assertEqual(self.rows()[-1][:2], ("agent", "Restarted."))
 
-    def test_leave_asked_before_a_power_cut_is_declined(self):
-        self.v2.approvals = [{"id": "p1", "session_id": page.TALK, "digest": "d1", "title": "Approve `shell`"}]
-        with patch.object(page, "catch_up", lambda **_: None):
-            self.cut_off(3600)
-        with patch.object(page.AgentV2, "stop", lambda *_: None), patch.object(page.AgentV2, "http", autospec=True, side_effect=self.waits_for_leave(page.AgentV2.http)):
-            page.catch_up(wait=0.05)
-            self.until(lambda: self.told)
-        self.assertEqual((self.v2.decided, self.told, self.rows()[-1][:2]), ([("p1", "d1", False)], [("answer", "a" * 32)], ("app", page.ENDS["turn_cancelled"])))
-        self.v2.turns.clear()
-
-    def waits_for_leave(self, http):
-        return lambda line, path, *a, **k: {"status": "awaiting_approval", "text": "", "approval": {"checkpoint_id": "p1"}} if path.endswith("/messages") else http(line, path, *a, **k)
+    def test_a_turn_that_outlives_a_power_cut_is_not_told_what_the_other_kvm_may_have_done(self):
+        page.say({"text": "Is it awake?", "id": "a" * 32})
+        self.until(lambda: self.v2.turns)
+        page.say({"text": "Restart it", "id": "b" * 32, "moves": True})
+        self.v2.finish("a" * 32, "It is.")
+        self.until(lambda: "b" * 32 in self.v2.turns)
+        page.say({"text": "And the other one", "id": "c" * 32, "moves": True})
+        self.v2.finish("b" * 32, "Both restarted.")
+        self.until(lambda: len(self.told) == 2)
+        self.assertEqual([(path.rpartition("/")[2], body.get("boot_id")) for path, body in self.v2.asked], [("messages", None), ("messages", "boot-1"), ("steer", None)])
 
     def test_what_a_turn_was_told_stays_with_it_before_the_page_has_picked_it_up_again(self):
         page.note("a" * 32, "user_message", text="Is it awake?")
