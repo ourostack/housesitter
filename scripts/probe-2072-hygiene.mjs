@@ -66,7 +66,7 @@ function answer(args, f, scenario) {
   }
   return { status: 0, stdout: JSON.stringify({ data }) };
 }
-for (const scenario of ['merged', 'closed', 'open', 'fork', 'dirty', 'active', 'unpublished', 'unavailable', 'renamed-merged', 'renamed-open', 'renamed-fork', 'unrelated', 'identity-unavailable', 'poison']) {
+for (const scenario of ['merged', 'closed', 'open', 'fork', 'dirty', 'active', 'unpublished', 'unavailable', 'renamed-merged', 'renamed-open', 'renamed-fork', 'unrelated', 'poison', 'identity-unavailable']) {
   const f = fixture(scenario, scenario === 'poison' ? 10 : 2);
   const targets = (scenario === 'poison' ? f.commits : [f.commits[0]]).map((sha, i) => {
     const dir = path.join(f.root, `review-${i}`);

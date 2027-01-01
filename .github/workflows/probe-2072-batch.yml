@@ -1,0 +1,45 @@
+name: Independent older retained batches 2072
+on:
+  push:
+    branches: ["probe/independent-release-batch-2072"]
+permissions:
+  contents: read
+jobs:
+  batch:
+    name: Retained batch ${{ matrix.release }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        release: [v0.6.316, v0.6.320]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install one released version and print its identity
+        run: |
+          mkdir -p "$RUNNER_TEMP/2072-home" "$RUNNER_TEMP/2072-evidence"
+          export HOME="$RUNNER_TEMP/2072-home"
+          npm install --global --prefix "$RUNNER_TEMP/2072-installed" "github:ourostack/housesitter#${{ matrix.release }}" --no-audit --no-fund
+          "$RUNNER_TEMP/2072-installed/bin/housesitter" --version | tee "$RUNNER_TEMP/2072-evidence/installed-version.txt"
+          git rev-parse "${{ matrix.release }}^{commit}" | tee "$RUNNER_TEMP/2072-evidence/released-commit.txt"
+          node --version
+          git --version
+      - name: Record the poisoned batch before the expected old identity refusal
+        env:
+          PROBE_RELEASE: ${{ runner.temp }}/2072-installed/lib/node_modules/@ouro.bot/housesitter
+          PROBE_EVIDENCE: ${{ runner.temp }}/2072-evidence
+          HOME: ${{ runner.temp }}/2072-home
+        run: |
+          set -o pipefail
+          node scripts/probe-2072-hygiene.mjs 2>&1 | tee "$RUNNER_TEMP/2072-evidence/hygiene.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retained-batch-${{ matrix.release }}
+          path: ${{ runner.temp }}/2072-evidence
+          retention-days: 14
