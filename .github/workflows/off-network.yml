@@ -24,6 +24,9 @@ jobs:
           - { family: duo, artifact: duo-tour-Housesitter }
           - { family: fold, artifact: "duo-tour-Housesitter screens" }
     steps:
+      - uses: actions/checkout@v5
+        if: matrix.family == 'duo'
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -48,6 +51,24 @@ jobs:
             done
           xcrun xcresulttool export attachments --path "$bundle" --output-path "$out/attachments"
           printf '{"family":"%s","run":53109688256,"executed":false}\n' "$FAMILY" > "$out/source.json"
+      - name: The permitted original midnight recording
+        if: matrix.family == 'duo'
+        uses: actions/download-artifact@v4
+        with:
+          name: app-pictures
+          run-id: 53109688256
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/independent-movie
+      - name: Decode the original movie completely, without running its baseline
+        if: matrix.family == 'duo'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          movie=$(find "$RUNNER_TEMP/independent-movie" -name '*.mp4' -type f)
+          test -n "$movie"
+          test "$(printf '%s\n' "$movie" | wc -l | tr -d ' ')" = 1
+          digest=$(shasum -a 256 "$movie" | awk '{print $1}')
+          xcrun swift scripts/native-movie.swift "$movie" "$digest" > "$RUNNER_TEMP/independent-reference/native-movie-decoded.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
