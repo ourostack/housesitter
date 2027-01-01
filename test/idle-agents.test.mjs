@@ -11,6 +11,10 @@ import { createHash } from 'node:crypto';
 import { buildSweep, buildSweepSummary, diskPruneSettings, realDiskDeps, realUserTmp, runBuildSweep, sweepHardStop } from '../src/disk-prune.mjs';
 import { ASIDE, EMPTYING, SAVE, isXcodeOutput, sweepIdleScratch } from '../src/idle-agents.mjs';
 
+// Node's lazy recursive remover retains filesystem methods: load it before any test mocks them.
+const removalProbe = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-rm-'));
+fs.rmSync(removalProbe, { recursive: true });
+
 const GIB = 1073741824, HOUR = 3600000, ON = diskPruneSettings({ idle_agents: true });
 const git = (d, ...a) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
 const write = (p, text = 'x') => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };

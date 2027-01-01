@@ -14,7 +14,26 @@ concurrency:
   group: idle-agents-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  forest:
+    runs-on: macos-26
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [checkouts, empty folders]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --omit=dev --no-audit --no-fund
+      # Each ordering creates 40,000 deep roots and 300 real checkouts. Keep both fixtures intact, on separate disks.
+      - run: node --test --test-reporter=spec --test-name-pattern='^unmeasured large temp folders get decisions within two bounded sweeps, ${{ matrix.order }} first$' test/idle-agents.test.mjs
+        env:
+          REAL_BUILDS: '1'
   mac:
+    needs: forest
+    if: ${{ !cancelled() }}
     runs-on: macos-26
     timeout-minutes: 25
     steps:
@@ -23,7 +42,12 @@ jobs:
         with:
           node-version: 22
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: node --test --test-reporter=spec test/idle-agents.test.mjs test/session-images.test.mjs test/shepherd-job.test.mjs
+      - run: node --test --test-reporter=spec --test-skip-pattern='^unmeasured large temp folders get decisions within two bounded sweeps, (checkouts|empty folders) first$' test/idle-agents.test.mjs test/session-images.test.mjs test/shepherd-job.test.mjs
         env:
           REAL_BUILDS: '1'
       - run: node --test --test-reporter=spec --test-name-pattern='Agency log' test/disk-prune.test.mjs
+      - name: Require both forest orderings
+        if: always()
+        env:
+          FOREST_RESULT: ${{ needs.forest.result }}
+        run: test "$FOREST_RESULT" = success
