@@ -1078,7 +1078,7 @@ async function main() {
     need(name && rest[0], 'housesitter close-prompt <id> <read> --why "<who asked, and what they said>", both from restart-copilot --status --json');
     const r = await Prompts.closePrompt({ id: name, mark: rest[0], dry: !!opt['dry-run'] }, Prompts.realDeps({ state: Copilot.stateDir() }));
     if (!opt['dry-run']) ScreenClear.recordAction(os.hostname(), 'close-prompt', { id: name, why: opt.why, ...(r.ok ? {} : { failed: r.why }) });
-    if (!r.ok) throw new Refusal('action-failed', `the prompt was not closed: ${r.why}`);
+    if (!r.ok) throw new Refusal('action-failed', `${r.unsure ? 'the prompt may still be open' : 'the prompt was not closed'}: ${r.why}`);
     if (json) emit(r); else say(r.dry_run ? `would press its only button, ${r.would_press}` : 'closed: it is gone from the screen');
     return 0;
   }

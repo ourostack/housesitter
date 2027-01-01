@@ -420,10 +420,10 @@ const CLOSE = `${BOX}function run([id, read, quiet]) {
   if (!w) return JSON.stringify({ no: "it is no longer on the screen" });
   const buttons = buttonsOf(w);
   if (JSON.stringify(boxOf(w, buttons)) !== read) return JSON.stringify({ no: "it has changed since it was read; read it again" });
-  const idle = $.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF);
+  const idle = $.CGEventSourceSecondsSinceLastEventType(0, 0xFFFFFFFF); // 0 counts someone working here over Screen Sharing too; 1 would not
   if (!(idle >= Number(quiet))) return JSON.stringify({ no: "somebody used this Mac " + Math.round(idle) + " seconds ago; try again once it has been quiet for a minute" });
   const e = $.AXUIElementPerformAction(buttons[0], $("AXPress"));
-  return JSON.stringify(e === 0 ? {} : { no: "pressing its button gave the error " + e });
+  return JSON.stringify(e === 0 ? {} : { no: "pressing its button gave the error " + e, unsure: true });
 }`;
 /** Names a box by all that was read of it, so a command can only close the box its caller has read. */
 const markOf = (box) => createHash('sha256').update(JSON.stringify(box)).digest('hex').slice(0, 12);
@@ -440,13 +440,14 @@ export async function closePrompt({ id, mark, dry = false }, { boxes, close, pau
   if (no) return { ok: false, why: no };
   if (dry) return { ok: true, dry_run: true, would_press: box.buttons[0] };
   const r = await close(id, JSON.stringify(box));
-  if (!r || r.no) return { ok: false, why: r?.no || 'whether its button was pressed could not be read; read the prompts again' };
+  if (r?.no && !r.unsure) return { ok: false, why: r.no };
+  // The press may have worked although its answer was an error or was lost, so what is on the screen decides.
   for (let i = 0; i < 5; i += 1) {
     await pause(1000);
     const left = await read();
     if (left && !left[id]) return { ok: true };
   }
-  return { ok: false, why: 'its button was pressed, but it could not be seen to go; read the prompts again' };
+  return { ok: false, unsure: true, why: `${r ? r.no || 'its button was pressed' : 'whether its button was pressed could not be read'}, and it could not be seen to go; read the prompts again` };
 }
 
 // Presses Deny in one keychain prompt, unless whyNotDeny says why not: getting here can take seconds, so it asks again at the
@@ -507,7 +508,7 @@ export function realDeps({ state, home = os.homedir(), uid = process.getuid() })
     windows: async () => JSON.parse(must(await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA], { timeoutMs: 10000 }), 'the window list')),
     words: async (owners) => { const r = await onScreen(BOXES, owners); return r && Object.fromEntries(Object.entries(r).map(([id, box]) => [id, box.words])); },
     boxes: (owners) => onScreen(BOXES, owners),
-    close: async (id, read) => { let lost = false; const r = await onScreen(CLOSE, [String(id), read, '60'], () => { lost = true; }); return lost ? null : r ?? { no: 'nothing here may press it; it takes the Accessibility permission' }; },
+    close: async (id, read) => { let lost = false; const r = await onScreen(CLOSE, [String(id), read, '60'], () => { lost = true; }); return lost && !r ? null : lost && r.no ? { ...r, unsure: true } : r ?? { no: 'nothing here may press it; it takes the Accessibility permission' }; },
     programs: async () => must(await run('/bin/ps', ['-axo', PROGRAMS]), 'ps'),
     deny: async (id, names) => {
       let lost = false;
