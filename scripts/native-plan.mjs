@@ -1,0 +1,227 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+
+const root = new URL('../', import.meta.url);
+export const reference = JSON.parse(readFileSync(new URL('spec/native-reference.json', root), 'utf8'));
+const selector = (method) => `HousesitterUITests/${method.replace(/\(\)$/, '')}`;
+const key = (record) => `${record.family}:${record.method}`;
+const fail = (message) => { throw new Error(`Native proof: ${message}`); };
+const count = (values) => {
+  const counts = new Map();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return [...counts].sort(([a], [b]) => a.localeCompare(b));
+};
+const sceneRoutes = {
+  house: ['the clock on the house', 'the house', 'its own work'],
+  part: ['what you asked for', "a part's recorded wait"],
+  mac: ['a Mac', 'controlling a Mac, typing'],
+  chat: ['the chat', 'the chat, typing', 'the chat, scrolled up'],
+};
+
+/** Baseline durations are measured; partitions and reserves are estimates, not a performance result. */
+export function createPlan() {
+  const jobs = [];
+  const add = (id, family, methods, scenario = {}, estimate = null, movie = false) => {
+    const originals = methods.map((method) => {
+      const record = reference.cases.find((record) => record.family === family && record.method === method);
+      if (!record) fail(`unknown original ${family}:${method}`);
+      return record;
+    });
+    const caseSeconds = estimate ?? originals.reduce((sum, record) => sum + record.seconds, 0);
+    const reserve = family === 'app' || family === 'off-network'
+      ? { boot: 171, native: 80, install: 25, upload: 35, movie: movie ? 80 : 0 }
+      : { boot: family === 'feel' ? 171 : 125, native: family === 'feel' ? 80 : 101, install: 25, hub: family === 'feel' ? 0 : 35, upload: 25 };
+    const expectedSeconds = caseSeconds + Object.values(reserve).reduce((a, b) => a + b, 0);
+    if (expectedSeconds >= 600) fail(`${id} has no sufficient measured budget (${expectedSeconds.toFixed(3)}s)`);
+    const scenes = scenario.routes?.flatMap((route) => sceneRoutes[route].filter((scene) => family === 'fold' || scene !== 'the clock on the house')
+      .map((scene) => `${scene}, ${scenario.posture}, ${scenario.hour === '13' ? 'by day' : 'after dark'}`)) ?? [];
+    jobs.push({
+      id, family, selectors: methods.map(selector), scenario, expected: originals.map((original) => ({
+        method: original.method, result: original.result, shots: expectedShots(original, { family, scenario }),
+        attachments: original.hourAttachments && scenario.hour ? original.hourAttachments[scenario.hour] : original.attachments,
+      })),
+      checks: originals.map((original) => ({
+        method: original.method,
+        titles: original.partitions && scenario.hour
+          ? original.partitions.filter((part) => part.hour === scenario.hour && part.posture === scenario.posture && scenario.routes.includes(part.route)).flatMap((part) => part.checks)
+          : original.checks,
+      })),
+      scenes, caseSeconds: Number(caseSeconds.toFixed(3)), reserve, estimatedSeconds: Number(expectedSeconds.toFixed(3)),
+      environment: { HOUSESITTER_NATIVE_JOB: id },
+      producer: family === 'off-network' ? ['scripts/off-network-sample.mjs'] :
+        family === 'app' ? ['scripts/page-sample.py', 'scripts/off-network-sample.mjs'] : ['scripts/page-sample.py'],
+      movie: movie ? { name: 'midnight-every-mac-well.mp4', minimumSeconds: 12, minimumBytes: 1 } : null,
+      runner: 'standard-free-hosted-native', build: 'released-tested-products', parallelTesting: false,
+    });
+  };
+  // First-fit decreasing uses actual complete methods, leaving room for preparation and upload.
+  const app = reference.cases.filter(({ family }) => family === 'app').sort((a, b) => b.seconds - a.seconds || a.method.localeCompare(b.method));
+  const bins = [{ methods: [], seconds: 0, movie: true }];
+  for (const record of app) {
+    const bin = bins.find((bin) => bin.seconds + record.seconds < (bin.movie ? 180 : 260));
+    if (bin) { bin.methods.push(record.method); bin.seconds += record.seconds; }
+    else bins.push({ methods: [record.method], seconds: record.seconds, movie: false });
+  }
+  bins.forEach((bin, index) => add(`app-${index + 1}`, 'app', bin.methods.sort(), {}, null, bin.movie));
+  const duo = (name) => `DuoTests/${name}()`;
+  add('duo-fold', 'duo', [duo('testAMacFollowsTheFold')]);
+  add('duo-back', 'duo', [duo('testBackFromAMacOnTheShutPhone'), duo('testBackWhileFoldingOnAMac')]);
+  add('duo-pages', 'duo', [duo('testFireworksOnTheShutPhone'), duo('testNothingBehindIsFoundOnTheOpenPhone'), duo('testTheMacBesideTheHouseMovesOnToTheNext')]);
+  add('duo-chat', 'duo', [duo('testTheChatOnTheOpenPhone')]);
+  for (const hour of ['13', '22']) add(`duo-houses-${hour}`, 'duo', [duo('testHousesOnTheFoldingPhone')], { hour }, 337.540 / 2);
+  const feel = (name) => `FeelTests/${name}()`;
+  for (const posture of ['open', 'half open']) {
+    for (const hour of ['13', '22']) {
+      // Four independently fresh routes. The clock is only on the house's start.
+      for (const routes of [['house', 'part', 'mac'], ['chat']]) {
+        const context = reference.foldRoutes.find((record) => record.posture === posture && record.hour === hour);
+        add(`fold-${posture.replace(' ', '-')}-${hour}-${routes[0]}`, 'fold', [feel('testEveryScreenInEveryFold')],
+          { posture, hour, routes }, routes.reduce((sum, route) => sum + context[route], 0) + 40);
+      }
+    }
+  }
+  add('fold-last-message', 'fold', [feel('testTheChatKeepsItsLastMessageOpenUpright'), feel('testTheChatKeepsItsLastMessageBesideAMac')]);
+  for (const hour of ['13', '22']) add(`feel-screens-${hour}`, 'feel', [feel('testEveryScreen')],
+    { posture: 'shut', hour, routes: ['house', 'part', 'mac', 'chat'] }, 402.196 / 2);
+  add('feel-clock', 'feel', [feel('testTheClockOnTheHouse')]);
+  add('feel-chat-notifications', 'feel', [feel('testUsesALongChat'), feel('testTappingANotification'), feel('testNothingOpensUnasked')]);
+  add('off-network', 'off-network', reference.cases.filter(({ family }) => family === 'off-network').map(({ method }) => method));
+  return { schema: 1, measuredHead: reference.head, measuredRuns: reference.runs, performanceClaim: false, jobs };
+}
+
+export function selectJob(id, plan = createPlan()) {
+  if (typeof id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) fail('supply one nonempty native job identifier');
+  const job = plan.jobs.find((job) => job.id === id);
+  if (!job) fail(`unknown selector/scenario ${id}; use native-plan.mjs matrix`);
+  const canonical = createPlan().jobs.find((candidate) => candidate.id === id);
+  if (!isDeepStrictEqual(job, canonical)) fail(`inconsistent selectors/scenario in ${id}`);
+  return job;
+}
+
+export function assertInventory(plan = createPlan()) {
+  for (const owner of ['AppUITests', 'DuoTests', 'FeelTests', 'HouseTests', 'OffNetworkTests', 'PagesTests']) {
+    const source = readFileSync(new URL(`app/UITests/${owner}.swift`, root), 'utf8');
+    const methods = [...source.matchAll(/\bfunc (test\w+)\s*\(/g)].map((match) => `${owner}/${match[1]}()`).sort();
+    const expected = [...new Set(reference.cases.filter(({ method }) => method.startsWith(`${owner}/`)).map(({ method }) => method))].sort();
+    if (!isDeepStrictEqual(methods, expected)) fail(`${owner} inventory changed; measure and explicitly cover every new/original method`);
+  }
+  const actual = new Set(plan.jobs.flatMap((job) => job.expected.map(({ method }) => key({ family: job.family, method }))));
+  const expected = new Set(reference.cases.map(key));
+  if (!isDeepStrictEqual(actual, expected)) fail('the complete original family/method inventory is not planned');
+  for (const job of plan.jobs) selectJob(job.id, plan);
+  return true;
+}
+
+function expectedShots(record, job) {
+  return record.shots.filter(({ name }) => {
+    if (!job.scenario.hour) return true;
+    if (job.family === 'duo') return name.includes(`-${job.scenario.hour}-`);
+    if (job.family === 'fold') {
+      const prefix = `feel ${job.scenario.posture} ${job.scenario.hour === '13' ? 'by day' : 'after dark'} `;
+      return name.startsWith(prefix) && job.scenario.routes.some((route) => sceneRoutes[route].some((scene) =>
+        name === `${prefix}${scene === 'the clock on the house' ? 'the clock' : scene}.png`));
+    }
+    return true;
+  });
+}
+
+/** Attempts stay separate. Only an explicitly exact retry of first-attempt failures is accepted. */
+export function verifyRecordings(recordings, { requireDuration = true } = {}) {
+  const plan = createPlan();
+  assertInventory(plan);
+  if (!Array.isArray(recordings)) fail('recordings must be an array of raw job attempts');
+  const seen = new Set();
+  const aggregate = new Map();
+  for (const recording of recordings) {
+    const job = selectJob(recording.job);
+    if (seen.has(job.id)) fail(`duplicate recording ${job.id}`);
+    seen.add(job.id);
+    if (!Array.isArray(recording.attempts) || recording.attempts.length < 1 || recording.attempts.length > 2) fail(`${job.id} needs its raw first and optional second attempt`);
+    if (requireDuration && (!Number.isFinite(recording.seconds) || recording.seconds <= 0 || recording.seconds >= 600)) fail(`${job.id} actual entire hosted job must be below 600s`);
+    if (!isDeepStrictEqual(recording.producers, job.producer) || recording.shutdown !== 'verified-owned') fail(`${job.id} lacks producer or owned shutdown evidence`);
+    let remaining = job.expected;
+    for (const [index, attempt] of recording.attempts.entries()) {
+      if (attempt.job !== job.id || !Array.isArray(attempt.cases) || attempt.cases.length !== remaining.length) fail(`${job.id} attempt ${index + 1} has missing/extra cases (a no-test retry is not proof)`);
+      const methods = new Set();
+      const failed = [];
+      for (const actual of attempt.cases) {
+        const expected = remaining.find(({ method }) => method === actual.method);
+        if (!expected || methods.has(actual.method)) fail(`${job.id} missing/extra/duplicate method ${actual.method}`);
+        methods.add(actual.method);
+        if (!['passed', 'failed', 'skipped'].includes(actual.result) || !Number.isFinite(actual.seconds) || actual.seconds < 0) fail(`${job.id} malformed case ${actual.method}`);
+        const contextual = actual.method.startsWith('FeelTests/') || actual.method.startsWith('DuoTests/');
+        if (contextual && (!Array.isArray(actual.contexts) || actual.contexts.length !== 1 ||
+          !isDeepStrictEqual(actual.contexts[0], { job: job.id, method: actual.method, scenario: job.scenario }))) fail(`${job.id} missing/duplicate/inconsistent runtime scenario for ${actual.method}`);
+        if (actual.result === 'failed' && expected.result === 'passed') { failed.push(expected); continue; }
+        if (actual.result !== expected.result) fail(`${job.id} ${actual.method} ${actual.result}; expected ${expected.result} (no new skips)`);
+        if (actual.result === 'passed') {
+          if (!Array.isArray(actual.activities) || !Array.isArray(actual.attachments)) fail(`${job.id} lacks actual activities/attachments`);
+          for (const scene of job.scenes) if (!actual.activities.includes(scene)) fail(`${job.id} missing scene ${scene}`);
+          const original = reference.cases.find((record) => record.family === job.family && record.method === actual.method);
+          const checks = actual.activities.filter((title) => title.startsWith('Ouro Feel:'));
+          if (!isDeepStrictEqual(count(checks), count(job.checks.find(({ method }) => method === actual.method).titles))) fail(`${job.id} missing/extra scenario checks for ${actual.method}`);
+          const requiredAttachments = original.hourAttachments && job.scenario.hour ? original.hourAttachments[job.scenario.hour] : original.attachments;
+          if (!isDeepStrictEqual(count(actual.attachments.map(({ name, type }) => JSON.stringify([name, type]))),
+            count(requiredAttachments.map(({ name, type }) => JSON.stringify([name, type]))))) fail(`${job.id} missing/extra scenario attachment records for ${actual.method}`);
+          const proof = aggregate.get(key(original)) ?? { checks: [], attachments: [] };
+          proof.checks.push(...actual.activities.filter((title) => title.startsWith('Ouro Feel:')));
+          proof.attachments.push(...actual.attachments.map(({ name, type }) => JSON.stringify([name, type])));
+          aggregate.set(key(original), proof);
+          for (const shot of expectedShots(original, job)) {
+            const found = attempt.artifacts.filter((artifact) => (artifact.name === shot.name ||
+              artifact.name === `${shot.label}.png` || artifact.name === `first-${shot.name}` || artifact.name === `second-${shot.name}`) &&
+              (['app', 'feel', 'off-network'].includes(job.family) ? artifact.method === actual.method : !artifact.method || artifact.method === actual.method));
+            if (found.length !== 1 || found[0].width !== shot.width || found[0].height !== shot.height || found[0].bytes <= 0) fail(`${job.id} missing/duplicate/wrong-dimension screenshot ${shot.name}`);
+            if (found[0].method && found[0].method !== actual.method) fail(`${job.id} screenshot belongs to another method: ${shot.name}`);
+          }
+          // A database reference is not an exported attachment. Keep every named text/JSON/PNG from this case.
+          if (['app', 'feel', 'off-network'].includes(job.family)) {
+            const exported = attempt.artifacts.filter((artifact) => artifact.method === actual.method && artifact.name !== 'housesitter-native-context.json');
+            const names = actual.attachments.map(({ name }) => name.endsWith('.json') || name.endsWith('.txt') ? name : `${name}.png`);
+            if (!isDeepStrictEqual(count(exported.map(({ name }) => name)), count(names)) || exported.some(({ bytes }) => bytes <= 0)) fail(`${job.id} missing/extra exported attachments for ${actual.method}`);
+          }
+        }
+      }
+      const requiredPngs = attempt.cases.filter(({ result }) => result === 'passed').flatMap(({ method }) =>
+        expectedShots(reference.cases.find((record) => record.family === job.family && record.method === method), job));
+      const failedMethods = attempt.cases.filter(({ result }) => result === 'failed').map(({ method }) => method);
+      const failureShots = failedMethods.flatMap((method) => expectedShots(reference.cases.find((record) => record.family === job.family && record.method === method), job));
+      const proofPngs = attempt.artifacts.filter((artifact) => Number.isFinite(artifact.width) && !failedMethods.includes(artifact.method) &&
+        !(artifact.method == null && failureShots.some((shot) => shot.name === artifact.name)));
+      if (proofPngs.length !== requiredPngs.length) fail(`${job.id} extra/missing screenshot recordings in attempt ${index + 1}`);
+      remaining = failed;
+      if (!remaining.length && index + 1 < recording.attempts.length) fail(`${job.id} has an unneeded/empty retry`);
+    }
+    if (remaining.length) fail(`${job.id} still has failed required cases`);
+    if (job.movie) {
+      const movies = recording.attempts.flatMap((attempt) => attempt.artifacts).filter(({ name }) => name === job.movie.name);
+      if (movies.length !== 1 || !movies[0].movie || movies[0].bytes < job.movie.minimumBytes ||
+        !Number.isFinite(recording.movieSeconds) || recording.movieSeconds < job.movie.minimumSeconds) fail(`${job.id} lacks its real midnight movie and probed duration`);
+    }
+  }
+  if (seen.size !== plan.jobs.length) fail(`missing jobs: ${plan.jobs.filter(({ id }) => !seen.has(id)).map(({ id }) => id).join(', ')}`);
+  for (const original of reference.cases.filter(({ result }) => result === 'passed')) {
+    const proof = aggregate.get(key(original));
+    if (!proof || !isDeepStrictEqual(count(proof.checks), count(original.checks)) ||
+      !isDeepStrictEqual(count(proof.attachments), count(original.attachments.map(({ name, type }) => JSON.stringify([name, type]))))) fail(`${key(original)} lost/extra named checks or attachment records across scenarios`);
+  }
+  return { jobs: seen.size, originalRecords: reference.cases.length, performanceClaim: false,
+    remaining: 'Hosted scene/gesture/attachment review and 10–20 consecutive passing runs; this is not an equivalence or speed claim.' };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const command = process.argv[2];
+  if (command === 'matrix') {
+    assertInventory();
+    console.log(JSON.stringify({ include: createPlan().jobs }));
+  } else if (command === 'job') {
+    console.log(JSON.stringify(selectJob(process.argv[3])));
+  } else if (command === 'verify') {
+    if (process.argv.length !== 4) fail('use native-plan.mjs verify RECORDINGS.json');
+    console.log(JSON.stringify(verifyRecordings(JSON.parse(readFileSync(process.argv[3], 'utf8')))));
+  } else if (command === 'resource') {
+    assertInventory();
+    writeFileSync(new URL('app/UITests/NativeCases.json', root), `${JSON.stringify(createPlan(), null, 2)}\n`);
+  } else fail('use native-plan.mjs matrix, job ID, verify RECORDINGS.json, or resource');
+}

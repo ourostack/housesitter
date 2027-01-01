@@ -1,0 +1,1291 @@
+{
+  "schema": 1,
+  "measuredHead": "46ce1f33241f91dd16f32204497e43eb963a3c7a",
+  "measuredRuns": {
+    "native": 53129620542,
+    "offNetwork": 53129620084
+  },
+  "performanceClaim": false,
+  "jobs": [
+    {
+      "id": "app-1",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading",
+        "HousesitterUITests/DuoTests/testAMacFollowsTheFold",
+        "HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone",
+        "HousesitterUITests/DuoTests/testFireworksOnTheShutPhone",
+        "HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone",
+        "HousesitterUITests/DuoTests/testTheMacBesideTheHouseMovesOnToTheNext",
+        "HousesitterUITests/HouseTests/testEveryMacHasTheSameWindow"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading()",
+          "result": "passed"
+        },
+        {
+          "method": "DuoTests/testAMacFollowsTheFold()",
+          "result": "skipped"
+        },
+        {
+          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
+          "result": "skipped"
+        },
+        {
+          "method": "DuoTests/testFireworksOnTheShutPhone()",
+          "result": "skipped"
+        },
+        {
+          "method": "DuoTests/testTheChatOnTheOpenPhone()",
+          "result": "skipped"
+        },
+        {
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "result": "skipped"
+        },
+        {
+          "method": "HouseTests/testEveryMacHasTheSameWindow()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 208.973,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 80
+      },
+      "estimatedSeconds": 599.973,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-1"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": {
+        "name": "midnight-every-mac-well.mp4",
+        "minimumSeconds": 12,
+        "minimumBytes": 1
+      },
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "app-2",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testAFrozenMacAsksBeforeItRestarts",
+        "HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat",
+        "HousesitterUITests/AppUITests/testTheKeyboardCanAlwaysBePutAway",
+        "HousesitterUITests/AppUITests/testUsesALongConversationAfterDark",
+        "HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac",
+        "HousesitterUITests/DuoTests/testHousesOnTheFoldingPhone",
+        "HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone",
+        "HousesitterUITests/PagesTests/testSaveThePages"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testAFrozenMacAsksBeforeItRestarts()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testReadingTheLatestAnswerInALongChat()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testTheKeyboardCanAlwaysBePutAway()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationAfterDark()",
+          "result": "passed"
+        },
+        {
+          "method": "DuoTests/testBackWhileFoldingOnAMac()",
+          "result": "skipped"
+        },
+        {
+          "method": "DuoTests/testHousesOnTheFoldingPhone()",
+          "result": "skipped"
+        },
+        {
+          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
+          "result": "skipped"
+        },
+        {
+          "method": "PagesTests/testSaveThePages()",
+          "result": "skipped"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 288.243,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 599.243,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-2"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "app-3",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testANewPhoneFindsYourMacs",
+        "HousesitterUITests/AppUITests/testHousesitterAnswers",
+        "HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessage",
+        "HousesitterUITests/AppUITests/testUsesALongConversationWithTheKeyboardUp",
+        "HousesitterUITests/HouseTests/testNoFireworksWhileAPlugIsOff"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testANewPhoneFindsYourMacs()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testHousesitterAnswers()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessage()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testUsesALongConversationWithTheKeyboardUp()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testNoFireworksWhileAPlugIsOff()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 287.629,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 598.629,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-3"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "app-4",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testHearsYouWhileItWorks",
+        "HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages",
+        "HousesitterUITests/AppUITests/testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose",
+        "HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessageAfterDark",
+        "HousesitterUITests/AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing",
+        "HousesitterUITests/HouseTests/testAMacNotHeardFromYetIsOnlyConnecting"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testHearsYouWhileItWorks()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testTheChatsTitleReadsOverEveryMessageAfterDark()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testAMacNotHeardFromYetIsOnlyConnecting()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 284.663,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 595.663,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-4"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "app-5",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked",
+        "HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading",
+        "HousesitterUITests/AppUITests/testNoFireworksOnAnOrdinaryDay",
+        "HousesitterUITests/AppUITests/testNothingStaysRaisedAfterTyping",
+        "HousesitterUITests/AppUITests/testSaysWhenAKVMCannotCheckWhoYouAre",
+        "HousesitterUITests/AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart",
+        "HousesitterUITests/HouseTests/testExistingMacsHaveOneRecognizableCaptionEach",
+        "HousesitterUITests/HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testLooksFirstAndControlsWhenAsked()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testNoFireworksOnAnOrdinaryDay()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testNothingStaysRaisedAfterTyping()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testSaysWhenAKVMCannotCheckWhoYouAre()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testExistingMacsHaveOneRecognizableCaptionEach()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 286.997,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 597.997,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-5"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "app-6",
+      "family": "app",
+      "selectors": [
+        "HousesitterUITests/AppUITests/testAConversationThatIsSlowToLoad",
+        "HousesitterUITests/AppUITests/testFireworksOnNewYearsEve",
+        "HousesitterUITests/AppUITests/testNoFireworksWhileAMacNeedsYou",
+        "HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart",
+        "HousesitterUITests/AppUITests/testShowsEarlierShortMessages",
+        "HousesitterUITests/AppUITests/testShowsWhatHousesitterIsWorkingOn",
+        "HousesitterUITests/AppUITests/testWhatYouAskedForAfterDarkInLargeType",
+        "HousesitterUITests/HouseTests/testADarkPhoneByDay",
+        "HousesitterUITests/HouseTests/testAMacsStateStaysAboveAskWithTheLargestText",
+        "HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook",
+        "HousesitterUITests/HouseTests/testFireworksAtMidnightWithEveryMacWell",
+        "HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment",
+        "HousesitterUITests/OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "AppUITests/testAConversationThatIsSlowToLoad()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testFireworksOnNewYearsEve()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testNoFireworksWhileAMacNeedsYou()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testShowsEarlierShortMessages()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testShowsWhatHousesitterIsWorkingOn()",
+          "result": "passed"
+        },
+        {
+          "method": "AppUITests/testWhatYouAskedForAfterDarkInLargeType()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testADarkPhoneByDay()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testAMacsStateStaysAboveAskWithTheLargestText()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook()",
+          "result": "passed"
+        },
+        {
+          "method": "HouseTests/testFireworksAtMidnightWithEveryMacWell()",
+          "result": "passed"
+        },
+        {
+          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
+          "result": "passed"
+        },
+        {
+          "method": "OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 224.391,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 535.391,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "app-6"
+      },
+      "producer": [
+        "scripts/page-sample.py",
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "duo-fold",
+      "family": "duo",
+      "selectors": [
+        "HousesitterUITests/DuoTests/testAMacFollowsTheFold"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "DuoTests/testAMacFollowsTheFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 235.859,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 546.859,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "duo-fold"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "duo-back",
+      "family": "duo",
+      "selectors": [
+        "HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone",
+        "HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "DuoTests/testBackFromAMacOnTheShutPhone()",
+          "result": "passed"
+        },
+        {
+          "method": "DuoTests/testBackWhileFoldingOnAMac()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 227.305,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 538.305,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "duo-back"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "duo-pages",
+      "family": "duo",
+      "selectors": [
+        "HousesitterUITests/DuoTests/testFireworksOnTheShutPhone",
+        "HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone",
+        "HousesitterUITests/DuoTests/testTheMacBesideTheHouseMovesOnToTheNext"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "DuoTests/testFireworksOnTheShutPhone()",
+          "result": "passed"
+        },
+        {
+          "method": "DuoTests/testNothingBehindIsFoundOnTheOpenPhone()",
+          "result": "passed"
+        },
+        {
+          "method": "DuoTests/testTheMacBesideTheHouseMovesOnToTheNext()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 263.573,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 574.573,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "duo-pages"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "duo-chat",
+      "family": "duo",
+      "selectors": [
+        "HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "DuoTests/testTheChatOnTheOpenPhone()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 97.556,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 408.556,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "duo-chat"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "duo-houses-13",
+      "family": "duo",
+      "selectors": [
+        "HousesitterUITests/DuoTests/testHousesOnTheFoldingPhone"
+      ],
+      "scenario": {
+        "hour": "13"
+      },
+      "expected": [
+        {
+          "method": "DuoTests/testHousesOnTheFoldingPhone()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 168.77,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 479.77,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "duo-houses-13"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "duo-houses-22",
+      "family": "duo",
+      "selectors": [
+        "HousesitterUITests/DuoTests/testHousesOnTheFoldingPhone"
+      ],
+      "scenario": {
+        "hour": "22"
+      },
+      "expected": [
+        {
+          "method": "DuoTests/testHousesOnTheFoldingPhone()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 168.77,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 479.77,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "duo-houses-22"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-open-13-house",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "open",
+        "hour": "13",
+        "routes": [
+          "house",
+          "part",
+          "mac"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the clock on the house, open, by day",
+        "the house, open, by day",
+        "its own work, open, by day",
+        "what you asked for, open, by day",
+        "a part's recorded wait, open, by day",
+        "a Mac, open, by day",
+        "controlling a Mac, typing, open, by day"
+      ],
+      "caseSeconds": 268.38,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 579.38,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-open-13-house"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-open-13-chat",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "open",
+        "hour": "13",
+        "routes": [
+          "chat"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the chat, open, by day",
+        "the chat, typing, open, by day",
+        "the chat, scrolled up, open, by day"
+      ],
+      "caseSeconds": 220.47,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 531.47,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-open-13-chat"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-open-22-house",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "open",
+        "hour": "22",
+        "routes": [
+          "house",
+          "part",
+          "mac"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the clock on the house, open, after dark",
+        "the house, open, after dark",
+        "its own work, open, after dark",
+        "what you asked for, open, after dark",
+        "a part's recorded wait, open, after dark",
+        "a Mac, open, after dark",
+        "controlling a Mac, typing, open, after dark"
+      ],
+      "caseSeconds": 264.65,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 575.65,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-open-22-house"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-open-22-chat",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "open",
+        "hour": "22",
+        "routes": [
+          "chat"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the chat, open, after dark",
+        "the chat, typing, open, after dark",
+        "the chat, scrolled up, open, after dark"
+      ],
+      "caseSeconds": 206.05,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 517.05,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-open-22-chat"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-half-open-13-house",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "half open",
+        "hour": "13",
+        "routes": [
+          "house",
+          "part",
+          "mac"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the clock on the house, half open, by day",
+        "the house, half open, by day",
+        "its own work, half open, by day",
+        "what you asked for, half open, by day",
+        "a part's recorded wait, half open, by day",
+        "a Mac, half open, by day",
+        "controlling a Mac, typing, half open, by day"
+      ],
+      "caseSeconds": 223.74,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 534.74,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-half-open-13-house"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-half-open-13-chat",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "half open",
+        "hour": "13",
+        "routes": [
+          "chat"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the chat, half open, by day",
+        "the chat, typing, half open, by day",
+        "the chat, scrolled up, half open, by day"
+      ],
+      "caseSeconds": 185.14,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 496.14,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-half-open-13-chat"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-half-open-22-house",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "half open",
+        "hour": "22",
+        "routes": [
+          "house",
+          "part",
+          "mac"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the clock on the house, half open, after dark",
+        "the house, half open, after dark",
+        "its own work, half open, after dark",
+        "what you asked for, half open, after dark",
+        "a part's recorded wait, half open, after dark",
+        "a Mac, half open, after dark",
+        "controlling a Mac, typing, half open, after dark"
+      ],
+      "caseSeconds": 228.6,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 539.6,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-half-open-22-house"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-half-open-22-chat",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreenInEveryFold"
+      ],
+      "scenario": {
+        "posture": "half open",
+        "hour": "22",
+        "routes": [
+          "chat"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreenInEveryFold()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the chat, half open, after dark",
+        "the chat, typing, half open, after dark",
+        "the chat, scrolled up, half open, after dark"
+      ],
+      "caseSeconds": 196.002,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 507.002,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-half-open-22-chat"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "fold-last-message",
+      "family": "fold",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright",
+        "HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "FeelTests/testTheChatKeepsItsLastMessageOpenUpright()",
+          "result": "passed"
+        },
+        {
+          "method": "FeelTests/testTheChatKeepsItsLastMessageBesideAMac()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 120.276,
+      "reserve": {
+        "boot": 125,
+        "native": 101,
+        "install": 25,
+        "hub": 35,
+        "upload": 25
+      },
+      "estimatedSeconds": 431.276,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "fold-last-message"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "feel-screens-13",
+      "family": "feel",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreen"
+      ],
+      "scenario": {
+        "posture": "shut",
+        "hour": "13",
+        "routes": [
+          "house",
+          "part",
+          "mac",
+          "chat"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreen()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the house, shut, by day",
+        "its own work, shut, by day",
+        "what you asked for, shut, by day",
+        "a part's recorded wait, shut, by day",
+        "a Mac, shut, by day",
+        "controlling a Mac, typing, shut, by day",
+        "the chat, shut, by day",
+        "the chat, typing, shut, by day",
+        "the chat, scrolled up, shut, by day"
+      ],
+      "caseSeconds": 201.098,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "hub": 0,
+        "upload": 25
+      },
+      "estimatedSeconds": 502.098,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "feel-screens-13"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "feel-screens-22",
+      "family": "feel",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testEveryScreen"
+      ],
+      "scenario": {
+        "posture": "shut",
+        "hour": "22",
+        "routes": [
+          "house",
+          "part",
+          "mac",
+          "chat"
+        ]
+      },
+      "expected": [
+        {
+          "method": "FeelTests/testEveryScreen()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [
+        "the house, shut, after dark",
+        "its own work, shut, after dark",
+        "what you asked for, shut, after dark",
+        "a part's recorded wait, shut, after dark",
+        "a Mac, shut, after dark",
+        "controlling a Mac, typing, shut, after dark",
+        "the chat, shut, after dark",
+        "the chat, typing, shut, after dark",
+        "the chat, scrolled up, shut, after dark"
+      ],
+      "caseSeconds": 201.098,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "hub": 0,
+        "upload": 25
+      },
+      "estimatedSeconds": 502.098,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "feel-screens-22"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "feel-clock",
+      "family": "feel",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testTheClockOnTheHouse"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "FeelTests/testTheClockOnTheHouse()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 279.38,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "hub": 0,
+        "upload": 25
+      },
+      "estimatedSeconds": 580.38,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "feel-clock"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "feel-chat-notifications",
+      "family": "feel",
+      "selectors": [
+        "HousesitterUITests/FeelTests/testUsesALongChat",
+        "HousesitterUITests/FeelTests/testTappingANotification",
+        "HousesitterUITests/FeelTests/testNothingOpensUnasked"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "FeelTests/testUsesALongChat()",
+          "result": "passed"
+        },
+        {
+          "method": "FeelTests/testTappingANotification()",
+          "result": "passed"
+        },
+        {
+          "method": "FeelTests/testNothingOpensUnasked()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 235.242,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "hub": 0,
+        "upload": 25
+      },
+      "estimatedSeconds": 536.242,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "feel-chat-notifications"
+      },
+      "producer": [
+        "scripts/page-sample.py"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    },
+    {
+      "id": "off-network",
+      "family": "off-network",
+      "selectors": [
+        "HousesitterUITests/OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews",
+        "HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment"
+      ],
+      "scenario": {},
+      "expected": [
+        {
+          "method": "OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews()",
+          "result": "passed"
+        },
+        {
+          "method": "OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment()",
+          "result": "passed"
+        }
+      ],
+      "scenes": [],
+      "caseSeconds": 47.906,
+      "reserve": {
+        "boot": 171,
+        "native": 80,
+        "install": 25,
+        "upload": 35,
+        "movie": 0
+      },
+      "estimatedSeconds": 358.906,
+      "environment": {
+        "HOUSESITTER_NATIVE_JOB": "off-network"
+      },
+      "producer": [
+        "scripts/off-network-sample.mjs"
+      ],
+      "movie": null,
+      "runner": "standard-free-hosted-native",
+      "build": "released-tested-products",
+      "parallelTesting": false
+    }
+  ]
+}

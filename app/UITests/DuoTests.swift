@@ -5,6 +5,12 @@ import XCTest
 /// The app on an iPhone Duo whose hinge really moves (ouro-ui-apple's Duo tour, in app.yml), against the page's made-up Macs.
 /// Each test sets the hinge first, because it is the simulator's state.
 @MainActor final class DuoTests: XCTestCase {
+    private var selection: NativeSelection?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        selection = try NativeSelection(self)
+    }
     /// Opens the phone. On the simulator iOS can stay stuck after a fold and give the app no touches, with the app idle and drawn
     /// (ourostack/ouro-ui-apple#460): then it is folded once more, and the log says so. Stuck twice, the test fails.
     private func open(_ hinge: OuroDuoHinge, until element: XCUIElement) throws {
@@ -412,6 +418,7 @@ extension DuoTests {
             (4185, "five", ["3 Macs need a look"]),
         ] {
             for hour in ["13", "22"] {
+                if selection?.includes(hour: hour) == false { continue }
                 try hinge.set(.closed)
                 app.launchArguments = ["-fresh", "YES", "-looked", "YES", "-hour", hour, "-kvms", "(\"http://127.0.0.1:\(port)\")"]
                 app.launch()
