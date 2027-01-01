@@ -56,6 +56,20 @@ test('what ouroboros moved to a card from its older records is told once, until 
   }
 });
 
+test('an ask that was moved without its words, or that the person was never told the end of, is still told', () => {
+  const section = (title, id, more, ...parts) => `## Asked earlier: ${title}\n\n- Who: Ada\n- When: 2026-12-27T02:42:24Z\n${more}- Old record: \`${id}\`\n\n${parts.map((p) => `- ${p}\n`).join('')}\n`;
+  const note = "The work is done, so don't do it again; if you have told them since, this is done too.";
+  const text = `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| cake | — | — | delivered | Ordered |\n| wait | — | — | pending | Asked |\n| tell-the-person | — | — | pending | ${note} |\n| tell-the-person-2 | — | — | delivered | Said so |\n\n`
+    + section('Can you book the boat…', 'r1', "- What I said I'd do: Book it\n", '`cake`: See to the cake. Step `cake` on `trips/party`: do it there, not here', '`wait`: Wait (also `a/b#c`). Waits for 2027-02-01. Step `wait` on `trips/party`: do it there, not here', '`lunch`: Sort lunch. It was to be step `x` on `trips/party`, so look there first')
+    + section('Paint the shed…', 'r2', '') + section('Find a plumber', 'r3', '- How it ended: kept\n', `\`tell-the-person\`: Tell Ada. ${note}`) + section('Find a roofer', 'r4', '- How it ended: kept\n', `\`tell-the-person-2\`: Tell Ada. ${note}`)
+    + `## Asked for\n\n${SHED}\n`;
+  const { asks } = asksOn({ card: 'trips/half', text });
+  assert.deepEqual(asks.slice(1).map((a) => [a.words, a.parts]), [
+    ['Can you book the boat…', [{ text: 'See to the cake', done: true }, { text: 'Wait', done: false }, { text: 'Sort lunch', done: false }]],
+    ['Find a plumber', [{ text: 'Tell Ada', done: false }]],
+  ]);
+});
+
 test('a session on a card has the one open ask it keeps, and may have any of several', () => {
   const pond = { card: 'garden/pond' };
   const cards = [card([SHED, entry('mix', ['[x] mix'])]), card([entry('dig'), entry('fill'), entry('a promise', [], 'Birch')], pond), card(entry('hinge'), { card: 'garden/gate' })];

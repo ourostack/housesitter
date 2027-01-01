@@ -64,20 +64,30 @@ function stepsOf(text) {
   }));
 }
 
-/** The asks ouroboros moved to this card, but for those that ended or that `## Asked for` has by now, which names the old record. */
+// What ouroboros noted behind a part when it moved it. The step's own evidence may have changed since.
+const MOVED_NOTE = /\. (?:(?:(?:Waits for|Look again by)[^`]*)?Step `[^`]+` on `[^`]+`(?:: do it there, not here)?|It was to be step `.*|The work is done, so don't do it again.*)$/;
+const plain = (said) => said.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+
+/** The asks ouroboros moved to this card, but for those that `## Asked for` has by now, which names the old record, and those that
+ *  ended and that the person knows the end of. */
 function movedOn(card, text, askedFor) {
   const steps = stepsOf(text);
-  return [...text.matchAll(/^## (?:The ask|Asked earlier: .*)[ \t]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)].flatMap(([, said]) => {
+  return [...text.matchAll(/^## (?:The ask|Asked earlier: (.*?))[ \t]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/gm)].flatMap(([, title = '', said]) => {
     const field = (k) => new RegExp(`^- ${k}: (.*)$`, 'm').exec(said)?.[1].trim();
-    const words = [...said.matchAll(/^> ?(.*)$/gm)].map((m) => m[1].trim()).join('\n').trim();
     const record = /^`([^`]+)`$/.exec(field('Old record') ?? '')?.[1];
-    if (!words || !record || field('How it ended') || askedFor.includes(record)) return [];
+    if (!record || askedFor.includes(record)) return [];
+    const quoted = [...said.matchAll(/^> ?(.*)$/gm)].map((m) => m[1].trim()).join('\n').trim();
+    // Without a quote the card had the words already: as an entry of its own, or somewhere that can't be told from other text.
+    if (!quoted && plain(title) && plain(askedFor).includes(plain(title))) return [];
+    const words = quoted || title || field("What I said I'd do");
     const parts = [...said.matchAll(/^- `([^`]+)`: (.*)$/gm)].map(([, step, part]) => {
-      const { state, evidence } = steps.get(step) ?? {}, told = `. ${evidence}`;
-      const own = part.trim();
-      return { text: (evidence && own.endsWith(told) ? own.slice(0, -told.length) : own).replace(/ \(also `[^`]+`\)$/, ''), done: OVER.includes(state) };
+      const { state, evidence } = steps.get(step) ?? {}, told = `. ${evidence}`, own = part.trim();
+      const bare = evidence && own.endsWith(told) ? own.slice(0, -told.length) : own.replace(MOVED_NOTE, '');
+      return { step, text: bare.replace(/ \(also `[^`]+`\)$/, ''), done: OVER.includes(state) };
     });
-    return [{ id: idOf(card, record), by: field('Who') ?? '', asked: Date.parse(field('When')) || null, words, parts }];
+    const untold = parts.some((p) => /^tell-the-person(-\d+)?$/.test(p.step) && !p.done);
+    if (!words || (field('How it ended') && !untold)) return [];
+    return [{ id: idOf(card, record), by: field('Who') ?? '', asked: Date.parse(field('When')) || null, words, parts: parts.map(({ step, ...p }) => p) }];
   });
 }
 
