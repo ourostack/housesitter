@@ -146,7 +146,7 @@ import XCTest
         back.tap()
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         text("Ask Housesitter").tap()
-        let field = app.textViews.firstMatch
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText("How is it?")
