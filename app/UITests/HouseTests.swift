@@ -173,10 +173,14 @@ import XCTest
     func testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook() {
         house(4193, ["-hour", "13"], looked: false)
         says("3 Macs need a look")
-        let empty = button("New Housesitter")
+        let empty = button("A box without a Mac")
         for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
         XCTAssertTrue(empty.waitForExistence(timeout: 20))
-        XCTAssertTrue(empty.label.localizedCaseInsensitiveContains("no Mac yet"), empty.label)
+        XCTAssertTrue(empty.label.localizedCaseInsensitiveContains("no Mac connected"), empty.label)
+        empty.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["Control A box without a Mac"].firstMatch.exists)
+        picture("an empty box, not a Mac fault")
     }
 
     /// What you would see at midnight on New Year's Eve with every Mac well: the show over the house, and it goes on.

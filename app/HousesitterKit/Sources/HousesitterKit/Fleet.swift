@@ -379,16 +379,18 @@ import Observation
     /// "All is well" is said only when every Mac has just answered, and nothing the KVMs or Housesitter know of waits for you.
     static func gable(_ macs: [Mac], reachedAny: Bool?, tailscaleOff: Bool = false, asks: Int? = 0, held: Int = 0, identityTrouble: Set<URL> = []) -> Gable {
         if reachedAny == false, !tailscaleOff, !identityTrouble.isEmpty { return Gable(words: "Can’t check who you are") }
-        if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach home") }
+        if reachedAny == false { return Gable(words: tailscaleOff ? "Tailscale is off" : "Can’t reach your Macs") }
         let need = macs.filter { $0.inTrouble && !$0.empty }
         if need.count > 1 { return Gable(words: "\(need.count) Macs need a look") }
         if let one = need.first ?? macs.first(where: \.inTrouble) {
+            if one.empty { return Gable(words: "Can’t reach the empty box") }
             if one.lost, let kvm = one.kvm, identityTrouble.contains(kvm) { return Gable(words: "\(one.title)’s KVM can’t check who you are", lines: "\(one.title)’s KVM can’t\ncheck who you are", short: "Can’t check who you are") }
             if one.lost { return Gable(words: "Can’t reach \(one.title)", lines: "Can’t reach\n\(one.title)", short: "Can’t reach one Mac") }
             return Gable(words: "\(one.title): \(one.how)", lines: one.empty ? nil : "Look in on\n\(one.title)", short: one.empty ? nil : "One Mac: \(one.how)")
         }
         if let asks, asks > 0 { return Gable(words: "Housesitter needs your OK") }
         if reachedAny == nil || macs.contains(where: { !$0.reached }) { return Gable(words: "Connecting…") }
+        if !macs.isEmpty, macs.allSatisfy(\.empty) { return Gable(words: "No Mac connected yet") }
         if let busy = macs.first(where: { $0.work?.now != nil }) { return Gable(words: "Busy with \(busy.title)", lines: "Busy with\n\(busy.title)", short: "Housesitter is busy") }
         // Something on hold may wait for a person or not; a note under the windows says what it is.
         return Gable(words: asks == nil || held > 0 ? "Every Mac is well" : "All is well")

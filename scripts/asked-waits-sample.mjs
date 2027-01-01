@@ -5,7 +5,7 @@ const now = Date.now(), hour = 3600000;
 const steps = [
   { step: 'Approve the invitation', wait: { state: 'waiting', reason: 'a review of the invitation', since: now - 2 * hour } },
   { step: 'Confirm the date', wait: { state: 'waiting', reason: 'a person to confirm the date', since: null } },
-  { step: 'Print the invitations', wait: { state: 'ready', reason: 'the sample review finished', since: now - hour } },
+  { step: 'Print the invitations', wait: { state: 'ready', reason: 'the invitation review finished', since: now - hour } },
   { step: 'Choose the flowers' },
   { step: 'Find a venue', done: true, wait: { state: 'waiting', reason: 'an obsolete wait', since: now - 3 * hour } },
 ];

@@ -91,7 +91,7 @@ private final class IdentityKVM: @unchecked Sendable {
         try await Task.sleep(for: .seconds(21))
         await fleet.refresh()
         #expect(fleet.identityTrouble.isEmpty)
-        #expect(fleet.gable.words == "Can’t reach home")
+        #expect(fleet.gable.words == "Can’t reach your Macs")
         server.set(200)
         await fleet.refresh()
         #expect(fleet.macs.first?.reached == true)

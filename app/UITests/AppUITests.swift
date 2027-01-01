@@ -70,8 +70,8 @@ private extension XCUIElementQuery {
     func testANewPhoneFindsYourMacs() {
         launch(adding: false, ["-tailnet", "()"])
         _ = see("Tailscale isn’t on this phone")
-        _ = see("same network as your Mac’s KVM")
-        _ = see("Housesitter must be running on that KVM")
+        _ = see("small box connected to your Mac’s screen and keyboard")
+        _ = see("same network as that box")
         XCTAssertTrue(app.buttons["Open Tailscale"].firstMatch.exists)
         XCTAssertFalse(app.textFields.firstMatch.exists, "nothing to type")
         picture("tailscale off")
@@ -79,6 +79,8 @@ private extension XCUIElementQuery {
         _ = see("Looking for your Macs")
         picture("looking")
         _ = see("No Mac has answered yet", 40)
+        _ = see("Check that the box has power")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'this phone is ready'")).firstMatch.exists)
         picture("no answer")
         launch(adding: false, ["-tailnet", "(\"\")"])
         _ = see("Can’t tell where to look yet", 40)
@@ -671,7 +673,9 @@ private extension XCUIElementQuery {
         picture("what you asked for, on the house")
         tapAboveTheBox(note, in: app)
         _ = see("Pick a colour for the garden shed")
-        _ = see("Build agent needs your OK to use shell")
+        _ = see("Build agent needs your OK")
+        _ = see("It wants to run commands on Kitchen iMac")
+        _ = see("The exact request isn’t recorded here")
         picture("what needs you")
         for (group, name) in [("Being worked on now", "being worked on"), ("No one listed", "no one listed"), ("Find a train to the coast", "not heard from")] {
             let it = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch
@@ -683,7 +687,8 @@ private extension XCUIElementQuery {
         let photos = app.buttons.matching(NSPredicate(format: "label CONTAINS 'photos in one album'")).firstMatch
         let title = app.navigationBars["What you asked for"].firstMatch // a row behind it counts as hittable
         for _ in 0..<8 where !(photos.exists && photos.isHittable && photos.frame.minY > title.frame.maxY) { app.swipeDown() }
-        XCTAssertTrue(photos.label.contains("1 of 3 done") && photos.label.contains("Ada’s agent is on it, on Studio"), photos.label)
+        XCTAssertTrue(photos.label.contains("1 of 3 parts done") && photos.label.contains("Ada’s agent is on it, on Studio"), photos.label)
+        XCTAssertFalse(photos.label.contains("latest"), photos.label)
         photos.tap()
         _ = see("No one is listed for this")
         picture("one thing you asked for")
@@ -716,15 +721,52 @@ private extension XCUIElementQuery {
         XCTAssertTrue(row.exists && row.isHittable)
         row.tap()
         let review = see("Waiting: a review of the invitation")
-        XCTAssertTrue(review.label.contains("Since") && !review.label.contains("Start time not recorded"), review.label)
+        XCTAssertTrue(review.label.contains("Waiting began") && !review.label.contains("Waiting began time not recorded"), review.label)
         _ = see("No one is listed for this")
-        _ = see("Waiting: a person to confirm the date. Start time not recorded")
-        let ready = see("Wait ended: the sample review finished")
+        _ = see("Waiting: a person to confirm the date. Waiting began time not recorded")
+        _ = see("The report doesn’t say who needs to act")
+        let ready = see("Wait ended: the invitation review finished")
         for _ in 0..<4 where !ready.isHittable { app.swipeUp() }
         XCTAssertTrue(ready.isHittable)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the sample review'")).firstMatch.exists)
+        XCTAssertTrue(ready.label.contains("Wait ended") && !ready.label.contains("Since"), ready.label)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the invitation review'")).firstMatch.exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
         picture("recorded waits and a completed dependency, full phone")
+    }
+
+    func testAnApprovalOpensADetailsQuestionNotAnApproval() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
+        launch(adding: true, ["-looked", "YES"])
+        tapAboveTheBox(see("What you asked for", 40), in: app)
+        _ = see("Review it in the conversation with Build agent that asked for your OK, not here")
+        let before = try await conversation()
+        app.buttons["Ask for request details"].firstMatch.tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        let draft = words.value as? String ?? ""
+        XCTAssertTrue(draft.contains("Build agent") && draft.contains("shell") && draft.contains("Kitchen iMac with a rather long name"), draft)
+        XCTAssertTrue(draft.contains("not giving approval"), draft)
+        XCTAssertTrue(app.buttons["Don’t ask about Kitchen iMac with a rather long name"].firstMatch.exists)
+        let after = try await conversation()
+        XCTAssertEqual(after.count, before.count, "opening details sends no message or approval")
+        picture("asking for approval details, not approving")
+    }
+
+    func testHistoricalPasswordReasonAndRequesterStayRecorded() {
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("Studio", 40), in: app)
+            _ = see("Control Studio")
+            let deed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Typed a password for it'")).firstMatch
+            let controls = app.buttons["Restart Studio"].firstMatch
+            for _ in 0..<8 where !deed.exists || !deed.isHittable || deed.frame.maxY >= controls.frame.minY { app.swipeUp() }
+            XCTAssertTrue(deed.exists && deed.isHittable)
+            XCTAssertLessThan(deed.frame.maxY, controls.frame.minY, "the last record is fully above the controls, \(name)")
+            XCTAssertTrue(deed.label.contains("Recorded reason: “Allow the screen recorder in Privacy & Security”."), deed.label)
+            XCTAssertTrue(deed.label.contains("The agent named “builder” asked for it."), deed.label)
+            XCTAssertFalse(deed.label.contains("Build agent") || deed.label.contains("Builder asked") || deed.label.contains("permission granted"), deed.label)
+            XCTAssertTrue(app.buttons["Ask about it"].firstMatch.isHittable && app.buttons["Control Studio"].firstMatch.isHittable)
+            picture("historical password reason and exact requester, \(name), full phone")
+        }
     }
 
     /// The same after dark and with the largest letters.

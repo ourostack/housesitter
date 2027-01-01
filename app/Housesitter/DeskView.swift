@@ -59,7 +59,7 @@ struct DeskView: View {
             .background { Paint(scheme).wall.ignoresSafeArea() }
             .navigationTitle("Housesitter’s work")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Paint(scheme).wall, for: .navigationBar).toolbarBackgroundVisibility(.visible, for: .navigationBar) // or the list shows through behind the title
+            .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { close() } } }
         }
     }
@@ -73,6 +73,10 @@ struct DeskView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Housesitter").font(.headline).foregroundStyle(house.ink)
                 Text("The AI assistant that looks after your Macs. These are its own notes.").font(.subheadline).foregroundStyle(house.soft)
+                if let sitter = fleet.sitter {
+                    Text("Reported by the box beside \(fleet.macs.title(of: sitter.mac)). Each note says which machine it concerns when that was recorded.")
+                        .font(.subheadline).foregroundStyle(house.soft)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
         }

@@ -211,11 +211,11 @@ import Testing
         #expect(say("[\(well),\(bad("B", "Frozen"))]", 1, 1) == "B: frozen", "a Mac in trouble comes first")
         #expect(say("[\(bad("B", "Frozen")),\(well),\(bad("C", "Off"))]", 0, 0) == "2 Macs need a look")
         #expect(say(#"[{"name":"A","word":"Up","tone":"good","plug":{"on":false,"mac":true}}]"#, 0, 0) == "A: its plug is off")
-        #expect(say(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#, 0, 0) == "New Housesitter: no Mac yet")
+        #expect(say(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#, 0, 0) == "No Mac connected yet")
         #expect(say(#"[{"name":"A","word":"Awake","tone":"warn"}]"#, 0, 0) == "A: can’t see its screen", "its KVM went quiet")
         #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: true, asks: nil).words == "Every Mac is well", "Housesitter has not said whether it waits for you")
         #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: nil).words == "Connecting…")
-        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: false).words == "Can’t reach home")
+        #expect(Fleet.gable(Self.macs("[\(well)]"), reachedAny: false).words == "Can’t reach your Macs")
         var gone = Self.macs("[\(well)]")
         gone[0].reached = false
         #expect(Fleet.gable(gone, reachedAny: true).words == "Connecting…", "what one said before is not how it is now")
@@ -227,11 +227,13 @@ import Testing
         let empty = Self.macs(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#)[0]
         let trouble = Self.macs(#"[{"name":"A","word":"Frozen","tone":"bad"},{"name":"B","word":"Off","tone":"bad"},{"name":"C","word":"Needs a look","tone":"bad"}]"#)
         #expect(Fleet.gable(trouble + [empty], reachedAny: true).words == "3 Macs need a look")
-        #expect(Fleet.gable([empty], reachedAny: true).words == "New Housesitter: no Mac yet")
+        #expect(Fleet.gable([empty], reachedAny: true).words == "No Mac connected yet")
+        #expect(empty.title == "A box without a Mac" && empty.state == "No Mac connected")
+        #expect(!empty.needsYou && !empty.inTrouble)
 
         var unreachable = empty
         unreachable.lost = true
-        #expect(Fleet.gable([unreachable], reachedAny: true).words == "Can’t reach New Housesitter")
+        #expect(Fleet.gable([unreachable], reachedAny: true).words == "Can’t reach the empty box")
         #expect(Fleet.gable([unreachable, trouble[0]], reachedAny: true).words == "A: frozen")
     }
 
@@ -382,6 +384,35 @@ import Testing
 }
 
 @Suite struct WantedTests {
+    @Test func waitTimesSayWhichTransitionWasRecorded() {
+        let now = Date(timeIntervalSince1970: 10), at = Date(timeIntervalSince1970: 1)
+        let waiting = Wanted.Wait(state: "waiting", reason: "a person to confirm the date", since: at)
+        #expect(waiting.explanation(now: now).contains("Waiting began") && waiting.explanation(now: now).contains("doesn’t say who"))
+        let ready = Wanted.Wait(state: "ready", reason: "the review finished", since: at)
+        #expect(ready.explanation(now: now).contains("Wait ended") && !ready.explanation(now: now).contains("Since"))
+        #expect(ready.explanation(old: true, now: now).hasPrefix("Last reported:"))
+        #expect(Wanted.Wait(state: "waiting", reason: "a review", since: nil).explanation(now: now).contains("Waiting began time not recorded"))
+        #expect(Wanted.Wait(state: "ready", reason: "done", since: nil).explanation(now: now).contains("Wait ended time not recorded"))
+        #expect(Wanted.Wait(state: "waiting", reason: "a review", since: now + 1).explanation(now: now).contains("ahead of this phone’s clock"))
+        #expect(Wanted.Wait(state: "unknown", reason: "reports disagree", since: nil).explanation(now: now).contains("Wait state recorded time not recorded"))
+    }
+
+    @Test func approvalDetailsNeverInventACommandOrGiveApproval() {
+        let now = Date(timeIntervalSince1970: 10)
+        let agent = Wanted.Agent(name: "Build agent", mac: "kitchen", heard: now, quiet: false)
+        var leave = Wanted.Leave(id: "approval", tool: "shell", until: now + 1, agent: agent)
+        let explanation = leave.explanation(on: "Kitchen iMac", now: now)
+        #expect(explanation.contains("run commands on Kitchen iMac") && explanation.contains("exact request isn’t recorded"))
+        #expect(explanation.contains("conversation with Build agent") && explanation.contains("not here"))
+        #expect(leave.question(on: "Kitchen iMac").contains("not giving approval"))
+        leave.until = now - 1
+        #expect(leave.explanation(on: "Kitchen iMac", now: now).contains("expired"))
+        leave.tool = nil
+        #expect(leave.explanation(on: "Kitchen iMac", now: now).contains("hasn’t recorded what"))
+        leave.tool = "custom_tool"
+        #expect(leave.explanation(on: "Kitchen iMac", now: now).contains("“custom_tool”"))
+    }
+
     private func report(_ mac: String, at: Double = 9_000_000, quiet: Bool = false, leave: String = "", _ asks: String) throws -> Wanted.Report {
         try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent \#(mac)", "mac": "\#(mac)", "at": \#(at), "quiet": \#(quiet), "id": "\#(mac)", "asks": [\#(asks)], "leave": [\#(leave)]}"#.utf8))
     }

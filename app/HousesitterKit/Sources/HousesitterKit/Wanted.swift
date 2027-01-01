@@ -69,6 +69,19 @@ public struct Wanted: Equatable, Sendable {
             default: "Wait state unknown: \(reason)"
             }
         }
+
+        public func explanation(old: Bool = false, now: Date = .now) -> String {
+            let summary = (old ? "Last reported: " : "") + self.summary
+            let event = state == "waiting" ? "Waiting began" : state == "ready" ? "Wait ended" : "Wait state recorded"
+            let time: String
+            if let since {
+                time = since > now ? "The recorded time is ahead of this phone’s clock." : "\(event) \(since.formatted(date: .abbreviated, time: .shortened))."
+            } else {
+                time = "\(event) time not recorded."
+            }
+            let person = state == "waiting" ? " The report doesn’t say who needs to act. Ask about this part for details." : ""
+            return "\(summary). \(time)\(person)"
+        }
     }
 
     public struct Part: Hashable, Sendable {
@@ -112,6 +125,17 @@ public struct Wanted: Equatable, Sendable {
         public var tool: String?
         public var until: Date
         public var agent: Agent
+
+        public func explanation(on mac: String, now: Date = .now) -> String {
+            let action = tool == "shell" ? "It wants to run commands on \(mac)." : tool.map { "It wants to use the tool “\($0)” on \(mac)." } ?? "It hasn’t recorded what it wants to do on \(mac)."
+            let deadline = until.formatted(date: .abbreviated, time: .shortened)
+            let timing = until <= now ? "The recorded request expired \(deadline)." : "The request expires \(deadline)."
+            return "\(action) The exact request isn’t recorded here. Review it in the conversation with \(agent.name) that asked for your OK, not here. \(timing)"
+        }
+
+        public func question(on mac: String) -> String {
+            "About \(agent.name)’s request for my OK on \(mac)\(tool.map { " to use “\($0)”" } ?? ""): what exactly would it do, and where is the conversation that asked me? I am asking for details, not giving approval. "
+        }
     }
 
     public var things: [Thing] = []

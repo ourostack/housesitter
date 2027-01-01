@@ -88,7 +88,7 @@ struct MacView: View {
 
     private func page(_ mac: Mac) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if mac.hasHousesitter { window(mac).padding(.horizontal, 22).padding(.top, 6) }
+            if mac.hasHousesitter, !mac.empty { window(mac).padding(.horizontal, 22).padding(.top, 6) }
             story(mac)
         }
         .frame(maxWidth: 560).frame(maxWidth: .infinity)
@@ -106,12 +106,15 @@ struct MacView: View {
             .font(.subheadline)
             .padding(.horizontal, 24).padding(.top, 26)
             VStack(alignment: .leading, spacing: 22) {
+                if mac.empty {
+                    Entry(text: mac.state, why: "This is a small box for a Mac’s screen and keyboard, not another Mac. Set up Housesitter on the box and connect a Mac.")
+                }
                 // What was wrong when it last answered may not be now.
                 if fleet.identityTrouble(mac) { Entry(text: "Its KVM answers, but can’t check who you are", why: ["Tailscale on the KVM isn’t saying who’s asking. This keeps trying.", mac.needsYou ? "Last known: \(mac.how)." : nil].compactMap(\.self).joined(separator: " "), alarm: true) } else if mac.lost { Entry(text: "Can’t reach it right now", why: mac.needsYou ? "Last known: \(mac.how)." : nil, alarm: true) } else if mac.needsYou, !mac.unheard { Entry(text: mac.news ?? mac.word, why: mac.plugOff ? [mac.note, "Its smart plug is off."].compactMap(\.self).joined(separator: " ") : mac.note, alarm: true) } else if fleet.reachedAny == false { Entry(text: "Can’t reach it right now", alarm: true) }
                 if mac.plugOff, !mac.needsYou, !mac.unheard { Entry(text: "Its smart plug is off", alarm: true) }
                 if !fleet.identityTrouble(mac), let news = news(mac) { Entry(text: news) }
-                if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, current: !mac.lost) }
-                ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by) }
+                if let now = work?.now { Entry(text: now.text, why: now.why, when: mac.lost ? now.start?.short.capitalizedFirst : "Now", by: now.by, recordedReason: true, current: !mac.lost) }
+                ForEach(Array((work?.past ?? []).enumerated()), id: \.offset) { Entry(text: $1.text, why: $1.why, when: $1.date.short.capitalizedFirst, by: $1.by, recordedReason: true) }
                 if work?.now == nil, let looked = work?.lookedAt {
                     TimelineView(.periodic(from: .now, by: 10)) { _ in
                         Text("Housesitter last looked \(looked.ago).").font(.subheadline).foregroundStyle(house.soft)
@@ -163,7 +166,7 @@ struct MacView: View {
 
     private func actions(_ mac: Mac) -> some View {
         VStack(spacing: 10) {
-            if mac.mayControl, !mac.lost, mac.doing == nil, let action = mac.action {
+            if mac.mayControl, !mac.empty, !mac.lost, mac.doing == nil, let action = mac.action {
                 OuroButton("\(action.word) \(mac.title)", size: .lg, shape: .pill, fullWidth: true) {
                     if action.op == "power_cycle" { restarting = true } else { Task { await fleet.start(mac) } }
                 }
@@ -171,7 +174,7 @@ struct MacView: View {
             let row = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
             row {
                 if let sitter = fleet.sitter { AskField("Ask about it") { asking = Asking(sitter: sitter, about: mac.name) } }
-                if mac.mayControl, !mac.lost {
+                if mac.mayControl, !mac.empty, !mac.lost {
                     OuroButton(name: "Control \(mac.title)", variant: mac.action == nil ? .solid : .glass, size: .lg, shape: .pill, fullWidth: type.isAccessibilitySize) {
                         withOuroAnimation(.base, reduceMotion: still) { controlling = mac.id }
                     } label: { Text("Control").padding(.horizontal, 8) }
@@ -182,11 +185,6 @@ struct MacView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .frame(maxWidth: 512).padding(.horizontal, 24).padding(.bottom, 4)
         .frame(maxWidth: .infinity)
-        .background {
-            // What scrolls past fades out before it gets under the buttons.
-            LinearGradient(stops: [.init(color: house.shade.opacity(0), location: 0), .init(color: house.shade, location: 0.25)], startPoint: .top, endPoint: .bottom)
-                .padding(.top, -28).ignoresSafeArea()
-        }
     }
 }
 
@@ -198,6 +196,7 @@ struct Entry: View {
     var needs: String?
     var when: String?
     var by: Work.By?
+    var recordedReason = false
     var current = false
     var alarm = false
     @Environment(\.colorScheme) private var scheme
@@ -212,9 +211,10 @@ struct Entry: View {
                 if !type.isAccessibilitySize { Spacer(minLength: 12) }
                 if let when { Text(when).font(.subheadline.weight(current ? .semibold : .regular)).foregroundStyle(current ? house.ink : house.soft) }
             }
-            if let why { Text(why) }
+            if let why { Text(recordedReason ? "Recorded reason: “\(why)”." : why) } else if recordedReason { Text("No reason was recorded.") }
             if let needs { Text(needs).fontWeight(.medium).foregroundStyle(house.ink) }
             if let asker, asker != why { Text(asker) }
+            if recordedReason, by == nil { Text("Who requested it wasn’t recorded.") }
         }
         .font(.subheadline).foregroundStyle(house.soft)
         .fixedSize(horizontal: false, vertical: true)
@@ -227,7 +227,7 @@ struct Entry: View {
     private var asker: String? {
         switch by {
         case .you: "You asked for it."
-        case .other(let name): "\(name.capitalizedFirst) asked for it."
+        case .other(let name): "The agent named “\(name)” asked for it."
         default: nil
         }
     }

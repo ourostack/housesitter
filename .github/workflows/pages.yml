@@ -18,7 +18,13 @@ jobs:
       app-ref: ${{ inputs.sha }}
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/PagesTests
+      only-testing: >-
+        HousesitterUITests/PagesTests
+        HousesitterUITests/AppUITests/testANewPhoneFindsYourMacs
+        HousesitterUITests/AppUITests/testAnApprovalOpensADetailsQuestionNotAnApproval
+        HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart
+        HousesitterUITests/AppUITests/testHistoricalPasswordReasonAndRequesterStayRecorded
+        HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook
       phones: '["iPhone 17"]'
       prepare: cd app && xcodegen -q
       before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
