@@ -1673,12 +1673,12 @@ test('close-prompt presses only the box that was read, and only where its one bu
   for (const no of [{ buttons: ['Allow', 'Close'] }, { buttons: [] }, { buttons: [''] }, { others: 1 }, { words: [] }]) assert.equal((await look(box(no))).close, undefined, JSON.stringify(no));
   assert.match((await attempt(mark, box({ words: ['Copy check', 'Erase the disk?'] }))).why, /has changed/);
   assert.match((await attempt('000000000000', box())).why, /has changed/);
-  assert.match((await attempt(mark, null)).why, /could not be read/);
+  assert.match((await attempt(mark, null)).why, /lacks the Accessibility permission/);
   assert.match((await closePrompt({ id: '8', mark }, { boxes: async () => ({ 7: box() }) })).why, /not on the screen/);
   assert.deepEqual(await closePrompt({ id: '7', mark, dry: true }, { boxes: async () => ({ 7: box() }), close: async (id) => pressed.push(id) }), { ok: true, dry_run: true, would_press: 'OK' });
   assert.deepEqual(pressed, [], 'nothing was pressed in any of these');
 
-  assert.match((await attempt(mark, box())).why, /could not be seen to go/);
+  assert.match((await attempt(mark, box())).why, /was not seen to go/);
   const answering = async (answer, goes) => { let gone = false; return closePrompt({ id: '7', mark }, { pause: async () => {}, close: async () => { gone = goes; return answer; }, boxes: async () => (gone ? {} : { 7: box() }) }); };
   for (const answer of [{}, null, { no: 'pressing its button gave the error -25204', unsure: true }]) {
     assert.deepEqual(await answering(answer, true), { ok: true }, 'a box that is gone was closed, whatever the press answered');

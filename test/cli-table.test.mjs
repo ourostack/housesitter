@@ -205,7 +205,7 @@ test('command-first heartbeat keeps adopt URL arity without breaking boolean sch
 test('close-prompt --dry-run looks at the box and says what would happen to it', () => {
   const r = spawnSync(process.execPath, [BIN, 'close-prompt', '1', '0123456789ab', '--dry-run', '--json'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(JSON.parse(r.stdout).would_refuse, /not on the screen|could not be read/);
+  assert.match(JSON.parse(r.stdout).would_refuse, /not on the screen|lacks the Accessibility permission/);
 });
 
 test('check-in dry-run refuses before doing anything and does not suggest a real install', () => {

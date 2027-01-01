@@ -428,15 +428,15 @@ const CLOSE = `${BOX}function run([id, read, quiet]) {
 /** Names a box by all that was read of it, so a command can only close the box its caller has read. */
 const markOf = (box) => createHash('sha256').update(JSON.stringify(box)).digest('hex').slice(0, 12);
 /** Why closing this box would answer a question, or null. More than one button is a choice. */
-const whyNotClose = (box) => (box.buttons.length !== 1 || !box.buttons[0] ? `it has ${box.buttons.length} buttons, and choosing one is an answer` : box.others ? 'it has more than a button: something to fill in, choose or open' : !box.words.length ? 'its words could not be read' : null);
+const whyNotClose = (box) => (box.buttons.length !== 1 || !box.buttons[0] ? `it has ${box.buttons.length} buttons, and choosing one is an answer` : box.others ? 'it has more than a button: something to fill in, choose or open' : !box.words.length ? 'macOS gave none of its words' : null);
 
 /** `housesitter close-prompt`: presses the only button of a macOS box its caller has read and judged harmless. */
 export async function closePrompt({ id, mark, dry = false }, { boxes, close, pause = (ms) => new Promise((ok) => { setTimeout(ok, ms); }) }) {
   const read = async () => (await boxes(['UserNotificationCenter']).catch(() => null));
   const up = await read();
-  if (!up) return { ok: false, why: 'the prompts could not be read; it takes the Accessibility permission' };
+  if (!up) return { ok: false, why: 'macOS showed no prompts to read, because this program lacks the Accessibility permission or macOS did not answer' };
   const box = up[id];
-  const no = !box ? 'it is not on the screen, or is not a box that this closes' : markOf(box) !== mark ? 'it has changed since it was read; read it again' : whyNotClose(box);
+  const no = !box ? 'it is not on the screen, or is not a box that this closes' : markOf(box) !== mark ? 'it has changed since it was read' : whyNotClose(box);
   if (no) return { ok: false, why: no };
   if (dry) return { ok: true, dry_run: true, would_press: box.buttons[0] };
   const r = await close(id, JSON.stringify(box));
@@ -447,7 +447,7 @@ export async function closePrompt({ id, mark, dry = false }, { boxes, close, pau
     const left = await read();
     if (left && !left[id]) return { ok: true };
   }
-  return { ok: false, unsure: true, why: `${r ? r.no || 'its button was pressed' : 'whether its button was pressed could not be read'}, and it could not be seen to go; read the prompts again` };
+  return { ok: false, unsure: true, why: `${r ? r.no || 'its button was pressed' : 'macOS did not say whether its button was pressed'}, and it was not seen to go within 5 tries` };
 }
 
 // Presses Deny in one keychain prompt, unless whyNotDeny says why not: getting here can take seconds, so it asks again at the

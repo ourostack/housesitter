@@ -392,7 +392,7 @@
       "errors": [
         { "code": "needs-why", "means": "close-prompt presses a button on this Mac's screen, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would press." },
         { "code": "input-invalid", "means": "The prompt's id or its mark is missing.", "fix": "Copy the whole command from close, under prompts.up in housesitter restart-copilot --status --json." },
-        { "code": "action-failed", "means": "The box has changed, has more than one button, could not be read, or somebody is using this Mac. The message says which, and whether it may still be open.", "fix": "Read the prompts again with housesitter restart-copilot --status --json, and decide again." }
+        { "code": "action-failed", "means": "The box has changed, has more than one button or no words, this program lacks the Accessibility permission, or somebody is using this Mac. The message says which, and whether it may still be open.", "fix": "Read the prompts again with housesitter restart-copilot --status --json, and decide again." }
       ]
     },
     {
