@@ -1118,7 +1118,7 @@ function archivedFilesFixture(t) {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const real = realDiskDeps({ home, state: path.join(home, 'state'), openFresh: () => false });
   let next = 0;
-  const age = (dir, at = new Date(Date.now() - 20 * DAY)) => {
+  const age = (dir, at = new Date(Date.now() - 10 * DAY)) => {
     for (const n of fs.readdirSync(dir)) {
       const p = path.join(dir, n);
       if (fs.lstatSync(p).isDirectory()) age(p, at);
@@ -1145,7 +1145,8 @@ function archivedFilesFixture(t) {
     const restoreFiles = new Map(['events.jsonl', 'session.db', 'images/one.png', 'checkpoints/one.json'].map((name) => [name, fs.readFileSync(path.join(dir, ...name.split('/')))]));
     return { id, dir, files, restoreFiles };
   };
-  const run = async ({ dry = false, idle = false, low = false, change, overrides = {} } = {}) => {
+  // `idle` runs the stage that takes these in safe mode, where the archived one is off.
+  const run = async ({ dry = false, idle = false, low = false, safe = false, change, overrides = {} } = {}) => {
     const f = fake({ freeGib: low ? 1 : 600 });
     Object.assign(f.d, {
       now: Date.now, load: real.load, sessionRows: real.sessionRows, archivedScratch: real.archivedScratch,
@@ -1158,17 +1159,9 @@ function archivedFilesFixture(t) {
       },
       size: (p) => { change?.(p); return GIB; },
     }, overrides);
-    if (idle) {
-      let first = true;
-      f.d.sessionRows = async () => {
-        const rows = await real.sessionRows();
-        if (first && rows) { first = false; return { ...rows, filesArchived: new Set() }; }
-        return rows;
-      };
-    }
     await real.load();
     const transcript = [];
-    const result = await pass({ force: true, dry_run: dry }, f.d, (line) => transcript.push(line));
+    const result = await pass({ force: true, dry_run: dry, ...(safe || idle ? { t: { safeMode: true } } : {}) }, f.d, (line) => transcript.push(line));
     return { ...f, result, transcript };
   };
   return { home, db, real, make, age, run, failFind: (value = true) => { findFailure = value; } };
@@ -1180,19 +1173,20 @@ test('archive files 2091: both archive sources, mixed workspaces and unarchive t
   const both = q.make({ sessionArchive: archived, workspaceArchive: archived });
   const live = q.make(), mixed = q.make({ workspaceArchive: archived }), activeWorkspace = q.make({ sessionArchive: archived, workspaceArchive: null });
   q.db.prepare('INSERT INTO workspaces VALUES (?, NULL, NULL)').run(mixed.id);
-  let r = await q.run({ dry: true, low: true });
-  assert.equal(r.result.reclaimedBytes, 5 * GIB);
+  let r = await q.run({ dry: true });
+  assert.equal(r.result.reclaimedBytes, 4 * GIB, 'a session with one workspace still open counts as listed');
   assert.deepEqual(r.log.cache, []);
   assert.ok(r.transcript.some((s) => s.includes(`would remove files/ of archived session ${project.id.slice(0, 8)}`)));
   q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(project.id);
   q.db.prepare('UPDATE sessions SET archived_at = NULL WHERE id = ?').run(standalone.id);
-  r = await q.run({ dry: true, low: true });
-  assert.equal(r.result.reclaimedBytes, 3 * GIB, 'unarchiving either sole archive source cancels files eligibility');
+  r = await q.run({ dry: true });
+  assert.equal(r.result.reclaimedBytes, 2 * GIB, 'unarchiving either sole archive source cancels files eligibility');
   q.db.prepare('UPDATE workspaces SET archived_at = ? WHERE session_id = ?').run(archived, project.id);
   q.db.prepare('UPDATE sessions SET archived_at = ? WHERE id = ?').run(archived, standalone.id);
-  r = await q.run({ low: true });
-  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, both.files, mixed.files, activeWorkspace.files].sort());
-  assert.deepEqual(q.real.deadSessions(), [], 'all listed archives are excluded from files-and-images removal');
+  r = await q.run();
+  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, both.files, activeWorkspace.files].sort());
+  const dead = q.real.deadSessions().map((s) => s.id);
+  for (const s of [project, mixed, live]) assert.ok(!dead.includes(s.id), 'a session archived only on its workspace keeps its images');
   for (const s of [project, standalone, both, live, mixed, activeWorkspace]) {
     for (const [name, content] of s.restoreFiles) {
       assert.deepEqual(fs.readFileSync(path.join(s.dir, ...name.split('/'))), content);
@@ -1201,6 +1195,7 @@ test('archive files 2091: both archive sources, mixed workspaces and unarchive t
     assert.equal(retained.prepare('SELECT content FROM retained_checkpoint').get().content, 'synthetic checkpoint');
     retained.close();
   }
+  assert.ok(fs.existsSync(mixed.files));
   assert.ok(fs.existsSync(live.files));
   q.db.exec('UPDATE sessions SET archived_at = NULL; UPDATE workspaces SET archived_at = NULL');
   const restoredRows = await q.real.sessionRows();
@@ -1210,6 +1205,39 @@ test('archive files 2091: both archive sources, mixed workspaces and unarchive t
     assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'checkpoints', 'one.json'))).content, 'synthetic checkpoint');
     assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'events.jsonl'))).data.sessionId, s.id);
   }
+});
+
+test('archive files 2091: safe mode takes files/ of a session archived on its workspace too, and nothing else of it', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const project = q.make({ workspaceArchive: archived }), standalone = q.make({ sessionArchive: archived });
+  const live = q.make({ workspaceArchive: null }), running = q.make({ workspaceArchive: archived, running: 1 });
+  const automated = q.make({ workspaceArchive: archived });
+  q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(automated.id);
+  const bare = q.make({ workspaceArchive: archived });
+  for (const n of ['objects', 'refs']) fs.mkdirSync(path.join(bare.files, 'saved', n), { recursive: true });
+  fs.writeFileSync(path.join(bare.files, 'saved', 'HEAD'), 'ref: refs/heads/main');
+  q.age(bare.dir);
+  const linked = q.make({ workspaceArchive: archived }), target = path.join(q.home, 'outside');
+  fs.mkdirSync(target); fs.writeFileSync(path.join(target, 'kept.txt'), 'kept');
+  fs.symlinkSync(target, path.join(linked.files, 'link'));
+  q.age(linked.files); // leaves the link's own new date out of it
+  const sized = [];
+  const quietFor = (dir, ms) => (dir === linked.dir ? Infinity : q.real.quietFor(dir, ms));
+  const only = { oldSessions: () => [], quietFor };
+  const dry = await q.run({ dry: true, safe: true, overrides: only });
+  assert.equal(dry.result.reclaimedBytes, 3 * GIB);
+  assert.ok(dry.transcript.some((s) => s.includes(`would remove files/ of archived session ${project.id.slice(0, 8)}`)));
+  const r = await q.run({ safe: true, low: true, change: (p) => sized.push(p), overrides: only });
+  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, linked.files].sort());
+  assert.ok(!sized.includes(live.files) && !sized.includes(running.files), 'what the app lists or runs is never measured');
+  assert.deepEqual(r.result.keeps['idle session scratch'], { 'the app still lists it': 1, 'the session is running': 1, 'the session has an automation': 1, 'it holds a bare git repository': 1 });
+  for (const [name, content] of project.restoreFiles) assert.deepEqual(fs.readFileSync(path.join(project.dir, ...name.split('/'))), content);
+  assert.equal(fs.readFileSync(path.join(target, 'kept.txt'), 'utf8'), 'kept');
+  const late = q.make({ workspaceArchive: archived });
+  const spent = fake({});
+  Object.assign(spent.d, { sessionRows: q.real.sessionRows, idleSessionScratch: () => [late] });
+  await pass({ force: true, t: { safeMode: true, scratchFilesBudget: -1 } }, spent.d);
+  assert.deepEqual(spent.log.cache, [], 'a spent budget leaves the rest for the next pass');
 });
 
 test('archive files 2091: both stages keep running, automated, open, recent, locked and embedded unpushed work', async (t) => {
@@ -1352,7 +1380,7 @@ test('retention: old gh cache entries go and fresh ones stay (the dep lists only
   assert.equal(r.reclaimedBytes, 2 * GIB);
 });
 
-test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48 h); all listed archives, open, protected or recent stay', async () => {
+test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48 h); known/archived waits 14 days; listed, open, protected or recent stay', async () => {
   const s = (id, ageMs, cwd = '/private/tmp') => ({ id, dir: `/s/${id}`, changedAt: NOW - ageMs, cwd });
   const { d, log } = fake({ freeGib: 600, archived: ['arch'], live: ['listed'], openFiles: ['/s/open'], protect: ['/s/prot'] });
   const rows = await d.sessionRows();
@@ -1362,7 +1390,7 @@ test('old sessions: an unlisted dead session goes after unlistedSessionQuiet (48
     s('ancient', 15 * DAY, '/Users/x/code/repo')];
   const r = await pass({}, d);
   assert.deepEqual(log.cache, ['/s/headless', '/s/tmpdir', '/s/code', '/s/nocwd', '/s/ancient']);
-  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 3, 'changed within 48 h': 1, 'a process has it open': 1, 'it is protected': 1 });
+  assert.deepEqual(r.keeps['old session'], { 'the app still lists it': 2, 'changed within 14 days': 1, 'changed within 48 h': 1, 'a process has it open': 1, 'it is protected': 1 });
   log.cache.length = 0;
   d.openSnapshot = () => (p) => p === '/s/tmpdir';
   await pass({ force: true }, d);
@@ -1764,19 +1792,19 @@ test('scheduling: a pass between hourly ones only checks free space; the retenti
   let now = NOW; d.now = () => now;
   let r = await pass({}, d);
   assert.equal(r.action, 'ok');
-  assert.deepEqual(calls, { rows: 1, compress: 1, gh: 1, quiet: 1 }, 'the first pass does the retention');
+  assert.deepEqual(calls, { rows: 2, compress: 1, gh: 1, quiet: 1 }, 'the first pass does the retention, and reads the rows again before a removal');
   assert.equal(log.state.retentionAt, NOW);
   now = NOW + 10 * 60000;
   r = await pass({}, d);
   assert.equal(r.action, 'ok');
-  assert.deepEqual(calls, { rows: 1, compress: 1, gh: 1, quiet: 1 }, 'ten minutes later it walks nothing');
+  assert.deepEqual(calls, { rows: 2, compress: 1, gh: 1, quiet: 1 }, 'ten minutes later it walks nothing');
   assert.deepEqual(Object.keys(r.phases), [], 'and has no slow phase');
   now = NOW + 61 * 60000;
   await pass({}, d);
-  assert.deepEqual(calls, { rows: 2, compress: 2, gh: 2, quiet: 2 }, 'an hour on it does the retention again');
+  assert.deepEqual(calls, { rows: 4, compress: 2, gh: 2, quiet: 2 }, 'an hour on it does the retention again');
   assert.ok(log.state.retentionAt === NOW + 61 * 60000);
   await pass({ force: true }, d);
-  assert.equal(calls.rows, 3, 'a forced pass always does it');
+  assert.equal(calls.rows, 6, 'a forced pass always does it');
 });
 
 test('scheduling: under the floor the reclaiming stages run before the retention, and a pass records its phases', async () => {
