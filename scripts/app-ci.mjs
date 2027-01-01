@@ -61,11 +61,13 @@ export function appChanged(eventName, event, cwd) {
   return paths === null || affectsApp(paths);
 }
 
-export function requireUIEvidence(app, duo, feel, feelEvidence) {
-  for (const [job, result] of Object.entries({ app, duo, feel })) {
+/** jobs: what each UI job came to, as app.yml's `needs` has it. */
+export function requireUIEvidence(jobs) {
+  for (const job of ['core', 'app', 'duo', 'feel-day', 'feel-dark', 'feel-clock', 'feel-chat']) {
+    const { result, outputs } = jobs[job] ?? {};
     if (result !== 'success') throw new Error(`The ${job} UI job is ${result || 'missing'}; every UI job must pass`);
+    if (job.startsWith('feel-') && outputs?.passed !== 'true') throw new Error(`The ${job} job has no passing native phone evidence`);
   }
-  if (feelEvidence !== 'true') throw new Error('The Feel workflow has no passing native phone evidence');
 }
 
 export function requireAppEvidence(changes, required, result, ui) {
@@ -99,7 +101,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     requireCheckInEvidence(process.env.CHECK_IN_REQUIRED, process.env.CHECK_IN_RESULT);
     requireCheckInEvidence(process.env.BROWSER_COPIES_REQUIRED, process.env.BROWSER_COPIES_RESULT, 'browser-copy');
   } else if (process.argv[2] === 'ui') {
-    requireUIEvidence(process.env.UI_APP_RESULT, process.env.UI_DUO_RESULT, process.env.UI_FEEL_RESULT, process.env.UI_FEEL_EVIDENCE);
+    requireUIEvidence(JSON.parse(process.env.UI_JOBS));
     appendFileSync(process.env.GITHUB_OUTPUT, 'passed=true\n');
     console.log('The native app, Duo and Feel UI jobs all passed.');
   } else {

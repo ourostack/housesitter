@@ -1,5 +1,8 @@
 name: App
-# The iPhone app (app/): its core's tests, then the app itself in a simulator against the page's made-up Macs.
+# The iPhone app (app/): its core's tests, and the app itself in a simulator against the page's made-up Macs.
+# The app is built once for each Xcode, and its tests are shared between many Macs, so that every job takes under ten minutes
+# (#2101). A new UI test goes in one group below; test/app-ci.test.mjs fails while it is in none. Keep a group's tests to about
+# four minutes.
 on:
   # Required CI calls the whole workflow for app-affecting PRs, main pushes and merge groups.
   workflow_call:
@@ -15,7 +18,7 @@ concurrency:
 jobs:
   evidence:
     if: always()
-    needs: [app, duo, feel]
+    needs: [core, app, duo, feel-day, feel-dark, feel-clock, feel-chat]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
@@ -26,53 +29,70 @@ jobs:
         with: { node-version: 22 }
       - id: evidence
         env:
-          UI_APP_RESULT: ${{ needs.app.result }}
-          UI_DUO_RESULT: ${{ needs.duo.result }}
-          UI_FEEL_RESULT: ${{ needs.feel.result }}
-          UI_FEEL_EVIDENCE: ${{ needs.feel.outputs.passed }}
+          UI_JOBS: ${{ toJSON(needs) }}
         run: node scripts/app-ci.mjs ui
-  app:
+  # The Xcode that builds is the one that tests: the runner's own for the app and Feel, and 27.1 for the Duo that folds, as
+  # duo-tour.yml picks it. Each has its own job, so nothing waits for another's build.
+  build-app:
     runs-on: macos-26
-    timeout-minutes: 60
-    steps:
+    timeout-minutes: 20
+    env: { PRODUCTS: products-app, XCODE: "" }
+    steps: &build
       - uses: actions/checkout@v5
-      - run: swift test --package-path app/HousesitterKit
       - name: Install XcodeGen
         run: |
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
           bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
-      - name: Test the app
+      - name: Build the app and its tests
         working-directory: app
         run: |
-          python3 ../scripts/page-sample.py 4173 &
-          node ../scripts/off-network-sample.mjs &
-          xcodegen -q
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
-          mkdir -p "$RUNNER_TEMP/app"
-          for script in ci-quiet-watch.sh ci-stalls.py; do
-            curl -fsSL --retry 5 -o "$RUNNER_TEMP/$script" "https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9f4f4d1229ff967ab4dd484e20e13df4e447e255/scripts/$script"
+          for app in /Applications/Xcode_*.app; do
+            test -n "$XCODE" || break
+            version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+            if [ "$version" = "$XCODE" ] || [ "$version" = "$XCODE.0" ]; then export DEVELOPER_DIR="$app/Contents/Developer"; break; fi
           done
-          # When the tests go quiet, Ouro UI's watch records what the app's main thread is doing, as <recording>-look-<time>.txt
-          # in app-tests: a stall is over long before anyone can look (#1608). They lasted 19 to 43 s, so it looks after 10.
-          tests() { # <recording> [-only-testing:...]
-            local log="$RUNNER_TEMP/app/$1.log" ended=0 looks
-            OURO_QUIET_WATCH_LOOK=10 OURO_RUN_LIMIT=3300 sh "$RUNNER_TEMP/ci-quiet-watch.sh" 900 "$log" \
-              xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$1.xcresult" "${@:2}" || ended=$?
-            grep -E "error:|Test Case.*(passed|failed)|\*\* |^ci-quiet-watch:" "$log" || true
-            python3 -I "$RUNNER_TEMP/ci-stalls.py" report "The $1 try" "$log" "$RUNNER_TEMP/app/$1.xcresult" | tee -a "$GITHUB_STEP_SUMMARY" || true
-            looks=$(find "$RUNNER_TEMP/app" -name "$1-look-[0-9]*.txt" | wc -l | tr -d ' ')
-            test "$looks" = 0 || echo "::notice title=The app's tests went quiet::Looked at the app's main thread $looks times in the $1 try: $1-look-*.txt in app-tests (#1608)."
-            return "$ended"
-          }
-          tests first -skip-testing:HousesitterUITests/FeelTests && exit || ended=$? # the feel and duo jobs below run every one of those
-          # A stopped run doesn't know which tests it never reached, so trying only its failures again could pass without them.
-          if [ "$ended" = 124 ]; then echo "::error::The tests hung or ran too long, so they were stopped: see first.log and first-look-*.txt in app-tests"; exit 1; fi
-          # A busy simulator can lose a tap: it registers its touch screen twice and cancels the touch. So what failed gets one
-          # more try, here because xcodebuild's own -retry-tests-on-failure forgets it when the runner restarts after a failure.
-          failed=$(xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/app/first.xcresult" | jq -r '..|objects|select(.nodeType=="Test Case" and .result=="Failed")|"-only-testing:HousesitterUITests/"+(.nodeIdentifier|rtrimstr("()"))')
-          test -n "$failed"
-          echo "::warning::Trying again: $failed"
-          tests second $failed
+          if [ -n "$XCODE" ] && [ -z "${DEVELOPER_DIR:-}" ]; then echo "::error::No Xcode $XCODE on this runner"; exit 1; fi
+          xcodebuild -version
+          xcodegen -q
+          # Only for these Macs' own chip: a build for any simulator makes the Intel one too.
+          xcodebuild build-for-testing -project Housesitter.xcodeproj -scheme Housesitter -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 ||
+            { grep -E "error:" "$RUNNER_TEMP/build.log" || tail -60 "$RUNNER_TEMP/build.log"; exit 1; }
+          tar -cf "$RUNNER_TEMP/products.tar" -C "$RUNNER_TEMP/build/Build" Products
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ env.PRODUCTS }}", path: "${{ runner.temp }}/products.tar", retention-days: 1, overwrite: true, compression-level: 1 }
+  build-duo:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env: { PRODUCTS: products-duo, XCODE: "27.1" }
+    steps: *build
+  build-feel:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env: { PRODUCTS: products-feel, XCODE: "" }
+    steps: *build
+  core:
+    needs: build-app
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: swift test --package-path app/HousesitterKit
+      # A download can stop partway and still report success, so only a whole archive counts, and it gets one more try.
+      - name: The build
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: { name: products-app, path: "${{ runner.temp }}/products" }
+      - name: The build is whole
+        id: whole
+        continue-on-error: true
+        run: tar -tf "$RUNNER_TEMP/products/products.tar" > /dev/null
+      - name: The build, once more
+        if: steps.whole.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with: { name: products-app, path: "${{ runner.temp }}/products" }
+      - name: Unpack the build
+        run: tar -xf "$RUNNER_TEMP/products/products.tar" -C "$RUNNER_TEMP"
       # Fireworks move, and a still can't say how bright they look: a few seconds of the midnight show over a house where every
       # Mac is well, in app-pictures, to watch before changing them. The simulator records no sound.
       - name: Record the midnight show
@@ -87,9 +107,7 @@ jobs:
           xcrun simctl boot "$phone" 2> /dev/null || true
           xcrun simctl bootstatus "$phone" -b > /dev/null
           said "booted"
-          # The tests left it installed; if not, it is in what they built.
-          xcrun simctl get_app_container "$phone" bot.ouro.housesitter > /dev/null 2>&1 ||
-            xcrun simctl install "$phone" "$(find ~/Library/Developer/Xcode/DerivedData -maxdepth 5 -path '*/Debug-iphonesimulator/Housesitter.app' | head -1)"
+          xcrun simctl install "$phone" "$RUNNER_TEMP/Products/Debug-iphonesimulator/Housesitter.app"
           xcrun simctl launch --terminate-running-process "$phone" bot.ouro.housesitter -fresh YES -looked YES \
             -kvms '("http://127.0.0.1:4182")' -date 2027-01-01T00:00
           said "launched"
@@ -111,7 +129,79 @@ jobs:
           said "recorded $(stat -f%z "$RUNNER_TEMP/pictures/midnight-every-mac-well.mp4") bytes"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: app-tests, path: "${{ runner.temp }}/app" }
+        with: { name: "app-pictures, midnight", path: "${{ runner.temp }}/pictures", if-no-files-found: ignore }
+  app:
+    name: app, ${{ matrix.name }}
+    needs: build-app
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "a slow conversation", tests: HousesitterUITests/AppUITests/testAConversationThatIsSlowToLoad HousesitterUITests/AppUITests/testSaysWhenAKVMCannotCheckWhoYouAre HousesitterUITests/AppUITests/testHearsYouWhileItWorks HousesitterUITests/AppUITests/testAFrozenMacAsksBeforeItRestarts HousesitterUITests/AppUITests/testShowsEarlierShortMessages }
+          - { name: "a long conversation after dark", tests: HousesitterUITests/AppUITests/testUsesALongConversationAfterDark HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat HousesitterUITests/AppUITests/testSaysWhenHousesitterMayHaveDoneIt HousesitterUITests/AppUITests/testNoFireworksWhileAMacNeedsYou }
+          - { name: "the keyboard", tests: HousesitterUITests/AppUITests/testUsesALongConversationWithTheKeyboardUp HousesitterUITests/AppUITests/testTheKeyboardCanAlwaysBePutAway HousesitterUITests/AppUITests/testWhatYouAskedForAfterDarkInLargeType }
+          - { name: "answers", tests: HousesitterUITests/AppUITests/testHousesitterAnswers HousesitterUITests/AppUITests/testANewPhoneFindsYourMacs HousesitterUITests/AppUITests/testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose HousesitterUITests/AppUITests/testShowsWhatHousesitterIsWorkingOn }
+          - { name: "reading", tests: HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessageAfterDark HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessage HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading }
+          - { name: "a Mac and what you asked for", tests: HousesitterUITests/AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing HousesitterUITests/AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked HousesitterUITests/AppUITests/testNothingStaysRaisedAfterTyping HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart }
+          - { name: "New Year and off the network", tests: HousesitterUITests/AppUITests/testNoFireworksOnAnOrdinaryDay HousesitterUITests/AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading HousesitterUITests/AppUITests/testFireworksOnNewYearsEve HousesitterUITests/AppUITests/testTapsDontWaitOnAnAnimationUIKitLeftCounted HousesitterUITests/OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment HousesitterUITests/HouseTests/testExistingMacsHaveOneRecognizableCaptionEach HousesitterUITests/HouseTests/testNoFireworksWhileAPlugIsOff }
+          - { name: "the windows", tests: HousesitterUITests/HouseTests/testEveryMacHasTheSameWindow }
+          - { name: "the house", tests: HousesitterUITests/HouseTests/testAMacNotHeardFromYetIsOnlyConnecting HousesitterUITests/HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold HousesitterUITests/HouseTests/testAMacsStateStaysAboveAskWithTheLargestText HousesitterUITests/HouseTests/testFireworksAtMidnightWithEveryMacWell HousesitterUITests/HouseTests/testADarkPhoneByDay HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook }
+    steps:
+      - uses: actions/checkout@v5
+      # A download can stop partway and still report success, so only a whole archive counts, and it gets one more try.
+      - name: The build
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with: { name: products-app, path: "${{ runner.temp }}/products" }
+      - name: The build is whole
+        id: whole
+        continue-on-error: true
+        run: tar -tf "$RUNNER_TEMP/products/products.tar" > /dev/null
+      - name: The build, once more
+        if: steps.whole.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with: { name: products-app, path: "${{ runner.temp }}/products" }
+      - name: Unpack the build
+        run: tar -xf "$RUNNER_TEMP/products/products.tar" -C "$RUNNER_TEMP"
+      - name: Test the app
+        working-directory: app
+        env: { TESTS: "${{ matrix.tests }}" }
+        run: |
+          python3 ../scripts/page-sample.py 4173 &
+          node ../scripts/off-network-sample.mjs &
+          build=$(find "$RUNNER_TEMP/Products" -maxdepth 1 -name "*.xctestrun" | head -1)
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          mkdir -p "$RUNNER_TEMP/app"
+          for script in ci-quiet-watch.sh ci-stalls.py; do
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/$script" "https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9f4f4d1229ff967ab4dd484e20e13df4e447e255/scripts/$script"
+          done
+          # When the tests go quiet, Ouro UI's watch records what the app's main thread is doing, as <recording>-look-<time>.txt
+          # in app-tests: a stall is over long before anyone can look (#1608). They lasted 19 to 43 s, so it looks after 10.
+          tests() { # <recording> <test>...
+            local run=$1 log="$RUNNER_TEMP/app/$1.log" ended=0 looks
+            shift
+            OURO_QUIET_WATCH_LOOK=10 OURO_RUN_LIMIT=1200 sh "$RUNNER_TEMP/ci-quiet-watch.sh" 600 "$log" \
+              xcodebuild test-without-building -xctestrun "$build" -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$run.xcresult" "${@/#/-only-testing:}" || ended=$?
+            grep -E "error:|Test Case.*(passed|failed)|\*\* |^ci-quiet-watch:" "$log" || true
+            python3 -I "$RUNNER_TEMP/ci-stalls.py" report "The $run try" "$log" "$RUNNER_TEMP/app/$run.xcresult" | tee -a "$GITHUB_STEP_SUMMARY" || true
+            looks=$(find "$RUNNER_TEMP/app" -name "$run-look-[0-9]*.txt" | wc -l | tr -d ' ')
+            test "$looks" = 0 || echo "::notice title=The app's tests went quiet::Looked at the app's main thread $looks times in the $run try: $run-look-*.txt in app-tests (#1608)."
+            return "$ended"
+          }
+          tests first $TESTS && exit || ended=$?
+          # A stopped run doesn't know which tests it never reached, so trying only its failures again could pass without them.
+          if [ "$ended" = 124 ]; then echo "::error::The tests hung or ran too long, so they were stopped: see first.log and first-look-*.txt in app-tests"; exit 1; fi
+          # A busy simulator can lose a tap: it registers its touch screen twice and cancels the touch. So what failed gets one
+          # more try, here because xcodebuild's own -retry-tests-on-failure forgets it when the runner restarts after a failure.
+          failed=$(xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/app/first.xcresult" | jq -r '..|objects|select(.nodeType=="Test Case" and .result=="Failed")|"HousesitterUITests/"+(.nodeIdentifier|rtrimstr("()"))')
+          test -n "$failed"
+          echo "::warning::Trying again: $failed"
+          tests second $failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "app-tests, ${{ matrix.name }}", path: "${{ runner.temp }}/app", compression-level: 1 }
       # The pictures alone, a few MB, for whoever only wants to look: the recordings above are hundreds.
       - if: always()
         run: |
@@ -124,34 +214,88 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: app-pictures, path: "${{ runner.temp }}/pictures" }
-  # Two jobs, because one often runs out of time: its tests get about 46 minutes, and these take about that long.
+        with: { name: "app-pictures, ${{ matrix.name }}", path: "${{ runner.temp }}/pictures" }
   duo:
+    needs: build-duo
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Housesitter, tests: HousesitterUITests/DuoTests }
-          - { name: Housesitter screens, tests: HousesitterUITests/FeelTests/testEveryScreenInEveryFold HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac }
-    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
+          - { name: "a Mac as it folds", tests: HousesitterUITests/DuoTests/testAMacFollowsTheFold }
+          - { name: "back from a Mac", tests: HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone }
+          - { name: "New Year and folding", tests: HousesitterUITests/DuoTests/testFireworksOnTheShutPhone HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac }
+          - { name: "beside the house", tests: HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone HousesitterUITests/DuoTests/testTheMacBesideTheHouseMovesOnToTheNext HousesitterUITests/DuoTests/testAHouseOfOneOnTheFoldingPhone }
+          - { name: "more Macs", tests: HousesitterUITests/DuoTests/testAHouseOfTwoOnTheFoldingPhone HousesitterUITests/DuoTests/testAHouseOfThreeOnTheFoldingPhone HousesitterUITests/DuoTests/testAHouseOfFiveOnTheFoldingPhone }
+          - { name: "the house open by day", tests: HousesitterUITests/FeelTests/testTheHouseOpenByDay }
+          - { name: "the house open after dark", tests: HousesitterUITests/FeelTests/testTheHouseOpenAfterDark }
+          - { name: "the house half open by day", tests: HousesitterUITests/FeelTests/testTheHouseHalfOpenByDay }
+          - { name: "the house half open after dark", tests: HousesitterUITests/FeelTests/testTheHouseHalfOpenAfterDark }
+          - { name: "the chat open by day", tests: HousesitterUITests/FeelTests/testAChatOpenByDay }
+          - { name: "the chat open after dark", tests: HousesitterUITests/FeelTests/testAChatOpenAfterDark }
+          - { name: "the chat half open by day", tests: HousesitterUITests/FeelTests/testAChatHalfOpenByDay }
+          - { name: "the chat half open after dark", tests: HousesitterUITests/FeelTests/testAChatHalfOpenAfterDark }
+          - { name: "a Mac open", tests: HousesitterUITests/FeelTests/testAMacOpen HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright }
+          - { name: "a Mac half open", tests: HousesitterUITests/FeelTests/testAMacHalfOpen HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac }
+    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@card-cf437a3d79eb
     with:
-      name: ${{ matrix.name }}
+      name: Housesitter, ${{ matrix.name }}
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
       only-testing: ${{ matrix.tests }}
-      prepare: |
-        nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
-        cd app && xcodegen -q
-  # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this.
-  feel:
+      products-artifact: products-duo
+      timeout-minutes: 30
+      prepare: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+  # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this. Not a matrix, which keeps one
+  # job's outputs: the evidence needs each one's.
+  feel-day:
+    needs: build-feel
     permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
     with:
-      name: Housesitter
+      name: Housesitter, by day
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testEveryScreen HousesitterUITests/FeelTests/testTheClockOnTheHouse HousesitterUITests/FeelTests/testUsesALongChat HousesitterUITests/FeelTests/testNothingOpensUnasked HousesitterUITests/FeelTests/testTappingANotification
+      only-testing: HousesitterUITests/FeelTests/testEveryScreenByDay HousesitterUITests/FeelTests/testNothingOpensUnasked
+      products-artifact: products-feel
       phones: '["iPhone Duo"]'
       runner: xcode-27
-      prepare: cd app && xcodegen -q
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+  feel-dark:
+    needs: build-feel
+    permissions: { contents: read, issues: write }
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    with:
+      name: Housesitter, after dark
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testEveryScreenAfterDark
+      products-artifact: products-feel
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+  feel-clock:
+    needs: build-feel
+    permissions: { contents: read, issues: write }
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    with:
+      name: Housesitter, the clock
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testTheClockOnTheHouse
+      products-artifact: products-feel
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+  feel-chat:
+    needs: build-feel
+    permissions: { contents: read, issues: write }
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    with:
+      name: Housesitter, a long chat and a notification
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testUsesALongChat HousesitterUITests/FeelTests/testTappingANotification
+      products-artifact: products-feel
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
       before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
