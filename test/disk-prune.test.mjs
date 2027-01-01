@@ -1534,7 +1534,8 @@ test('standalone Cargo targets go wherever agents keep work, and nothing beside 
     const recent = target('scratch', 'recent', 'target'); f.put(path.join(recent, 'debug', 'new'));
     const open = target('scratch', 'open', 'target'), launchd = target('scratch', 'launchd', 'target'), fromJobs = ['shell', 'quoted', 'dir', 'up/deep', 'cd', 'env'].map((n) => target('scratch', n, 'target'));
     const job = (name, ...args) => f.put(at('Library', 'LaunchAgents', `${name}.plist`), `<plist><dict><key>ProgramArguments</key><array>${args.map((a) => `<string>${a}</string>`).join('')}</array><key>StartInterval</key><integer>3600</integer></dict></plist>`);
-    job('home', '/usr/bin/true', '~'); job('direct', path.join(launchd, 'release', 'daemon')); for (const [name, command] of Object.entries({
+    // An argument that starts with /tmp/<name> protects all of that folder, and on Linux this whole home is in one.
+    job('home', '/usr/bin/true', '~'); job('direct', '/bin/sh', '-c', `exec ${launchd}/release/daemon`); for (const [name, command] of Object.entries({
       shell: 'cd / &amp;&amp; exec $HOME/scratch/shell/target/release/daemon', quoted: 'exec &quot;$HOME&quot;/scratch/quoted/target/release/daemon', dir: 'cd ~/scratch/dir; ./run.sh',
       up: 'cd ~/scratch/up &amp;&amp; ./deep/target/release/daemon', cd: 'cd ~/scratch/cd/target &amp;&amp; ./release/daemon', env: 'CARGO_TARGET_DIR=$HOME/scratch/env/target cargo run',
     })) job(name, '/bin/sh', '-c', command);
