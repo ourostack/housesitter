@@ -26,7 +26,7 @@ export async function runPromptJob(state, options, { deps = Prompts.realDeps({ s
     }
     const { file, name, kvm, close } = options, before = Prompts.savedPrompts(file);
     const keep = (up, was) => { if (JSON.stringify(up) !== JSON.stringify(was)) fs.writeFileSync(file, JSON.stringify(up)); };
-    let current = await Prompts.openPrompts(before, { ...deps, looked: Prompts.lookedAt(state) });
+    let current = await Prompts.openPrompts(before, { ...deps, looked: Prompts.lookedAt(state), observeReports: true });
     keep(current.up, before);
     if (close) {
       let after;
@@ -36,7 +36,7 @@ export async function runPromptJob(state, options, { deps = Prompts.realDeps({ s
         after = { windows, at, observedLogin };
         return windows;
       } }, log });
-      const next = after ? await Prompts.openPrompts(open, { ...deps, loginSession: () => after.observedLogin, windows: async () => after.windows, looked: Prompts.lookedAt(state) }, after.at)
+      const next = after ? await Prompts.openPrompts(open, { ...deps, loginSession: () => after.observedLogin, windows: async () => after.windows, looked: Prompts.lookedAt(state), observeReports: true }, after.at)
         : { ...current, up: open };
       keep(next.up, current.up);
       current = next;
