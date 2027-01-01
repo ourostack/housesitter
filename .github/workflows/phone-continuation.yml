@@ -1,0 +1,57 @@
+name: Phone continuation boundary
+on:
+  push:
+    branches: [lane/either-kvm-phone-1959]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        client: [landed, saved]
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: Prepare exact client and landed page
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/mac-mini-work-machine-setup-44a6682b-step-1959-attempt-1"
+          mkdir -p "$proof/client" "$proof/endpoints"
+          if [ '${{ matrix.client }}' = saved ]; then
+            ref=db40be8da5e40f769b1e09b9a23924dbdce0d90f
+          else
+            ref=c6a819a4e52693c683e39b52829b463c015907bb
+          fi
+          git archive "$ref" app/HousesitterKit | tar -x -C "$proof/client"
+          cp app/HousesitterKit/Tests/HousesitterKitTests/PhoneContinuationTests.swift "$proof/client/app/HousesitterKit/Tests/HousesitterKitTests/"
+          echo "Client: $ref; page: $GITHUB_SHA" | tee "$proof/source.txt"
+          echo "PHONE_PROOF_HOME=$proof/endpoints" >> "$GITHUB_ENV"
+          echo "PHONE_PAGE_ROOT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "PHONE_CLIENT=$proof/client/app/HousesitterKit" >> "$GITHUB_ENV"
+          echo "PHONE_OUTPUT=$proof" >> "$GITHUB_ENV"
+      - name: Exercise native transport through disposable v2 pages
+        shell: bash
+        run: |
+          set -o pipefail
+          flags=()
+          if [ '${{ matrix.client }}' = saved ]; then flags=(-Xswiftc -DSAVED_PHONE); fi
+          swift test --package-path "$PHONE_CLIENT" --filter PhoneContinuationTests "${flags[@]}" 2>&1 | tee "$PHONE_OUTPUT/native.log"
+      - name: Preserve actual results
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.client }} native transport, not phone UI acceptance"
+            cat "$PHONE_OUTPUT/source.txt"
+            grep 'PHONE-PROOF\|error:\|failed\|passed' "$PHONE_OUTPUT/native.log" || true
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-boundary-${{ matrix.client }}
+          path: ${{ runner.temp }}/mac-mini-work-machine-setup-44a6682b-step-1959-attempt-1
