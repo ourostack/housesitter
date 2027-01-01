@@ -849,15 +849,19 @@ private extension XCUIElementQuery {
             XCTAssertNotEqual(drafts[0], drafts[1], "simultaneous requests never share an ambiguous question")
         }
         _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/requests/expired")!)
-        for size in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
             launch(adding: true, ["-looked", "YES"] + size)
             let house = see("What you asked for", 40)
-            XCTAssertFalse(house.label.contains("3 things need you") || house.label.contains("needs your OK"), house.label)
-            tapAboveTheBox(house, in: app)
+            tapVisible(house) {
+                XCTAssertFalse(house.label.contains("3 things need you") || house.label.contains("needs your OK"), house.label)
+                let feel = OuroFeel(app)
+                feel.look().forEach { feel.expect($0) }
+                picture("expired requests are not current decisions on Home, \(name), full phone")
+            }
             tapVisible(app.buttons["Request details for request-one"].firstMatch)
-            readRecord(see("The recorded request expired"), named: "expired approval request")
-            readRecord(see("Reported requester:"), named: "expired request identity")
-            readRecord(see("This request has expired"), named: "expired request terminal status")
+            readRecord(see("The recorded request expired"), named: "expired approval request, \(name)")
+            readRecord(see("Reported requester:"), named: "expired request identity, \(name)")
+            readRecord(see("This request has expired"), named: "expired request terminal status, \(name)")
             XCTAssertFalse(app.buttons["Ask Housesitter for missing details"].firstMatch.exists)
             picture("expired request has no approval or question action")
         }
@@ -986,19 +990,21 @@ private extension XCUIElementQuery {
         XCTFail("did not read the draft from its first line through nonapproval: \(name)")
     }
 
-    private func tapVisible(_ button: XCUIElement) {
+    private func tapVisible(_ button: XCUIElement, beforeTap: () -> Void = {}) {
         let scroll = app.scrollViews.allElementsBoundByIndex.first(where: { $0.isHittable })
         let screen = app.windows.firstMatch
         let bounds = screen.frame
         let viewport = (scroll?.frame ?? bounds).intersection(bounds)
         let navigation = app.navigationBars.firstMatch
         let top = max(viewport.minY, navigation.exists ? navigation.frame.maxY : viewport.minY)
-        let bottom = viewport.maxY
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        let bottom = min(viewport.maxY, ask.exists && ask.isHittable ? ask.frame.minY : viewport.maxY)
         let span = bottom - top
         for _ in 0..<30 {
             // Lazy rows acquire a frame only when scrolling brings them near the viewport.
             let frame: CGRect? = button.exists ? button.frame : nil
             if let frame, frame.minY >= top && frame.maxY <= bottom && button.isHittable {
+                beforeTap()
                 tapTheMiddle(of: button, in: app)
                 return
             }

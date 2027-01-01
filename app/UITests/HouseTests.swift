@@ -202,51 +202,72 @@ import XCTest
     }
 
     func testAnEmptyBoxKeepsItsSetupStateWhenUnreachable() async throws {
-      for size in [[], ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]] {
-        house(4194, ["-hour", "13"] + size)
-        says("No Mac connected yet")
-        let empty = button("A box without a Mac")
-        XCTAssertTrue(empty.waitForExistence(timeout: 20))
-        empty.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch.waitForExistence(timeout: 20))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
-        picture("connected empty box has setup, not Mac controls")
-        let setup = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch
-        readWholeRecord(setup, in: app, above: app.buttons["Ask about it"].firstMatch, named: "connected empty-box setup in portrait")
-        for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
-            XCUIDevice.shared.orientation = orientation
-            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
-            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
-            readWholeRecord(setup, in: app, above: app.buttons["Ask about it"].firstMatch, named: "connected empty-box setup in \(orientation)")
-            picture("connected empty box in \(orientation)")
+      addTeardownBlock {
+          await MainActor.run { XCUIDevice.shared.orientation = .portrait }
+          _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!)
+      }
+      for (port, kind) in [(4194, "current"), (4193, "legacy standalone")] {
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+          house(port, ["-hour", "13"] + size)
+          let feel = OuroFeel(app)
+          says(port == 4194 ? "No Mac connected yet" : "3 Macs need a look")
+          picture("connected \(kind) empty-box count on Home, \(name)")
+          let empty = button("A box without a Mac")
+          XCTAssertTrue(empty.waitForExistence(timeout: 20))
+          for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
+          XCTAssertTrue(empty.isHittable)
+          empty.tap()
+          XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch.waitForExistence(timeout: 20))
+          XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
+          XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+          let setup = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not another Mac'")).firstMatch
+          readWholeRecord(setup, in: app, above: app.buttons["Ask about it"].firstMatch, named: "connected \(kind) empty-box setup in portrait, \(name)")
+          feel.look().forEach { feel.expect($0) }
+          picture("connected \(kind) empty box has setup, not Mac controls, \(name)")
+          for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+              XCUIDevice.shared.orientation = orientation
+              XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
+              XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+              readWholeRecord(setup, in: app, above: app.buttons["Ask about it"].firstMatch, named: "connected \(kind) empty-box setup in \(orientation), \(name)")
+              feel.look().forEach { feel.expect($0) }
+              picture("connected \(kind) empty box in \(orientation), \(name)")
+          }
+          XCUIDevice.shared.orientation = .portrait
+          app.terminate()
+          _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/hold")!)
+          app.launchArguments = ["-looked", "YES", "-hour", "13", "-patience", "1", "-kvms", "(\"http://127.0.0.1:\(port)\")", "-tailnet", "(\"http://127.0.0.1:9\")"] + size
+          app.launch()
+          let lost = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'This phone hasn’t reached a box beside your Macs' OR label CONTAINS 'Turn on Tailscale on this phone'")).firstMatch
+          XCTAssertTrue(lost.waitForExistence(timeout: 30))
+          readWholeRecord(lost, in: app, above: app.buttons["Ask Housesitter"].firstMatch, named: "unreachable \(kind) empty-box Home terminal status, \(name)")
+          picture("unreachable \(kind) empty-box Home, \(name)")
+          XCTAssertTrue(empty.waitForExistence(timeout: 30))
+          for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
+          XCTAssertTrue(empty.isHittable)
+          picture("unreachable \(kind) empty-box window on Home, \(name)")
+          empty.tap()
+          let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Last known: No Mac connected'")).firstMatch
+          XCTAssertTrue(last.waitForExistence(timeout: 30))
+          XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
+          XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+          readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable \(kind) empty-box setup in portrait, \(name)")
+          let unreachable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Can’t reach it right now'")).firstMatch
+          readWholeRecord(unreachable, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable \(kind) empty-box terminal status in portrait, \(name)")
+          feel.look().forEach { feel.expect($0) }
+          picture("unreachable \(kind) empty box keeps last known setup state, \(name)")
+          for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+              XCUIDevice.shared.orientation = orientation
+              XCTAssertTrue(last.exists)
+              XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
+              XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
+              readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable \(kind) empty-box setup in \(orientation), \(name)")
+              readWholeRecord(unreachable, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable \(kind) empty-box terminal status in \(orientation), \(name)")
+              feel.look().forEach { feel.expect($0) }
+              picture("unreachable \(kind) empty box in \(orientation), \(name)")
+          }
+          XCUIDevice.shared.orientation = .portrait
+          _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!)
         }
-        XCUIDevice.shared.orientation = .portrait
-        app.terminate()
-        _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/hold")!)
-        addTeardownBlock { _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!) }
-        app.launchArguments = ["-looked", "YES", "-hour", "13", "-patience", "1", "-kvms", "(\"http://127.0.0.1:4194\")", "-tailnet", "(\"http://127.0.0.1:9\")"] + size
-        app.launch()
-        XCTAssertTrue(empty.waitForExistence(timeout: 30))
-        empty.tap()
-        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Last known: No Mac connected'")).firstMatch
-        XCTAssertTrue(last.waitForExistence(timeout: 30))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
-        picture("unreachable empty box keeps last known setup state")
-        readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box setup in portrait")
-        let unreachable = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Can’t reach it right now'")).firstMatch
-        readWholeRecord(unreachable, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box terminal status in portrait")
-        for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
-            XCUIDevice.shared.orientation = orientation
-            XCTAssertTrue(last.exists)
-            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Control ' OR label BEGINSWITH 'Restart '")).firstMatch.exists)
-            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No Mac yet'")).firstMatch.exists)
-            readWholeRecord(last, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box setup in \(orientation)")
-            readWholeRecord(unreachable, in: app, above: app.buttons["Ask about it"].firstMatch, named: "unreachable empty-box terminal status in \(orientation)")
-            picture("unreachable empty box in \(orientation)")
-        }
-        XCUIDevice.shared.orientation = .portrait
-        _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:4173/sample/macs/go")!)
       }
     }
 
