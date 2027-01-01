@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import subprocess
 import threading
 
 release = pathlib.Path(os.environ["PROBE_RELEASE"])
@@ -14,6 +15,19 @@ spec.loader.exec_module(page)
 now = 1800000000000
 page.time.time = lambda: now / 1000
 page.socket.getfqdn = lambda host="": "localhost"
+real_may_control = page.may_control
+
+
+def fictional_whois(command, **kwargs):
+    if command != ["tailscale", "whois", "--json", "100.64.0.1"]:
+        raise RuntimeError(f"Unexpected fictional identity lookup: {command}")
+    return subprocess.CompletedProcess(command, 0, json.dumps({
+        "UserProfile": {"LoginName": "evaluator@example.invalid"},
+        "Node": {"Hostinfo": {"OS": "iOS"}},
+    }))
+
+
+page.may_control = lambda login, address: real_may_control(login, address, run=fictional_whois)
 observations = []
 
 for scenario in ("legacy-rejoin", "identified-rejoin", "sequential-twins", "overlapping-twins", "twins-then-rejoin", "list-only-rejoin", "delayed-old-list"):
@@ -29,8 +43,7 @@ for scenario in ("legacy-rejoin", "identified-rejoin", "sequential-twins", "over
     def request(method, route, address=None, body=None):
         connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
         sent_headers = dict(headers)
-        if address:
-            sent_headers["X-Forwarded-For"] = address
+        sent_headers["X-Forwarded-For"] = address or "100.64.0.1"
         connection.request(method, route, json.dumps(body) if body is not None else None, sent_headers)
         response = connection.getresponse()
         value = json.loads(response.read())
