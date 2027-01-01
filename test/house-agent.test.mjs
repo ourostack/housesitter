@@ -460,6 +460,11 @@ for (const count of [1000, 10000]) test(`larger scheduled backlog ${count} read-
       prompt: Array.from({ length: 4 }, (_, part) => `Promise-Step: ask-${i}#${part + 1}`).join('\n') }, m: null }));
   }
   fs.writeFileSync(backlogFile, rows.join('\n'));
+  const diskState = path.join(m.dir, 'Library', 'Caches', 'housesitter', 'restart-copilot');
+  fs.mkdirSync(diskState, { recursive: true });
+  fs.writeFileSync(path.join(diskState, 'check-in-folders.json'), JSON.stringify({
+    at: Date.now(), sizes: {}, atLeast: [], missed: [],
+  }));
   const built = performance.now();
   const r = m.job({ backlogFile });
   const ran = performance.now();
@@ -469,7 +474,8 @@ for (const count of [1000, 10000]) test(`larger scheduled backlog ${count} read-
   assert.equal(reports.length, 1);
   assert.equal(reports[0].report.asks.length, count);
   assert.ok(reports[0].report.asks.every((a) => a.parts.length === 4 && a.parts.every((p) => p.who?.now === true)));
-  assert.ok(!r.all.some((x) => x.unexpected || x.measuring || x.denied));
+  assert.deepEqual(r.all.filter((x) => x.unexpected || x.measuring || x.denied).map((x) =>
+    x.measuring ? 'unrelated disk measuring' : x.denied ? 'denied' : 'unexpected request'), [], r.stderr);
   console.log('PROBE_TIMING ' + JSON.stringify({ fixture: `backlog-${count}`, records: rows.length,
     bytes: fs.statSync(backlogFile).size, child_pid: r.pid, child_deadline_seconds: 20,
     build_seconds: (built - build) / 1000,
