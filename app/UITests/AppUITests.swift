@@ -714,24 +714,34 @@ private extension XCUIElementQuery {
 
     /// Actual feed records keep wait reasons distinct from missing ownership and completed work.
     func testRecordedWaitsStaySeparateFromWhoHasThePart() {
-        launch(adding: true, ["-looked", "YES"])
-        tapAboveTheBox(see("What you asked for", 40), in: app)
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
-        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
-        XCTAssertTrue(row.exists && row.isHittable)
-        row.tap()
-        let review = see("Waiting: a review of the invitation")
-        XCTAssertTrue(review.label.contains("Waiting began") && !review.label.contains("Waiting began time not recorded"), review.label)
-        _ = see("No one is listed for this")
-        _ = see("Waiting: a person to confirm the date. Waiting began time not recorded")
-        _ = see("The report doesn’t say who needs to act")
-        let ready = see("Wait ended: the invitation review finished")
-        for _ in 0..<4 where !ready.isHittable { app.swipeUp() }
-        XCTAssertTrue(ready.isHittable)
-        XCTAssertTrue(ready.label.contains("Wait ended") && !ready.label.contains("Since"), ready.label)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the invitation review'")).firstMatch.exists)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
-        picture("recorded waits and a completed dependency, full phone")
+        for (name, size) in [("ordinary text", []), ("largest text", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])] {
+            launch(adding: true, ["-looked", "YES"] + size)
+            tapAboveTheBox(see("What you asked for", 40), in: app)
+            let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+            for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
+            XCTAssertTrue(row.exists && row.isHittable)
+            row.tap()
+            let review = see("Waiting: a review of the invitation")
+            XCTAssertTrue(review.label.contains("Waiting began") && !review.label.contains("Waiting began time not recorded"), review.label)
+            _ = see("No one is listed for this")
+            let person = see("Waiting: a person to confirm the date. Waiting began time not recorded")
+            XCTAssertTrue(person.label.contains("The report doesn’t say who needs to act"), person.label)
+            let ready = see("Wait ended: the invitation review finished")
+            XCTAssertTrue(ready.label.contains("Wait ended") && !ready.label.contains("Since"), ready.label)
+            for entry in [review, person, ready] {
+                let top = app.navigationBars.firstMatch.frame.maxY
+                for _ in 0..<12 {
+                    if entry.isHittable && entry.frame.minY > top && entry.frame.maxY < app.frame.maxY - 40 { break }
+                    if entry.frame.minY <= top { app.swipeDown() } else { app.swipeUp() }
+                }
+                XCTAssertTrue(entry.isHittable)
+                XCTAssertGreaterThan(entry.frame.minY, top)
+                XCTAssertLessThan(entry.frame.maxY, app.frame.maxY - 40)
+                picture("recorded wait, \(name), full phone")
+            }
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the invitation review'")).firstMatch.exists)
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
+        }
     }
 
     func testAnApprovalOpensADetailsQuestionNotAnApproval() async throws {
