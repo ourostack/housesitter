@@ -5,10 +5,27 @@ import Foundation
 public struct Wanted: Equatable, Sendable {
     /// One Mac's own word, as a KVM's `/api/asked` tells it.
     struct Report: Decodable, Sendable {
-        struct Ask: Decodable, Sendable { var id: String, words: String, asked: Double?, changed: Double?, waits: Bool, parts: [Part] }
+        struct Ask: Decodable, Sendable { var id: String, words: String, asked: Double?, changed: Double?, waits: Bool, working: String?, parts: [Part] }
         struct Part: Decodable, Sendable {
             struct Who: Decodable, Sendable { var now: Bool, next: Double? }
+            struct Wait: Decodable, Equatable, Sendable { var state: String, reason: String, since: Double? }
             var text: String, done: Bool, at: Double?, by: Double?, who: Who?
+            var wait: Wait?
+            /// Whether the sender can say what a part waits for. An older Mac or KVM leaves it out, which isn't "nothing".
+            var tellsWait: Bool
+
+            private enum Keys: String, CodingKey { case text, done, at, by, who, wait }
+
+            init(from decoder: any Decoder) throws {
+                let from = try decoder.container(keyedBy: Keys.self)
+                text = try from.decode(String.self, forKey: .text)
+                done = try from.decode(Bool.self, forKey: .done)
+                at = try from.decodeIfPresent(Double.self, forKey: .at)
+                by = try from.decodeIfPresent(Double.self, forKey: .by)
+                who = try from.decodeIfPresent(Who.self, forKey: .who)
+                wait = try from.decodeIfPresent(Wait.self, forKey: .wait)
+                tellsWait = from.contains(.wait)
+            }
         }
         struct Leave: Decodable, Sendable { var id: String, tool: String?, until: Double }
         var agent: String, mac: String, at: Double?, quiet: Bool, id: String?
@@ -40,14 +57,31 @@ public struct Wanted: Equatable, Sendable {
         public var seen: Bool
     }
 
+    /// The producer's recorded wait, separate from who holds the part. Older records have none.
+    public struct Wait: Hashable, Sendable {
+        public var state: String
+        public var reason: String
+        public var since: Date?
+        public var summary: String {
+            switch state {
+            case "waiting": "Waiting: \(reason)"
+            case "ready": "Wait ended: \(reason)"
+            default: "Wait state unknown: \(reason)"
+            }
+        }
+    }
+
     public struct Part: Hashable, Sendable {
         public var text: String
         public var done: Bool
         public var finished: Finish?
         public var who: [Holder] = []
+        public var wait: Wait?
     }
 
     public enum Group: CaseIterable, Sendable { case needsYou, now, later, nobody, old }
+
+    public enum Session: String, Sendable { case this, several }
 
     public struct Thing: Hashable, Identifiable, Sendable {
         public var id: String
@@ -55,6 +89,8 @@ public struct Wanted: Equatable, Sendable {
         public var asked: Date?
         /// Who waits for you, as their Macs last said.
         public var waiting: [Agent]
+        /// A session of an agent's has it, or one of several things kept with it. Nobody can say which part it is on.
+        public var session: Session?
         public var parts: [Part]
         /// Whose records it is in.
         public var keepers: [Agent]
@@ -70,7 +106,7 @@ public struct Wanted: Equatable, Sendable {
             if keepers.allSatisfy(\.quiet) { return .old }
             if !waiting.isEmpty { return .needsYou }
             let live = holders.filter { !$0.agent.quiet }
-            return live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
+            return session == .this || live.contains(where: \.now) ? .now : !live.isEmpty ? .later : holders.isEmpty ? .nobody : .old
         }
     }
 
@@ -99,10 +135,12 @@ public struct Wanted: Equatable, Sendable {
         let known = Set(said.filter { $0.id != nil }.map { [$0.agent, $0.mac] })
         var latest: [String: Report] = [:]
         for report in said where report.id != nil || !known.contains([report.agent, report.mac]) {
-            if let before = latest[report.key], before.at ?? 0 >= report.at ?? 0 { continue }
+            if let before = latest[report.key],
+               before.at ?? 0 > report.at ?? 0 || before.at == report.at && (!before.quiet || report.quiet) { continue }
             latest[report.key] = report
         }
         let reports = latest.values.sorted { ($0.quiet ? 1 : 0, $1.at ?? 0, $0.key) < ($1.quiet ? 1 : 0, $0.at ?? 0, $1.key) }
+        let waitReports = said.filter { $0.id != nil || !known.contains([$0.agent, $0.mac]) }
         told = reports.contains { $0.at != nil }
         var kept: [String: [(Agent, Report.Ask)]] = [:]
         for report in reports {
@@ -114,13 +152,32 @@ public struct Wanted: Equatable, Sendable {
         things = kept.map { id, all in
             // What a quiet Mac says can be out of date, however late it was changed.
             let word = all.contains { !$0.0.quiet } ? all.filter { !$0.0.quiet } : all
-            let newest = word.max { $0.1.changed ?? 0 < $1.1.changed ?? 0 }!.1
+            let newest = word.max {
+                ($0.1.changed ?? 0, $0.0.heard ?? .distantPast, $0.0.mac) < ($1.1.changed ?? 0, $1.0.heard ?? .distantPast, $1.0.mac)
+            }!.1
+            let sessions = word.filter { !$0.0.quiet }.compactMap { $0.1.working.flatMap(Session.init) }
             let parts = newest.parts.enumerated().map { i, part in
                 var out = Part(text: part.text, done: part.done, finished: part.at.map { Finish(at: Self.date($0), seen: true) } ?? part.by.map { Finish(at: Self.date($0), seen: false) })
                 if part.done {
                     // Only a Mac that was looking then knows when, so another may.
                     if part.at == nil, let at = all.compactMap({ $0.1.parts.first { $0.text == part.text }?.at }).min() { out.finished = Finish(at: Self.date(at), seen: true) }
                 } else {
+                    // Each Mac's latest word on this version of the ask, from any sender that can say. One Mac's "none" takes nothing
+                    // back from another: it says the same when its agent is too old to record any.
+                    let said: [(mac: String, heard: Double, wait: Report.Part.Wait?)] = waitReports.compactMap { report in
+                        guard word[0].0.quiet || !report.quiet,
+                              let ask = report.asks.first(where: { $0.id == id }), ask.changed == newest.changed,
+                              ask.parts.indices.contains(i), ask.parts[i].text == part.text, ask.parts[i].tellsWait else { return nil }
+                        return (report.key, report.at ?? 0, ask.parts[i].wait)
+                    }
+                    let waits = said.filter { one in one.wait != nil && !said.contains { $0.mac == one.mac && $0.heard > one.heard } }
+                    if let last = waits.max(by: { $0.heard < $1.heard }) {
+                        if waits.contains(where: { $0.heard == last.heard && $0.wait != last.wait }) {
+                            out.wait = Wait(state: "unknown", reason: "reports disagree about this wait", since: nil)
+                        } else {
+                            out.wait = last.wait.map { Wait(state: $0.state, reason: $0.reason, since: $0.since.map(Self.date)) }
+                        }
+                    }
                     out.who = all.compactMap { agent, ask in
                         guard ask.parts.indices.contains(i), ask.parts[i].text == part.text, let who = ask.parts[i].who else { return nil }
                         return Holder(agent: agent, now: who.now, next: who.next.map(Self.date))
@@ -129,7 +186,7 @@ public struct Wanted: Equatable, Sendable {
                 }
                 return out
             }
-            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), parts: parts, keepers: all.map(\.0))
+            return Thing(id: id, words: newest.words, asked: newest.asked.map(Self.date), waiting: word.filter { $0.1.changed == newest.changed && $0.1.waits }.map(\.0), session: sessions.contains(.this) ? .this : sessions.first, parts: parts, keepers: all.map(\.0))
         }
         .sorted { a, b in
             let seen = (a.moved?.seen == true, b.moved?.seen == true)
