@@ -11,12 +11,12 @@ const origin = 'http://127.0.0.1:4188';
 const evidence = process.env.MEMORY_EVIDENCE;
 fs.mkdirSync(evidence, { recursive: true });
 
-test('phone-first real Mac page agrees with the synthetic notice, including unavailable and closed states', async () => {
+test('phone-first real Mac page agrees with the synthetic notice, including unavailable, closed and filling states', async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1280, height: 900 }]) {
       for (const colorScheme of ['light', 'dark']) {
-        for (const mode of ['open', 'unavailable', 'closed']) {
+        for (const mode of ['open', 'unavailable', 'closed', 'table']) {
           const context = await browser.newContext({ viewport, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' });
           try {
             const refused = [];
@@ -41,10 +41,14 @@ test('phone-first real Mac page agrees with the synthetic notice, including unav
             } else if (mode === 'unavailable') {
               assert.match(text, /Per-program memory usage could not be read/);
               assert.match(fixture.notice, /Most memory now: unavailable/);
+            } else if (mode === 'table') {
+              assert.match(text, /Its compressed memory is 82% full \(at \d\d:\d\d\); when it is full, macOS stops programs and the Mac can restart/);
+              assert.match(text, /Most memory now: copilot 24\.0 GB, claude 6\.0 GB/);
+              assert.match(fixture.notice, /table of compressed memory was 82% full \(820 of 1000 segments\)[\s\S]*Most memory now: copilot 24\.0 GB, claude 6\.0 GB/);
             } else {
               assert.doesNotMatch(text, /Most memory now|is open|could not be read/);
             }
-            assert.match(fixture.notice, /same group total can appear beside several apps/);
+            if (mode !== 'table') assert.match(fixture.notice, /same group total can appear beside several apps/);
             assert.doesNotMatch(text + fixture.notice, /44\.4|undefined|NaN|\[object Object\]/);
             const stem = `${viewport.width}-${colorScheme}-${mode}`;
             fs.writeFileSync(path.join(evidence, `${stem}.json`), JSON.stringify({ fixture, visible: text }, null, 2));

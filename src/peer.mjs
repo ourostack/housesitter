@@ -164,11 +164,11 @@ export function peer({ dir, token, user, ghToken = ghCliToken, env = process.env
     flush,
     // Queue one message, then flush if due (now: at once, if the hourly cap allows). It is on disk before anything is
     // written to GitHub, so it's never lost; status says whether it went (sent) or waits (queued).
-    async send(text, { re = null, to = 'housesitter', now = false, op = null } = {}) {
+    async send(text, { re = null, to = 'housesitter', now = false, op = null, delivery = null } = {}) {
       if (typeof text !== 'string' || !text) throw invalid('peer send: a message needs some text');
-      const ts = clock();
-      text = drillText(text, drillLabel(dir, ts));
-      const id = crypto.randomBytes(4).toString('hex');
+      const ts = delivery?.at ?? clock();
+      text = drillText(text, delivery ? delivery.drill : drillLabel(dir, ts));
+      const id = delivery?.id ?? crypto.randomBytes(4).toString('hex');
       if (op != null) {
         if (!PEER_OPS.includes(op)) throw invalid(`peer send: --op is one of ${PEER_OPS.join(', ')}`);
         if (!signer) throw invalid('peer send: --op needs this Mac\'s signing key; run housesitter adopt (or peer authorize) first');

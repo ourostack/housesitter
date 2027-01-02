@@ -213,7 +213,7 @@
       "id": "cli:learn-prompt", "group": "sitter-control", "effect": "write",
       "when": "To teach the sitter the password prompt an operator can see on the KVM's own picture, so it types only where a frame matches.",
       "errors": [
-        { "code": "input-invalid", "means": "The lesson was refused: no --i-see-the-field, --grid with --filevault, or --grid without two fractions.", "fix": "Read the message: it says which flag to add, drop or fix." },
+        { "code": "input-invalid", "means": "The lesson was refused: no --i-see-the-field, --grid with --filevault, --grid without two fractions, --switch-to without a login or with fewer than four fractions, or a screen it can't use.", "fix": "Read the message: it says which flag to add, drop or fix." },
         { "code": "action-failed", "means": "The lesson over SSH failed; the message carries the KVM's answer.", "fix": "If it found no password form, get the account's name, the empty field and the hint on the KVM's picture. Otherwise check that the KVM is reachable with housesitter doctor <mac>. Then run it again." }
       ]
     },
@@ -354,6 +354,7 @@
       "id": "cli:watch-kvm", "group": "sitter-control", "effect": "write",
       "when": "To have the Mac check the KVM each minute and hear when either side stops reporting.",
       "errors": [
+        { "code": "action-unavailable", "means": "--install found no KVM address or outbox recorded for this Mac.", "fix": "Run housesitter adopt <mac> to record one, then --install again." },
         { "code": "action-failed", "means": "The job could not start or the KVM could not confirm it stopped.", "fix": "Retry --install if the job could not start. Retry --uninstall when the KVM answers if it missed the stop." }
       ]
     },
@@ -386,6 +387,15 @@
       ]
     },
     {
+      "id": "cli:close-prompt", "group": "sitter-control", "effect": "write",
+      "when": "When a macOS box with one button is stuck on this Mac's screen, there's no KVM to press it with, and you have read it and judged closing it safe.",
+      "errors": [
+        { "code": "needs-why", "means": "close-prompt presses a button on this Mac's screen, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would press." },
+        { "code": "input-invalid", "means": "The prompt's id or its mark is missing.", "fix": "Copy the whole command from close, under prompts.up in housesitter restart-copilot --status --json." },
+        { "code": "action-failed", "means": "The box has changed, has more than one button or no words, this program lacks the Accessibility permission, or somebody is using this Mac. The message says which, and whether it may still be open.", "fix": "Read the prompts again with housesitter restart-copilot --status --json, and decide again." }
+      ]
+    },
+    {
       "id": "cli:build-sweep", "group": "sitter-control", "effect": "write",
       "when": "When disk is tight on an agent Mac: frees build output in idle worktrees no process has open. --dry-run lists it, idle agents' too; --install runs it daily, and every 10 min under the floor.",
       "errors": [
@@ -415,6 +425,14 @@
         { "code": "needs-why", "means": "laptop-arrival acts where other people see it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\", or --dry-run to see what it would do." },
         { "code": "input-invalid", "means": "The config file is missing or malformed.", "fix": "Write ~/.config/housesitter/laptop-arrival.json or pass --config <file>." },
         { "code": "action-failed", "means": "launchctl would not load the agent; the message carries its error.", "fix": "Run it again with --install, or read the log in ~/Library/Logs." }
+      ]
+    },
+    {
+      "id": "cli:strand", "group": "kvm-upkeep", "effect": "write",
+      "when": "To have Housesitter live on a Mac's KVM too, with --from a Mac whose KVM has him, or to move him to ouro-v2 on the one he lives on. --dry-run says which. Run again, it finishes a cut-off move.",
+      "errors": [
+        { "code": "input-invalid", "means": "No Mac was named, the config has none by that name, or it doesn't say which hostname that Mac has.", "fix": "Name a configured Mac, and set its watch.by to what hostname -s prints there." },
+        { "code": "action-failed", "means": "This Mac has no root key or address for the KVM, the KVM didn't answer, or a step there stopped; the message says which.", "fix": "Do what the message says, then run the same command again; it goes on from where it stopped." }
       ]
     }
   ]

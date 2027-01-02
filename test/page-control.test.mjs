@@ -77,6 +77,9 @@ test('the sample says how long ago the app asked for its Macs, for a UI test tha
 });
 
 test('the sample houses and the other KVM answer the app', async (t) => {
+  const memoryPage = http.createServer();
+  await new Promise((done) => memoryPage.listen(4188, '127.0.0.1', done));
+  t.after(() => memoryPage.close());
   const port = http.createServer();
   await new Promise((done) => port.listen(0, '127.0.0.1', done));
   const number = port.address().port;
@@ -98,6 +101,8 @@ test('the sample houses and the other KVM answer the app', async (t) => {
   assert.ok('action' in other.macs[0]);
   const guest = await read('http://127.0.0.1:4187/api/macs');
   assert.ok(!('action' in guest.macs[0]));
+  const emptyHouse = await read('http://127.0.0.1:4193/api/macs');
+  assert.equal(emptyHouse.macs.filter((m) => m.word === 'No Mac yet').length, 1);
   const main = await read(`${url}/api/macs`);
   const garage = main.macs.find((m) => m.name === 'Garage mini');
   const seen = await read(new URL('/api/macs', garage.page));
@@ -223,7 +228,8 @@ test('ordinary check-ins label the matching windows, not another Mac with a simi
       return fetch(page.url + pathname, { ...opts, headers: { 'x-forwarded-host': hostname, 'x-forwarded-for': `100.64.0.${i + 1}` } });
     };
     const rec = record({ fleet: { agent }, hostname: `${names[i]}.local`, run, freeGb: 200 });
-    const answers = await checkIn(rec, await heardFrom(kvms, { fetchFn }), { fetchFn });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-window-mac-'));
+    const answers = await checkIn(rec, await heardFrom(kvms, { fetchFn }), { fetchFn, home });
     assert.ok(answers.every((a) => a.ok));
   }
   for (const [i, page] of pages.entries()) {
