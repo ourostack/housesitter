@@ -54,7 +54,7 @@ function look(top, { since, until, moved = false, sockets = true, bare = false }
     let st; try { st = fs.lstatSync(p); } catch { return { why: 'it could not be read' }; }
     device ??= st.dev;
     if (st.dev !== device) return { why: 'another disk is mounted in it' };
-    if (me != null && st.uid !== me) return { why: 'another user owns part of it' };
+    if (me != null && st.uid !== me) return { why: p === top ? NOT_OURS : 'another user owns part of it' };
     if (p !== top && PROTECTED.test(path.basename(p))) return { why: 'it holds AgentBundles or a vault' };
     if (Math.max(st.mtimeMs, moved && p === top ? 0 : st.ctimeMs) >= since) return { why: 'it changed within 24 h' };
     bytes += st.blocks * 512;
@@ -76,6 +76,7 @@ function sizeHints(roots, until, previous) {
   const stamp = (dir) => { const s = fs.lstatSync(dir); return [s.dev, s.ino, s.mtimeMs, s.ctimeMs].join(':'); };
   const listingKey = (snapshot) => createHash('sha256').update(snapshot).digest('hex');
   const known = new Set(roots), continuing = Array.isArray(previous?.queue) && previous.queue.length && Array.isArray(previous.roots) && Array.isArray(previous.found);
+  const me = process.getuid?.();
   const all = continuing ? previous.roots.filter((d) => known.has(d)) : [], index = new Map(all.map((d, i) => [d, i]));
   const retained = ([i]) => index.has(previous.roots[i]), remap = (i) => index.get(previous.roots[i]);
   const found = new Map(continuing ? previous.found.filter(retained).map(([i, h]) => [remap(i), { ...h, checkouts: [...h.checkouts] }]) : []);
@@ -83,7 +84,9 @@ function sizeHints(roots, until, previous) {
   for (const dir of roots) if (!index.has(dir)) { const i = all.push(dir) - 1; index.set(dir, i); queue.push([i, '']); }
   let at = 0;
   for (; at < queue.length && Date.now() <= until; at++) {
-    const [i, rel, after, savedListing, counted = 0, savedStamp] = queue[at], dir = path.join(all[i], rel), hint = found.get(i) || { bytes: 0, checkouts: [] };
+    const [i, rel, after, savedListing, counted = 0, savedStamp] = queue[at], dir = path.join(all[i], rel);
+    if (!rel && me != null) { try { if (fs.lstatSync(dir).uid !== me) continue; } catch { /* the read below says so */ } }
+    const hint = found.get(i) || { bytes: 0, checkouts: [] };
     found.set(i, hint);
     let names, beforeStamp = null;
     try {
@@ -166,7 +169,7 @@ function hiddenWork({ dir, gitDir, own }, git) {
   if (has(gitDir, 'modules') || entries.split('\0').some((l) => l.startsWith('160000 '))) return 'a git checkout in it has submodules'; // git says nothing about files in one that isn't checked out
   // "Pushed" is git's own note of a remote. One on this Mac may be gone, or be in the same folder.
   const urls = git(dir, ['config', '--get-regexp', '^remote\\..*\\.url$']), top = ask('rev-parse', '--show-toplevel');
-  if (urls.status > 1 || top == null) return 'a git checkout in it could not be read';
+  if (![0, 1].includes(urls.status) || top == null) return 'a git checkout in it could not be read';
   if (urls.stdout.split('\n').filter(Boolean).some((l) => !/^(?!file:)[\w+.-]+:\/\/|^[^/\s]+:(?!\/\/)/.test(l.slice(l.indexOf(' ') + 1)))) return 'a git checkout in it has a remote that is a folder on this Mac';
   if (top.replace(/\n$/, '') !== fs.realpathSync(dir)) return 'a git checkout in it keeps its files somewhere else';
   if (refs) return 'a git checkout in it has a tag or other ref that is not on a remote branch';
@@ -222,6 +225,7 @@ export function inTurn(list, next, key = (x) => x) {
 
 export const NO_TIME = 'there was no time left to check it';
 export const SMALL = 'it would free less than 1 MiB';
+export const NOT_OURS = 'another user owns it';
 const BATCH = 500; // folders judged before the processes and open files are listed for them all at once: a list for each takes seconds
 const GROUP = 20; // of those, how many are set aside, checked once more and removed together
 
@@ -315,10 +319,12 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       stay(dir, 'a file in it is locked against changes, or it took too long to look for one');
       return false;
     });
+    deps.setAside?.(loose.map((c) => c.dir));
     for (const c of loose) {
       try { if (fs.existsSync(c.dir + ASIDE)) throw new Error('that name is taken'); fs.renameSync(c.dir, c.dir + ASIDE); moved.push(c); } catch (e) { stay(c.dir, `it could not be set aside and copied (${e.code || e.message})`); }
     }
     if (!moved.length) return null;
+    deps.endBy?.(Infinity); // each command still has a limit of its own
     const used = uses();
     for (const c of moved) {
       const { dir, small, big } = c, aside = dir + ASIDE, emptying = dir + EMPTYING;
@@ -341,6 +347,8 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
       } catch (e) { stay(dir, `part of it could not be removed (${e.code || e.message}); the rest is at ${emptying}${c.saved ? `, and ${c.saved} says what it held` : ''}`); continue; }
       gone(c);
     }
+    deps.setAside?.([]);
+    deps.endBy?.(until);
     return used;
   };
   // Folders with no files in them have nothing to copy, and `rmdir` never takes one that got a file meanwhile. A tool can leave a hundred
@@ -391,6 +399,7 @@ export function sweepIdleScratch({ deps, now, quiet, dry, held, keep, out, until
   // Listing them can take longer than the time there is, on every run: it gets half as much again after that, or no folder would have its turn.
   const given = until - Date.now(), all = folders();
   until = Math.max(until, Date.now() + given / 2);
+  deps.endBy?.(until);
   const aside = all.filter((d) => d.endsWith(ASIDE) && !fs.existsSync(d.slice(0, -ASIDE.length))), begun = all.filter((d) => d.endsWith(EMPTYING)), others = all.filter((d) => !aside.includes(d) && !begun.includes(d));
   for (const d of aside) {
     const own = d.slice(0, -ASIDE.length);

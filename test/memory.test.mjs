@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { keepWatching, look, memoryProblems, memoryUsers, reading, realDeps, stopWatching, tellAgent, WATCH, watch } from '../src/memory.mjs';
+import { pressClose, readPicture, readState, target } from '../src/memory-box-kvm.mjs';
+import { keepWatching, look, lookAtBoxes, lookAtTable, memoryProblems, memoryUsers, QUIET, reading, realDeps, SPEAK, stopWatching, tableOf, tellAgent, WATCH, watch, watchThisMac } from '../src/memory.mjs';
+import { imageSize } from '../src/keys.mjs';
+import { SCREEN } from '../src/prompts.mjs';
 import { installAgent } from '../src/recovery.mjs';
 import { memoryReport } from './fixtures/memory-report.mjs';
 
@@ -14,7 +17,7 @@ const MIN = 60000, T0 = Date.parse('2026-12-27T17:00:00Z');
 
 // A Mac whose apps have a turn at every reading, unless they are paused or idle.
 function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks = false } = {}) {
-  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, looks: 0, ok: true, spent: 0, slow: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
+  const m = { apps: {}, short, boxes, memoryBox, close, unmarks, sent: [], woken: [], closing: 0, letting: 0, held: null, looks: 0, ok: true, spent: 0, slow: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-memory-')) };
   const read = () => Object.entries(m.apps).map(([app, a]) => { if (!a.paused && !a.idle) a.turns += 9; if (a.late) { a.late -= 1; a.turns += 1; } return { app, pid: a.pid, started: a.started ?? '1.0', turns: a.turns, traced: !!a.traced, stopped: !!a.paused && !a.kernel, mark: !!(a.mark || (a.paused && a.kernel)) }; });
   const deps = {
     short: async () => m.short,
@@ -22,10 +25,12 @@ function mac({ short = true, boxes = [], memoryBox = false, close = {}, unmarks 
     carryOn: (pid) => { m.woken.push(pid); for (const a of Object.values(m.apps)) if (a.pid === pid && !a.stuck) a.paused = false; },
     memoryBox: async () => m.memoryBox,
     unmark: async () => { m.spent += m.slow; if (m.unmarks) for (const a of Object.values(m.apps)) a.mark = false; return m.unmarks; },
+    letGo: async () => { m.letting += 1; return m.held; },
     clock: () => m.spent,
     pause: async (ms) => { m.waited = (m.waited ?? 0) + ms; m.spent += ms; },
     close: async (id) => { m.closing += 1; m.spent += m.slow; if (m.close && !m.close.no && !m.refuses?.()) m.boxes = m.boxes.filter((b) => b !== id); return m.close; },
   };
+  m.deps = deps;
   m.look = async (min, o = {}) => {
     const now = T0 + min * MIN;
     m.looks = 0;
@@ -175,6 +180,388 @@ test('any other box of the login window stays open, and the agent hears once aft
   assert.equal(m.sent.length, 1);
   assert.match(m.sent[0], /may be the Force Quit window, opened by a person, so it was left open/);
   assert.deepEqual([m.closing, m.boxes, await m.page(90)], [0, [8], '']);
+});
+
+const OPTED = { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: true } };
+// Nothing here may use Accessibility, and the KVM's press does what `press` says.
+function kvmMac(press = (m) => { m.boxes = []; return {}; }, more = {}) {
+  const m = mac({ short: false, boxes: [7], memoryBox: true, close: null, ...more });
+  m.apps = { Orca: { pid: 3, turns: 5 }, Messages: { pid: 1, turns: 5 } };
+  m.asked = [];
+  m.deps.closeWithKvm = async (...a) => { m.asked.push(a); return press(m); };
+  m.saved = () => JSON.parse(fs.readFileSync(path.join(m.state, 'memory.json'), 'utf8'));
+  return m;
+}
+
+test('the KVM closes the memory box only on a Mac whose setting is exactly true, that has a KVM, and where Accessibility is missing', async () => {
+  for (const value of [undefined, false, 'true', 1, {}]) {
+    const m = kvmMac();
+    await m.look(0, { kvm: 'fictional', mac: { memory_dialog_close_via_kvm: value } });
+    assert.deepEqual([m.asked, m.boxes], [[], [7]]);
+    assert.match(m.sent[0], /Accessibility/);
+  }
+  const on = kvmMac();
+  await on.look(0, OPTED);
+  assert.deepEqual([on.asked, on.boxes], [[['fictional', 7]], []]);
+  assert.match(on.sent[0], /Housesitter closed it\. It used the KVM's mouse\. Orca and Messages still ran after it\.\n/);
+  const none = kvmMac();
+  await none.look(0, { ...OPTED, kvm: null });
+  assert.deepEqual(none.asked, []);
+  assert.match(none.saved().boxes[0].why, /no KVM in the config/);
+  for (const close of [{}, { lost: true }, { no: 'it has no close button' }]) {
+    const m = kvmMac(undefined, { close });
+    await m.look(0, OPTED);
+    assert.deepEqual(m.asked, [], 'whatever Accessibility answered, it was there');
+  }
+  const other = kvmMac(undefined, { memoryBox: false });
+  for (const min of [0, 5]) await other.look(min, OPTED);
+  assert.deepEqual(other.asked, [], "a person's Force Quit window");
+});
+
+test('a press through the KVM counts only once the box is gone; a refusal and a doubtful press are written down and not repeated at once', async () => {
+  const stays = kvmMac(() => ({}));
+  await stays.look(0, OPTED);
+  assert.match(stays.sent[0], /left it open: its close button was pressed, but it was not seen to go/);
+  assert.equal(stays.saved().closed, undefined);
+  for (const said of [{ no: 'a window of Orca covers its close button; no KVM input was sent' }, { why: "the KVM's mouse button may still be down" }]) {
+    const m = kvmMac(() => said, { unmarks: true });
+    await m.look(0, OPTED); await m.look(1, OPTED);
+    assert.equal(m.asked.length, 1);
+    assert.ok(m.saved().boxes[0].why.startsWith(said.no ?? said.why));
+    assert.ok(m.sent[0].includes(said.no ?? said.why));
+  }
+  const twice = kvmMac((m) => (m.asked.length > 1 ? { no: 'it moved; no KVM input was sent' } : {}), { unmarks: true });
+  await twice.look(0, OPTED);
+  assert.match(twice.saved().boxes[0].why, /^its close button was pressed.*not pressed again: it moved/);
+  const doubtful = kvmMac((m) => { m.boxes = []; return { why: 'the program gave no answer' }; });
+  await doubtful.look(0, OPTED);
+  assert.match(doubtful.sent[0], /It is gone, and Housesitter may have closed it: the program gave no answer\./);
+  const unseen = kvmMac((m) => { m.boxes = []; m.fails = m.looks + 1; return {}; });
+  await unseen.look(0, OPTED);
+  assert.equal(unseen.saved().closed, undefined, 'the look after the press failed');
+  const byHand = kvmMac((m) => { m.boxes = []; return { no: 'it is no longer among the windows; no KVM input was sent' }; });
+  await byHand.look(0, OPTED);
+  assert.deepEqual([byHand.sent, byHand.saved().closed], [[], undefined], 'somebody else closed it');
+});
+
+test('after an Accessibility press whose answer was lost, the KVM does not press, and the box is not called closed for certain', async () => {
+  const answers = (...list) => { const m = kvmMac(undefined, { unmarks: true }); m.deps.close = async () => { m.closing += 1; return list.shift()(m); }; return m; };
+  const m = answers(() => ({ lost: true }), () => null);
+  await m.look(0, OPTED);
+  assert.deepEqual([m.closing, m.asked], [2, []]);
+  assert.match(m.saved().boxes[0].why, /^its close button may have been pressed, .*not pressed again: whether that press arrived is not known, so the KVM was not used/);
+  const gone = answers(() => ({ lost: true }), (x) => { x.boxes = []; return { no: 'it is not there' }; });
+  await gone.look(0, OPTED);
+  assert.match(gone.sent[0], /It is gone, and Housesitter may have closed it: the script that presses its close button gave no answer\./);
+});
+
+test('an app that ended after a press through the KVM is told of, whether the box went or not, and nothing says that no app was quit', async () => {
+  for (const gone of [true, false]) {
+    const m = kvmMac((x) => { if (gone) x.boxes = []; delete x.apps.Orca; x.apps.Messages = { pid: 9, started: '2.0', turns: 1 }; return {}; }, { unmarks: true });
+    await m.look(0, OPTED);
+    assert.deepEqual([m.saved().closed, m.saved().kvm.ended, m.asked.length], [undefined, ['Orca', 'Messages'], 1]);
+    assert.match(m.sent[0], gone ? /Orca and Messages ended after Housesitter began to press .* That box is gone\./ : /Orca and Messages ended after Housesitter began to press .* That box is still open, and/);
+    assert.doesNotMatch(m.sent[0], /quit no app|Housesitter closed it/);
+    assert.match(m.sent[0], /it is not known whether they ended before that press reached this Mac\./, 'they may have ended during the attempt, before the press');
+    assert.match(await m.page(0), /Orca and Messages ended after Housesitter began to press .*its agent has been asked/);
+    assert.doesNotMatch(await m.page(0), /no app was quit/);
+    if (gone) continue;
+    await m.look(6, OPTED);
+    assert.equal(m.asked.length, 1, 'that box is not pressed through the KVM again');
+    assert.match(m.saved().boxes[0].why, /^Orca and Messages ended after the last press/);
+  }
+});
+
+test('an app that ends a moment after the press is noticed too', async () => {
+  const m = kvmMac((x) => { x.boxes = []; const pause = x.deps.pause; x.deps.pause = async (ms) => { delete x.apps.Orca; return pause(ms); }; return {}; });
+  await m.look(0, OPTED);
+  assert.match(m.sent[0], /Orca ended after/);
+});
+
+test('after a press through the KVM, "no app was quit" is said of nothing but the apps that were read', async () => {
+  const m = kvmMac();
+  await m.look(0, OPTED);
+  assert.ok(m.saved().closed);
+  assert.doesNotMatch(m.sent[0], /quit no app/);
+  assert.match(await m.page(0), /ran out of memory at .*; Orca and Messages still ran after it/);
+  const none = kvmMac(); none.apps = {};
+  await none.look(0, OPTED);
+  assert.match(await none.page(0), /None of Orca, .* ran before it/);
+  const unread = kvmMac();
+  unread.fails = 2;
+  await unread.look(0, OPTED);
+  assert.deepEqual([unread.asked, unread.boxes], [[], [7]], 'without a reading of the apps before it, no press');
+});
+
+test('a press whose outcome could not be read is judged at the next look, and until then the page says so', async () => {
+  for (const ends of [true, false]) {
+    const m = kvmMac((x) => { x.boxes = []; x.fails = x.looks + 1; if (ends) delete x.apps.Orca; return {}; });
+    await m.look(0, OPTED);
+    m.fails = null;
+    assert.match(await m.page(0), /whether the apps still run is not known yet/);
+    assert.doesNotMatch(m.sent.join(), /quit no app/);
+    await m.look(1, OPTED);
+    assert.deepEqual(m.saved().kvm.ended, ends ? ['Orca'] : []);
+    assert.doesNotMatch(await m.page(1), /not known yet|no app was quit/);
+    if (ends) assert.match(await m.page(1), /Orca ended after/);
+  }
+  const unread = kvmMac((x) => { x.fails = x.looks + 1; return {}; }, { unmarks: true });
+  await unread.look(0, OPTED);
+  assert.equal(unread.asked.length, 1, 'no second press before the first is judged');
+  const twice = kvmMac((x) => { if (x.asked.length === 1) return {}; x.boxes = []; delete x.apps.Orca; return { no: 'it is no longer among the windows' }; }, { unmarks: true });
+  await twice.look(0, OPTED);
+  assert.match(twice.sent[0], /Orca ended after/, 'the first press closed it late');
+});
+
+// The same Mac as a job that is started again finds it.
+const again = (m) => { const n = kvmMac(); fs.cpSync(m.state, n.state, { recursive: true }); return Object.assign(n, { apps: m.apps, boxes: m.boxes, held: m.held, sent: m.sent, asked: m.asked }); };
+const STILL_CAN = 'the press has not reached this Mac, and still can';
+
+test('the outcome of a press that can still land is not final: what a late one ended or closed is told once, also after a restart', async () => {
+  for (const restarted of [false, true]) for (const gone of [false, true]) for (const ends of [false, true]) {
+    let m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await m.look(0, OPTED);
+    m.held = STILL_CAN;
+    await m.look(1, OPTED);
+    await m.look(6, OPTED);
+    assert.equal(m.asked.length, 1, 'no other press while it can land');
+    assert.deepEqual(m.saved().kvm.ended, []);
+    assert.match(await m.page(6), /whether the apps still run is not known yet/);
+    if (restarted) m = again(m);
+    m.held = null;
+    if (gone) m.boxes = [];
+    // It lands as the look lets go of it, and the app ends a moment later.
+    if (ends) { const { pause } = m.deps; m.deps.pause = async (ms) => { delete m.apps.Orca; return pause(ms); }; }
+    const before = m.sent.length;
+    for (const min of [7, 8]) await m.look(min, OPTED);
+    const page = await m.page(8);
+    assert.equal(page.match(/Orca ended after/g)?.length ?? 0, ends ? 1 : 0);
+    assert.doesNotMatch(page, /not known yet|no app was quit/);
+    if (gone && !ends) assert.match(page, /Orca and Messages still ran after it/);
+    await m.look(12, OPTED); // messages are at least five minutes apart
+    const said = m.sent.slice(before).join('\n');
+    assert.equal(said.match(/Orca ended after/g)?.length ?? 0, ends ? 1 : 0);
+    assert.equal(said.match(/It is gone, and Housesitter may have closed it/g)?.length ?? 0, gone && !ends ? 1 : 0);
+    assert.equal(m.asked.length, gone || ends ? 1 : 2, 'pressed again only once the first is over and did no harm');
+  }
+});
+
+test('what happens while macOS shows that the press has not arrived is not put down to it', async () => {
+  for (const what of ['app', 'box']) {
+    const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await m.look(0, OPTED);
+    m.held = STILL_CAN;
+    await m.look(1, OPTED);
+    if (what === 'app') delete m.apps.Orca; else m.boxes = [];
+    for (const min of [3, 4]) await m.look(min, OPTED);
+    assert.doesNotMatch(await m.page(4), /ended after|still ran/);
+    m.held = null; // it lands, and does no harm
+    for (const min of [5, 12]) await m.look(min, OPTED);
+    assert.doesNotMatch(m.sent.join() + await m.page(12), /ended after|may have closed it|still ran/);
+    assert.equal(m.asked.length > 1, what === 'app', 'an open box is not barred');
+  }
+});
+
+test('a press that may or may not have arrived: the message says so, never both that an app ran and that it ended, and only for ten minutes', async () => {
+  const LOST = 'letting go failed: timeout';
+  const m = kvmMac(() => ({ why: LOST }));
+  await m.look(0, OPTED);
+  m.held = LOST;
+  m.boxes = [];
+  await m.look(1, OPTED);
+  assert.match(m.saved().events.find((e) => e.key === 'closed').line, /may have closed it/);
+  assert.doesNotMatch(await m.page(1), /still ran/);
+  delete m.apps.Orca;
+  for (const min of [2, 8]) await m.look(min, OPTED);
+  const said = m.sent.slice(1).join();
+  assert.match(said, /Orca ended after .* it is not known whether that press reached this Mac\./);
+  assert.doesNotMatch(said, /still ran|may have closed it/);
+  assert.match(await m.page(8), /Orca ended after .*it is not known whether that press reached this Mac/);
+  m.held = null;
+  await m.look(9, OPTED);
+  assert.match(await m.page(9), /Orca ended after .*it is not known whether it ended before that press reached this Mac/, 'macOS has counted it, but maybe only after Orca ended');
+
+  const away = kvmMac(() => ({ why: LOST }));
+  await away.look(0, OPTED);
+  away.held = LOST;
+  for (const min of [1, 11]) await away.look(min, OPTED);
+  away.apps.Orca = { pid: 30, started: '2.0', turns: 5 };
+  await away.look(24 * 60, OPTED);
+  assert.equal(away.asked.length, 1, 'no other press before the button is let go');
+  away.held = null;
+  away.deps.closeWithKvm = async () => ({ no: 'not now' });
+  await away.look(24 * 60 + 1, OPTED);
+  assert.deepEqual(away.saved().kvm.ended, []);
+  assert.doesNotMatch(away.sent.join(), /ended after/);
+});
+
+test('an app that ended around the time a late press landed is named with that doubt, whichever look missed it', async () => {
+  for (const when of ['before', 'unread', 'between']) {
+    const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await m.look(0, OPTED);
+    m.held = STILL_CAN;
+    await m.look(1, OPTED);
+    if (when !== 'between') delete m.apps.Orca;
+    const { look: read } = m.deps;
+    if (when === 'unread') m.deps.look = async (s) => { if (s === 1) throw new Error('too busy'); return read(s); };
+    await m.look(2, OPTED);
+    m.deps.look = read;
+    delete m.apps.Orca;
+    m.held = null;
+    for (const min of [3, 8]) await m.look(min, OPTED);
+    for (const text of [m.sent.join(), await m.page(8)]) {
+      assert.match(text, /Orca ended after/);
+      assert.match(text, /it is not known whether it ended before that press reached this Mac/i);
+    }
+  }
+});
+
+test('what a press did is said to be unknown when it was read too late, and that box is not pressed again', async () => {
+  const m = kvmMac((x) => { x.fails = x.looks + 1; return {}; }, { unmarks: true });
+  await m.look(0, OPTED);
+  m.fails = null;
+  delete m.apps.Orca;
+  for (const min of [12, 18]) await m.look(min, OPTED);
+  assert.equal(m.asked.length, 1);
+  const said = m.sent.join();
+  assert.match(said, /what that did could not be read in time\. Orca has ended since, which can have another cause\. That box is still open/);
+  assert.doesNotMatch(said, /Orca ended after/);
+  assert.match(await m.page(18), /what that did could not be read in time/);
+
+  for (const counted of [true, false]) { // it was read before it landed, but not since; or the Mac slept before macOS could count it
+    const late = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+    await late.look(0, OPTED);
+    late.held = STILL_CAN;
+    await late.look(1, OPTED);
+    late.held = null;
+    delete late.apps.Orca;
+    const { look: read } = late.deps;
+    late.deps.look = async (s) => { if (s === 1) throw new Error('too busy'); return read(s); };
+    if (counted) await late.look(2, OPTED);
+    late.deps.look = read;
+    for (const min of [12, 18]) await late.look(min, OPTED);
+    assert.equal(late.asked.length, 1);
+    assert.match(late.sent.join(), counted ? /Housesitter pressed .*could not be read in time\. Orca has ended since/ : /Housesitter may have pressed .*could not be read in time\. Orca has ended since/);
+  }
+});
+
+test('the watcher of a job that is listed as off looks at nothing but a press that is not over', async () => {
+  const looks = async (listed, press) => {
+    const m = kvmMac(() => ({ why: STILL_CAN })), did = { short: 0, table: 0 };
+    if (press) await m.look(0, OPTED);
+    m.letting = m.closing = 0;
+    const { short } = m.deps;
+    Object.assign(m.deps, { short: () => { did.short += 1; return short(); }, table: async () => { did.table += 1; return { used: 1, limit: 10 }; } });
+    await watchThisMac(m.state, { config: () => ({ launchd_disabled: listed ? [WATCH] : [], macs: {} }), deps: m.deps, tell: () => {}, turns: 1, sleep: async () => {} });
+    return [did.short, did.table, m.letting, m.closing];
+  };
+  assert.deepEqual(await looks(true, true), [0, 0, 1, 0]);
+  assert.deepEqual(await looks(true, false), [0, 0, 0, 0]);
+  assert.deepEqual(await looks(false, false), [1, 1, 1, 1]);
+});
+
+test('a look that fails as a late press lands leaves its outcome open', async () => {
+  const m = kvmMac(() => ({ why: STILL_CAN }), { unmarks: true });
+  await m.look(0, OPTED);
+  delete m.apps.Orca;
+  const { look: read } = m.deps;
+  m.deps.look = async (s) => { if (s === 1) throw new Error('too busy'); return read(s); };
+  await m.look(6, OPTED);
+  assert.deepEqual([m.saved().kvm.ended, m.asked.length], [[], 1]);
+  m.deps.look = read;
+  await m.look(7, OPTED);
+  assert.deepEqual(m.saved().kvm.ended, ['Orca']);
+});
+
+test('after a press through the KVM, a box that Accessibility closes later is not said to have cost no app', async () => {
+  const m = kvmMac(() => ({}), { unmarks: true });
+  await m.look(0, OPTED);
+  m.close = {};
+  await m.look(6, OPTED);
+  assert.deepEqual([m.boxes, m.saved().closedWith], [[], null]);
+  assert.match(await m.page(6), /ran out of memory at .*; macOS's box about it is gone/);
+  assert.doesNotMatch(await m.page(6) + m.sent.join(), /no app was quit|quit no app/);
+});
+
+test('a job that is switched off sees an earlier press through, and otherwise does nothing', async () => {
+  const m = kvmMac(() => ({ why: STILL_CAN })), off = () => lookAtBoxes({ state: m.state, deps: m.deps, now: T0 + MIN, kvm: 'fictional', mac: OPTED.mac, off: true });
+  assert.deepEqual([await off(), m.letting, m.looks, fs.existsSync(path.join(m.state, 'memory.json'))], [{ tell: false }, 0, 0, false]);
+  await m.look(0, OPTED);
+  m.held = STILL_CAN;
+  await off();
+  assert.ok(m.saved().held);
+  m.held = null;
+  delete m.apps.Orca;
+  await off();
+  assert.deepEqual([m.saved().held, m.saved().kvm.ended, m.letting, m.asked.length, m.closing], [undefined, ['Orca'], 3, 1, 1]);
+  await off();
+  assert.equal(m.letting, 3, 'it is over');
+
+  const long = kvmMac(() => ({ why: STILL_CAN })), at = (min) => lookAtBoxes({ state: long.state, deps: long.deps, now: T0 + min * MIN, kvm: 'fictional', off: true });
+  await long.look(0, OPTED);
+  long.held = 'letting go failed: timeout';
+  for (let min = 1; min <= 121; min += 30) await at(min);
+  assert.match(await long.page(121), /mouse button may be down, or go down late: letting go failed/, 'the page says it for as long as it is so');
+  long.held = null;
+  await at(122);
+  assert.equal(await long.page(122), '');
+});
+
+test('a job started again during an attempt waits its five minutes, and still judges the press', async () => {
+  const m = kvmMac();
+  let end, started;
+  const going = new Promise((r) => { started = r; });
+  m.deps.closeWithKvm = (...a) => { m.asked.push(a); started(); return new Promise((r) => { end = r; }); };
+  const first = m.look(0, OPTED);
+  await going;
+  const again = kvmMac();
+  fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(again.state, 'memory.json')); // as the new job finds it
+  delete again.apps.Orca;
+  await again.look(4, OPTED);
+  assert.deepEqual(again.asked, []);
+  assert.match(again.sent[0], /Orca ended after Housesitter began to press/);
+  const quiet = kvmMac();
+  fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(quiet.state, 'memory.json'));
+  quiet.held = STILL_CAN; // the last attempt had pressed
+  await quiet.look(1, OPTED);
+  assert.ok(quiet.saved().kvm.late, 'too early to judge');
+  quiet.held = null;
+  await quiet.look(6, OPTED);
+  assert.equal(quiet.asked.length, 1);
+  for (const pressed of [true, false]) {
+    const open = kvmMac(() => ({ no: 'a window covers it' }));
+    fs.copyFileSync(path.join(m.state, 'memory.json'), path.join(open.state, 'memory.json'));
+    open.held = pressed ? STILL_CAN : null;
+    for (const min of [1, 4]) await open.look(min, OPTED);
+    assert.deepEqual([open.asked, open.sent.join().match(/left it open/)], [[], null], 'no reason is known yet');
+    if (pressed) await open.look(6, OPTED); // a new try is refused, which is a reason
+    open.held = null;
+    for (const min of [7, 12]) await open.look(min, OPTED);
+    assert.equal(open.sent.join().match(pressed ? /left it open: the last press through the KVM is not over/g : /left it open: a window covers it/g)?.length, 1);
+    assert.doesNotMatch(open.sent.join(), /undefined/);
+  }
+  end({ no: 'over' });
+  await first;
+  assert.equal(m.saved().kvm, undefined, 'nothing was pressed');
+});
+
+test('while a press through the KVM is not over, every look lets go first: with the box gone, the setting off, and after a restart', async () => {
+  const m = kvmMac();
+  Object.assign(m, { boxes: [], held: 'letting go failed: timeout' });
+  for (const min of [0, 1]) await m.look(min, { kvm: 'fictional', mac: {} });
+  assert.deepEqual([m.letting, m.asked, m.sent.length], [2, [], 1]);
+  assert.match(m.sent[0], /mouse button of this Mac's KVM may be down, or go down late: letting go failed: timeout\..*more than 10 minutes after it was sent is no longer watched for/);
+  assert.match(await m.page(1), /mouse button may be down, or go down late.*its agent has been asked/);
+  await m.look(2 * 24 * 60, { kvm: 'fictional', mac: {} });
+  assert.equal(m.sent.length, 1, 'told once');
+  m.held = null;
+  await m.look(2 * 24 * 60 + 1, { kvm: 'fictional', mac: {} });
+  assert.deepEqual([m.saved().held, await m.page(2 * 24 * 60 + 1)], [undefined, '']);
+  const order = kvmMac(), did = [];
+  order.deps.letGo = async (kvm) => { did.push(`let go ${kvm}`); return null; };
+  order.deps.closeWithKvm = async () => { did.push('press'); return {}; };
+  await order.look(0, OPTED);
+  assert.deepEqual(did, ['let go fictional', 'press']);
 });
 
 test('a box that the log gives no answer about is asked about again, also after the agent has heard of it', async () => {
@@ -368,6 +755,90 @@ test('the job goes only with the last of the jobs that add it', async () => {
   fs.rmSync(file('heartbeat'));
   await stop();
   assert.deepEqual(gone, [WATCH]);
+  for (const [answer, said] of [[null, []], ['letting go failed: timeout', [/letting go failed: timeout\..*one click through the KVM lets go/]]]) {
+    const lines = [];
+    fs.writeFileSync(file(WATCH), '');
+    await stopWatching({ keepers: [], home, uninstall: async () => ({ ok: true }), letGo: async () => answer, say: (l) => lines.push(l) });
+    assert.equal(lines.length, said.length);
+    said.forEach((re, i) => assert.match(lines[i], re));
+  }
+});
+
+// A Mac whose table of compressed memory has 1000 segments. A share is what is in use; null: sysctl fails; an object: what it gave.
+function table() {
+  const f = { sent: [], state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-table-')), st: { boxes: [], events: [], paused: {}, marked: {} } };
+  const users = async () => [{ name: 'node', gb: 12.34 }, { name: 'Google Chrome', gb: 3 }];
+  const deps = { clock: () => 0, table: async () => { if (f.share === null) throw new Error('sysctl failed'); return typeof f.share === 'object' ? f.share : { used: Math.round(f.share * 1000), limit: 1000 }; } };
+  f.look = async (min, share) => {
+    const now = T0 + min * MIN;
+    f.share = share;
+    if (f.st) f.st.at = new Date(now).toISOString(); // as the apps' own look does
+    if ((await lookAtTable({ state: f.state, now, deps, ...(f.st ? { st: f.st } : {}) })).tell) await tellAgent({ state: f.state, name: 'mini', now, users, tell: async (t) => { f.sent.push(t); return { ok: true }; } });
+  };
+  f.page = async (min) => (await memoryProblems(f.state, T0 + min * MIN, users)).join('; ');
+  f.readings = () => fs.readFileSync(tableOf(f.state), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  return f;
+}
+
+test('each look writes down how full the table of compressed memory is, and two days of it can be read back', async () => {
+  const f = table();
+  for (let min = 0; min <= 3 * 24 * 60; min += 10) await f.look(min, min === 600 * 6 ? null : 0.07 + (min % 300) / 1000);
+  const said = f.readings(), last = Date.parse(said.at(-1).at);
+  assert.equal(said.length, 2 * 24 * 6 + 1);
+  assert.equal(last - Date.parse(said[0].at), 48 * 60 * MIN);
+  assert.deepEqual(said.at(-1), { at: new Date(T0 + 3 * 24 * 60 * MIN).toISOString().replace('.000', ''), used: 190, limit: 1000 });
+  assert.deepEqual(said.filter((r) => r.unread).map((r) => r.at), [new Date(T0 + 3600 * MIN).toISOString().replace('.000', '')]);
+  assert.deepEqual([f.sent, await f.page(3 * 24 * 60)], [[], '']);
+});
+
+test('the agent hears once as the table fills, with the programs that hold the most memory, and not while it stays low', async () => {
+  const f = table();
+  for (const [min, share] of [[0, 0.07], [1, 0.2], [2, 0.35], [3, 0.4], [4, 0.49]]) await f.look(min, share);
+  assert.deepEqual([f.sent, await f.page(4)], [[], '']);
+  for (const [min, share] of [[5, 0.55], [6, 0.69], [7, SPEAK], [8, 0.8], [70, 0.9], [200, 0.97], [300, 0.99]]) await f.look(min, share);
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0], /^Memory on mini:\n- At \d\d:\d\d macOS's table of compressed memory was 70% full \(700 of 1000 segments\)\. Near 98% macOS stops programs/);
+  assert.match(f.sent[0], /Most memory now: node 12\.3 GB, Google Chrome 3\.0 GB\./);
+  assert.doesNotMatch(f.sent[0], /memory box/, 'there is no box to explain');
+  assert.equal(await f.page(300), "its compressed memory is 99% full (at " + new Date(T0 + 300 * MIN).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) + '); when it is full, macOS stops programs and the Mac can restart; most memory now: node 12.3 GB, Google Chrome 3.0 GB; its agent has been asked to find out why');
+  await f.look(301, QUIET - 0.01);
+  assert.equal(await f.page(301), '');
+});
+
+test('a table that hovers around the point is told once, and again only after it has emptied', async () => {
+  const f = table();
+  for (const [i, share] of [0.69, 0.71, 0.68, 0.72, 0.69, 0.55, 0.73, 0.51, 0.7].entries()) await f.look(i * 30, share);
+  assert.equal(f.sent.length, 1);
+  await f.look(300, 0.45); await f.look(330, 0.75);
+  assert.equal(f.sent.length, 2);
+});
+
+test('a table that cannot be read is written down as unread and changes nothing', async () => {
+  const f = table();
+  for (const [min, share] of [[0, null], [1, { used: 5, limit: 0 }], [2, { used: NaN, limit: NaN }], [3, { used: 1200, limit: 1000 }], [4, { used: 900 }]]) await f.look(min, share);
+  assert.deepEqual([f.sent, await f.page(4)], [[], '']);
+  await f.look(5, 0.75);
+  for (const [min, share] of [[6, null], [7, { used: 0, limit: 0 }], [70, null], [71, 0.75]]) await f.look(min, share);
+  assert.equal(f.sent.length, 1, 'a reading that is missing is not taken for an empty table');
+  assert.deepEqual(f.readings().map((r) => r.unread ? 'unread' : r.used), ['unread', 'unread', 'unread', 'unread', 'unread', 750, 'unread', 'unread', 'unread', 750]);
+});
+
+test('a watcher that starts again does not tell again', async () => {
+  const f = table();
+  await f.look(0, 0.75);
+  f.st = null; // the next look reads what the last one saved, as after a restart
+  for (const [min, share] of [[1, 0.8], [90, 0.85], [200, 0.9]]) await f.look(min, share);
+  assert.equal(f.sent.length, 1);
+});
+
+test('a real Mac says how full its table of compressed memory is without root', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on a Mac' }, async (t) => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-table-real-'));
+  assert.notEqual(process.getuid(), 0);
+  const r = await realDeps().table();
+  t.diagnostic(`segments in use: ${r.used} of ${r.limit}`);
+  assert.ok(Number.isInteger(r.used) && Number.isInteger(r.limit) && r.limit > 0 && r.used >= 0 && r.used <= r.limit, JSON.stringify(r));
+  await lookAtTable({ state, log: (l) => t.diagnostic(l) });
+  assert.deepEqual(Object.keys(fs.readFileSync(tableOf(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l))[0]), ['at', 'used', 'limit']);
 });
 
 // Only on a Mac nobody uses: it pauses stand-in apps, has a debugger hold one, and opens macOS's own memory box and Force Quit window.
@@ -406,6 +877,41 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     execFileSync('/usr/bin/defaults', ['write', 'com.apple.loginwindow', 'DebugShowLowMemoryPanel', '-bool', 'true']);
     await forceQuit();
     if (process.env.SHOTS) execFileSync('/usr/sbin/screencapture', ['-x', path.join(process.env.SHOTS, 'memory-box.png')]);
+    const [memory, ...more] = (await deps.look(0)).boxes;
+    assert.deepEqual(more, []);
+    // The KVM's part, played by this Mac: its picture, and a pointer and a button that act at macOS's lowest level.
+    const input = [], hand = async (...args) => { execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import("CoreGraphics"); function run([x, y, type]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), Number(type), $.CGPointMake(Number(x), Number(y)), 0)); }`, ...args.map(String)]); };
+    let aim, shift = 0;
+    const kvm = {
+      screenshot: async () => { const file = path.join(dir, 'kvm.jpg'); execFileSync('/usr/sbin/screencapture', ['-x', '-C', '-t', 'jpg', file]); const image = fs.readFileSync(file), size = imageSize(image); return { image, ...size, real: size, live: true }; },
+      move: async ({ x, y }) => { aim = [x + shift, y]; input.push('move'); await hand(...aim, 5); },
+      mouse: async () => ({ online: true, busy: false }),
+      button: async ({ down }) => { input.push(down ? 'down' : 'up'); await hand(...aim, down ? 1 : 2); },
+    };
+    let onFile = null;
+    const record = { read: () => onFile, write: (x) => { onFile = x; return x; }, clear: () => { onFile = null; } };
+    const press = async (id) => { input.length = 0; const r = await pressClose({ id, state: readState, kvm, read: readPicture, held: record, allowed: () => true, watched: () => true }); t.diagnostic(`through the stand-in KVM: ${JSON.stringify(r)} ${input}`); return r; };
+    const real = JSON.parse(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `${SCREEN}function run([id]) { const w = [...pids.loginwindow].flatMap((p) => windows(p)).find((x) => idOf(x) === Number(id)), b = get(w, "AXCloseButton"); return JSON.stringify([ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXPosition")))), ObjC.unwrap(ObjC.castRefToObject($.CFCopyDescription(get(b, "AXSize"))))]); }`, String(memory)], { encoding: 'utf8' })).join(' ');
+    const n = (k) => Number(new RegExp(`\\b${k}:([\\d.]+)`).exec(real)?.[1]), s = await readState(memory), at = target(s.windows.find((w) => w.id === memory));
+    t.diagnostic(`macOS has the close button at ${real}, and the KVM would press ${JSON.stringify(at)}`);
+    assert.ok(Math.abs(n('x') + n('w') / 2 - at.x) <= 2 && Math.abs(n('y') + n('h') / 2 - at.y) <= 2, 'the aim is the middle of the close button');
+    shift = 40;
+    assert.match((await press(memory)).no, /pointer was sent to .* pressed nothing/);
+    assert.deepEqual([input, (await deps.look(0)).boxes], [['move'], [memory]]);
+    shift = 0;
+    await hand(at.x, at.y, 5); // where an earlier press would have left it
+    assert.deepEqual(await press(memory), {});
+    assert.equal(onFile, null, 'macOS counted the press, and says that the button is up');
+    await wait(2000);
+    assert.deepEqual([input, (await deps.look(0)).boxes], [['move', 'move', 'down', 'up'], []], 'the KVM closes it');
+    await hand(at.x + 600, at.y, 1);
+    const down = await readState(0);
+    await hand(at.x + 600, at.y, 2);
+    const up = await readState(0);
+    assert.deepEqual([down.down, up.down, up.downs === down.downs && down.downs > s.downs + 1], [true, false, true]);
+    for (const pid of [stopped, held]) process.kill(pid, 0);
+
+    await forceQuit();
     assert.equal((await deps.look(0)).boxes.length, 1);
     await again();
     assert.deepEqual((await deps.look(0)).boxes, []);
@@ -420,6 +926,8 @@ test('on a real Mac', { skip: !process.env.REAL_MEMORY && 'set REAL_MEMORY=1 on 
     await again(); await again(6 * MIN);
     assert.deepEqual((await deps.look(0)).boxes, [window], "a person's Force Quit window stays");
     assert.match(sent.at(-1), /may be the Force Quit window/);
+    assert.match((await press(window)).no, /doesn't show the memory box's words there; no KVM input was sent/);
+    assert.deepEqual(input, []);
     assert.deepEqual(await deps.close(window), { no: 'its words are not the ones Housesitter knows' });
     for (const pid of [stopped, held]) process.kill(pid, 0); // both are still there
   } finally {

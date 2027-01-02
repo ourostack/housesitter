@@ -71,8 +71,10 @@ async function permitted(address, { copy, proof }) {
 }
 
 // A Mac that couldn't find out (`unknown`, when it last said so) hasn't said its agent is down. While it keeps saying so,
-// no notice about the agent is due.
-const lastWord = ({ at, unknown = 0 }) => Math.max(at, unknown);
+// no notice about the agent is due. Nor does a Mac that says nothing: a swamped one's check-ins can fail for a quarter of
+// an hour while its agent answers people, and its own KVM watches for a dead one. `no` is when a copy last said it can't, and
+// `at` when that began.
+const saysNo = ({ no, unknown }, now) => !unknown && now - no < FRESH_MS;
 
 // The one alarm belongs to the earliest change. If the whole house stopped checking in,
 // wait for the house alarm, not a cascade of notices about agents that lost power with it.
@@ -81,9 +83,10 @@ function nextNotice({ seen, told, resumed = 0, agents = {} }, now) {
   let next = { kind: 'quiet', at: seen + QUIET_MS };
   for (const [agent, { copies, alerted, unsure, retry = 0, retired = 0 }] of Object.entries(agents)) {
     const reports = Object.values(copies);
-    const deadline = Math.max(resumed, retired, ...reports.map(lastWord)) + AGENT_MS;
+    const down = reports.filter((r) => saysNo(r, now)).map((r) => r.at);
+    const deadline = Math.max(resumed, retired, ...down, ...reports.map((r) => r.unknown ?? 0)) + AGENT_MS;
     const back = alerted && reports.some((r) => r.ready && !r.unknown && now - r.at < FRESH_MS);
-    if (!back && ((alerted && !unsure) || (deadline <= now && now - seen >= FRESH_MS))) continue;
+    if (!back && ((alerted && !unsure) || !down.length)) continue;
     const at = Math.max(retry, back ? now : deadline);
     if (at < next.at) next = { kind: back ? 'available' : 'unavailable', agent, at };
   }
@@ -131,7 +134,7 @@ export class House {
       const last = a?.copies[report.copy];
       if (last) {
         // Retiring today's only answering copy doesn't mean nobody answered yesterday.
-        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : lastWord(last));
+        a.retired = Math.max(a.retired ?? 0, last.ready && now - last.at < FRESH_MS ? now : last.unknown ?? (last.ready ? last.at : 0));
         delete a.copies[report.copy];
         if (!Object.keys(a.copies).length) delete agents[report.agent];
         await this.storage.put('agents', agents);
@@ -160,12 +163,12 @@ export class House {
       }
       const a = agents[agent] ??= { copies: {} };
       const last = a.copies[copy];
-      // A missing Mac counts from its last good check-in. An explicit failure starts
-      // the full wait then; repeating the failure must not restart that clock.
-      // Time it couldn't tell isn't counted as failing, so it moves the clock on.
-      const untold = last?.unknown ? now - last.unknown : 0;
-      const at = ready || !last || (last.ready && (ready === null || now - last.at < FRESH_MS)) ? now : last.ready ? last.at : last.at + untold;
-      a.copies[copy] = ready === null ? { at, ready: last?.ready ?? false, unknown: now } : { at, ready };
+      // The first failure starts the full wait; repeating it must not restart that clock, and any copy that can answer does.
+      // Time it couldn't tell, or said nothing, isn't counted as failing, so it moves the clock on.
+      const untold = last?.unknown ? now - last.unknown : last?.no && !saysNo(last, now) ? now - last.no : 0;
+      const at = ready || !last?.no ? now : Math.min(now, last.at + untold);
+      a.copies[copy] = ready === null ? { at, ready: last?.ready ?? false, unknown: now, no: last?.no } : { at, ready, ...(ready ? {} : { no: now }) };
+      if (ready) for (const c of Object.values(a.copies)) if (!c.ready) c.at = now;
       await this.storage.put('agents', agents);
       if ((last?.unknown ? null : last?.ready) !== ready || (ready && now - last.at >= FRESH_MS)) console.log(`agent ${agent.slice(0, 8)} copy ${copy.slice(0, 8)} ready=${ready}`);
     }

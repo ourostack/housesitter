@@ -131,6 +131,14 @@ test('doctor: a healthy, set-up Mac has nothing to do', () => {
   assert.doesNotMatch(out, /fallback/);
 });
 
+test('doctor says how the second login is, with the next command as a thing to do', () => {
+  const doc = (second_login) => buildDoctor({ name: 'mini', kvm: KVM, sit: { status: status({ second_login }) }, now: NOW });
+  const missing = doc({ state: 'not-ready', text: 'no password for the second login on the KVM', fix: 'housesitter secret mini second-login --kvm' });
+  assert.match(plain(missing), /second login: no password/);
+  assert.ok(missing.todo.some((t) => t.cmd === 'housesitter secret mini second-login --kvm'));
+  assert.doesNotMatch(plain(doc(undefined)), /second login/);
+});
+
 test('doctor: says what is missing, and the command that fixes it', () => {
   const m = buildDoctor({ name: 'mini', mac: { kvm: {} }, kvm: KVM, sit: { status: status({ password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0, match: 0, visible: false } }) }, now: NOW });
   const cmds = m.todo.map((t) => t.cmd);
@@ -141,6 +149,32 @@ test('doctor: says what is missing, and the command that fixes it', () => {
   assert.match(out, /its certificate is not pinned/);
   assert.match(out, /3 THINGS TO DO/);
   assert.doesNotMatch(out, /nobody hears|nothing outside watches/);
+});
+
+test('doctor keeps only KVM discovery next when the KVM cannot be reached', () => {
+  const m = buildDoctor({
+    name: 'mini',
+    mac: { kvm: { endpoints: [] } },
+    kvm: { error: 'no route' },
+    sit: { status: status({ password: 'unverified', secrets: { mac: true }, can: {}, prompt: { taught: 0 }, boot: { init: 'busybox', cron_heal: false }, streamer_forever: false }) },
+    access: [{ where: 'this Mac', rootKey: 'no', password: 'no' }],
+    alerts: { install: true },
+    now: NOW,
+  });
+  assert.deepEqual(m.todo, [{
+    cmd: 'housesitter adopt mini --address <kvm ip>',
+    why: 'find its IP in your router’s client list, then check its Ethernet and power lights',
+  }]);
+  const out = plain(m);
+  assert.match(out, /ONE THING TO DO/);
+  assert.match(out, /router’s client list/);
+  assert.doesNotMatch(out, /controller add|--notify ntfy|unlock mini|learn-prompt mini|watch-kvm mini/);
+
+  const unread = { reading: { state: 'unconfigured', next: 'housesitter doctor mini' }, errors: ['no sitter address'] };
+  const unreachable = plain(buildDoctor({ name: 'mini', kvm: { error: 'no route' }, sit: unread, now: NOW }));
+  assert.match(unreachable, /sitter not configured.*no sitter address/);
+  assert.doesNotMatch(unreachable, /Next: housesitter doctor mini/);
+  assert.match(plain(buildDoctor({ name: 'mini', kvm: KVM, sit: unread, now: NOW })), /Next: housesitter doctor mini/);
 });
 
 test('status on a controller: the other KVM watches this one, but only its enrolled phones can hear', () => {
@@ -210,6 +244,10 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
       process.stderr.write('attempted');
       done(process.env.SEND === 'yes' ? null : { code: 1 }, '', '');
     };
+    child.spawn = (file, args, options) => {
+      process.stderr.write('\\nstarts ' + JSON.stringify({ file, args, detached: options?.detached }) + '\\n');
+      return { on() { return this; }, unref() {} };
+    };
     syncBuiltinESMExports();
     globalThis.fetch = async (url, opts) => {
       if (url === 'https://desk.example.ts.net:8443/api/macs') return Response.json(JSON.parse(process.env.PAGE));
@@ -222,11 +260,13 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
         lessons: { boot: 0, lock: 1 }, lock_policy: 'on_request', obs: { screen: 'desktop' }, tailnet: { name: 'studio.example.ts.net', state: 'Running' } });
       return Response.json({ files: { 'studio.sitter.json': { content } } });
     };`;
-  const cli = (response, args, env) => {
+  const cli = (response, args, env, starts = []) => {
     const r = spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, fileURLToPath(new URL('../bin/housesitter.mjs', import.meta.url)), ...args], {
       encoding: 'utf8', env: { ...process.env, HOUSESITTER_CONFIG: file, FIXTURE: 'fake', NO_COLOR: '1', PAGE: JSON.stringify(response), ...env },
     });
     assert.equal(r.status, 0, r.stderr);
+    const started = (r.stderr.match(/^starts .*/gm) || []).map((l) => JSON.parse(l.slice(7)));
+    assert.deepEqual(started.map(({ file, args: [program, state, options, ...more], detached }) => [file, program, state, JSON.parse(options).kind, ...more, detached]), starts, 'only a check-in asks for the prompt worker, once, and it never really runs in a test');
     return r;
   };
   const run = (response, ...flags) => {
@@ -262,7 +302,8 @@ print(json.dumps([empty, unknown, web, app, silent, seen()]))`], {
   assert.equal(read(empty).active, true);
   assert.equal(read(other).active, null, "another Mac's check-in is not this one's");
   assert.equal(read(silent).send_recorded, null, 'no ledger yet');
-  const send = (SEND) => cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND });
+  const worker = [process.execPath, fileURLToPath(new URL('../src/prompt-job.mjs', import.meta.url)), path.join(os.homedir(), 'Library/Caches/housesitter/restart-copilot'), 'check-in', true];
+  const send = (SEND) => cli(silent, ['fleet', 'check-in', '--quiet'], { HOUSESITTER_OURO: '/fake/ouro', SEND }, [worker]);
   assert.match(send('no').stderr, /attempted/);
   assert.equal(fs.existsSync(path.join(path.dirname(file), 'silent-kvms.json')), false);
   assert.equal(read(silent).send_recorded, null);
@@ -427,6 +468,9 @@ test('only confirmed automatic login skips boot advice, without hiding lock poli
     assert.doesNotMatch(text, /--trial|--filevault|secret studio mac-password/);
   }
   assert.match(show(true, { password: 'trial' }), /supervised try is armed/);
+  assert.match(show(true, { lock_policy: false, restart_login: true }), /stays locked unless you ask[\s\S]*after a restart: logs in once/);
+  assert.match(show(true, { lock_policy: false, restart_login: false }), /after a restart: waits for you/);
+  assert.doesNotMatch(show(true, { lock_policy: false }), /after a restart: /, 'an older sitter does not say');
   for (const automatic of [undefined, false]) assert.match(show(automatic), /--trial[\s\S]*--filevault/);
   assert.match(show(true, { state: 'filevault', obs: { screen: 'filevault' } }), /--trial[\s\S]*--filevault/);
 });

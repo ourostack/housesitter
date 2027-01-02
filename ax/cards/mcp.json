@@ -171,6 +171,14 @@
         { "code": "action-failed", "means": "A part (mem, load, uptime_min or disk) couldn't be read from /proc or /userdata; that part holds the error.", "fix": "Read the other parts as usual and call kvm_health again; tell Ari if the same part keeps failing." },
         { "code": "sitter-silent", "means": "The sitter field: its status.json is missing or older than three intervals, so nobody unlocks the Mac after a restart.", "fix": "Tell Ari right away, as the housesitter skill says, and check sitter_status for what it last wrote." }
       ]
+    },
+    {
+      "id": "mcp:house_card", "group": "reach-the-owner", "effect": "write",
+      "when": "As a piece of your own work starts, waits for someone or ends, so the owner's app shows it. Call it again with the same id to change that card.",
+      "errors": [
+        { "code": "input-invalid", "means": "id isn't lowercase words with hyphens, title or why is empty, or a waiting card has no needs.", "fix": "Correct the argument the error names; for waiting, say in needs what the person has to do." },
+        { "code": "action-failed", "means": "The card couldn't be written to the KVM's disk.", "fix": "Check kvm_health for free space on /userdata, then call house_card again with the same id." }
+      ]
     }
   ]
 }
