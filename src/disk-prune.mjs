@@ -1211,7 +1211,7 @@ const sizeOf = (p, { device, until, clock } = {}) => {
 // Idle build output: what each hourly retention removes and all `housesitter build-sweep` runs. Build folders found in every
 // worktree git lists for the repositories under the repo roots (Orca's and plain `git worktree add` ones alike), and in the app's
 // worktrees, the lane pool and temp folders (`buildOutputsIn` says which folders count); Rust builds those checkouts link to outside
-// themselves, and ones there whose checkout is gone (`linkedBuildsIn`); standalone Cargo target folders where agents keep work (`agentFolders`); dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
+// themselves, and ones there whose checkout is gone (`linkedBuildsIn`); standalone Cargo target folders where agents keep work (`agentFolders`, `sessionFiles`); dead-PID `.seeding-` / `.gone-` leftovers under ~/.cache/tandem-engine-target. A folder goes only when git ignores it,
 // no cargo or rustc names its checkout, nothing in its checkout changed for `buildOutputQuiet`, and no process has a file open in
 // (or works in) its checkout; with `folderOnly`, the last two look at the folder alone. Source, commits and the checkout itself stay;
 // the next build makes the folder again. With `folderOnly`, quiet Claude session scratch goes too (`sessionKeep` says when).
@@ -1665,7 +1665,7 @@ export function buildSweepSummary(r) {
   if (preview) {
     text += '\nDry run; nothing was removed.';
     if (r.removed.some((x) => x.simulator)) text += ' Each simulator marked "would delete" goes with the apps and data in it.';
-    if (images) text += ' Only the disk images marked "would remove" go from a Copilot session.';
+    if (images) text += ' Only the disk images and Rust builds marked "would remove" go from a Copilot session.';
     if (folders) text += ' This preview proposes removing only folders marked "would remove". Agents on this Mac may see slower builds or lose session scratch.';
     if (!r.removed.length && !r.removed_without_files) text += ' No agent on this Mac would see a change.';
     if (r.colima) text += ' Colima data stays.';
@@ -1774,6 +1774,11 @@ export function agentFolders(home) {
   let ents; try { ents = fs.readdirSync(home, { withFileTypes: true }); } catch { ents = []; }
   const own = ents.filter((e) => e.isDirectory() && !e.name.startsWith('.') && !skip.has(e.name.toLowerCase())).map((e) => path.join(home, e.name));
   return [...own, path.join(home, '.local', 'state')].filter((d) => !HELD.test(d));
+}
+// Each app session's own `files/`, where an agent may point CARGO_TARGET_DIR (#2163). The rest of a session's folder is its history.
+function sessionFiles(sessions) {
+  let ents; try { ents = fs.readdirSync(sessions, { withFileTypes: true }); } catch { return []; }
+  return ents.filter((e) => e.isDirectory()).map((e) => path.join(sessions, e.name, 'files')).filter((d) => { try { return fs.lstatSync(d).isDirectory(); } catch { return false; } }); // missing, or not ours to read
 }
 
 // Build output under a folder, nested checkouts included: a `target` holding Cargo's CACHEDIR.TAG beside a Cargo.toml (so
@@ -2428,7 +2433,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
     // Build output (`buildOutputsIn`) in every worktree of every repository under the repo roots, wherever git says it lives,
     // and in the places agents keep checkouts git lists from nowhere here (the app's worktrees, the lane pool, temp folders),
     // each with its checkout; plus the Rust builds those checkouts link to, and standalone Cargo target folders under ~/code and
-    // wherever else agents keep work (`agentFolders`), where only those and links are looked for.
+    // wherever else agents keep work (`agentFolders`, `sessionFiles`), where only those and links are looked for.
     // With `from`, the search starts at that place and goes round; `onCut` hears where the next one should start when `until` cut this one short.
     buildOutputs: ({ until = Infinity, xcode, from, onCut } = {}) => {
       const seen = new Set(), out = [], links = [], alone = [];
@@ -2437,7 +2442,7 @@ export function realDiskDeps({ home = os.homedir(), copilotHome = path.join(home
       const code = path.join(home, 'code'), roots = [wt, path.join(copilotHome, 'code'), code, laneHome, ...laneRoots, sharedTmp].map((dir) => ({ dir, standalone: dir === code ? alone : null })), own = new Set(roots.map((r) => canon(r.dir).toLowerCase())); // searched on their own terms
       const agents = agentFolders(home).filter((dir) => !own.has(canon(dir).toLowerCase()));
       if (!checkoutOf(path.join(home, 'x'))) alone.push(...agents.filter(isStandaloneCargo)); // the search looks only inside each
-      const others = agents.map((dir) => ({ dir, standalone: alone, only: true }));
+      const others = [...agents, ...sessionFiles(sessions)].map((dir) => ({ dir, standalone: alone, only: true }));
       const all = [...trees, ...roots, ...others], places = turned ? inTurn(all, from, (p) => p.dir) : all;
       // The time ran out before every checkout was listed, so what comes after the place it has can't be known: it keeps that one.
       const listed = Date.now() < until;

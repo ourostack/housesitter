@@ -56,7 +56,7 @@ test('a finished session loses its closed, old disk images and nothing else; one
     const p = await loses(m, [], {}, { dry_run: true });
     assert.match(buildSweepSummary(p), /With disk_prune.session_images on, it would also free 0\.0 GiB from 4 disk image\(s\)/);
     assert.equal(m.lines.filter((l) => /session_images on: would remove disk image/.test(l)).length, 4);
-    assert.match(buildSweepSummary(await loses(m, [], ON, { dry_run: true })), /would free 0\.0 GiB from 4 disk image\(s\).*\n.*Only the disk images marked "would remove"/);
+    assert.match(buildSweepSummary(await loses(m, [], ON, { dry_run: true })), /would free 0\.0 GiB from 4 disk image\(s\).*\n.*Only the disk images and Rust builds marked "would remove"/);
 
     for (const more of [{ attached: () => null }, { processes: () => null }, { openFresh: () => true }]) await loses(m, [], ON, {}, more);
     const r = await loses(m, gone, ON);
