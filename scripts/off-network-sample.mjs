@@ -8,15 +8,15 @@ let sequence = 0;
 async function report(quiet) {
   const at = quiet ? began - 10 * 60000 : Date.now();
   const records = {
-    friends: [{ id: 'owner', kind: 'human', trustLevel: 'family', externalIds: [{ provider: 'local' }] }],
-    asks: [{ id: 'shed', origin: { friendId: 'owner' }, words: 'Paint the shed', createdAt: new Date(at - 60000).toISOString(), updatedAt: new Date(at).toISOString(), steps: [{ step: 'Paint the door', done: false }] }],
-    tasks: [{ id: 'job', enabled: true, status: 'running', trust: 'family', machine_id: machine, prompt: 'Promise-Step: shed#1' }],
-    machine, leave: [],
+    friends: [{ id: 'owner', name: 'Ada', kind: 'human', trustLevel: 'family', externalIds: [{ provider: 'local' }] }],
+    cards: [{ card: 'garden/shed', text: `---\nstatus: processing\nupdated: ${new Date(at).toISOString()}\n---\n## Asked for\n\n- **1 January 2027, 9:00am, Ada:** "Paint the shed" (m1)\n  - [ ] Paint the door\n` }],
+    host: machine, leave: [],
   };
+  const { report } = asked(records, { now: at, working: new Map([['garden/shed', [{ host: machine, at }]]]) });
   let envelope;
   await publishAsked({
-    policy: () => ({ enabled: true, fields: ['asks'], askIds: ['shed'] }),
-    read: () => ({ ...asked(records, { now: at }).report, agent: 'Birch', mac: 'Synthetic devbox' }),
+    policy: () => ({ enabled: true, fields: ['asks'], askIds: report.asks.map((ask) => ask.id) }),
+    read: () => ({ ...report, agent: 'Birch', mac: 'Synthetic devbox' }),
     send: (value) => { envelope = value; }, key, machine, sequence: ++sequence, now: () => at,
   });
   return envelope;

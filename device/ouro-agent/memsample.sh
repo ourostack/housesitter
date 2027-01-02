@@ -43,7 +43,7 @@ while true; do
     [ $i -lt 8 ] && top="$top | $r $p $(echo "$c" | cut -c1-90)"
     i=$((i + 1))
     case "$c" in
-      */userdata/ouro/*node*|*ouro*daemon*|*housesitter/plugin*|*plugins/housesitter*) arss=$((arss + r)); an=$((an + 1)) ;;
+      */userdata/ouro/*node*|*ouro*daemon*|*/bin/ouro-v2\ *|*housesitter/plugin*|*plugins/housesitter*) arss=$((arss + r)); an=$((an + 1)) ;;
       *sitter.py*) prss=$((prss + r)) ;;
     esac
   done <<EOF
