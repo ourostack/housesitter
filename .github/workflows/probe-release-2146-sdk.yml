@@ -1,0 +1,23 @@
+name: Independent release toolchain inventory 2146
+on:
+  push:
+    branches: [probe/release-2146-sdk-01021101]
+permissions:
+  contents: read
+defaults:
+  run: { shell: bash }
+jobs:
+  inventory:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read standard hosted toolchains without installing or changing them
+        run: |
+          matching=false
+          while IFS= read -r app; do
+            version=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version)
+            printf '%s\n%s\n' "$app" "$version"
+            if [[ "$version" == *"Xcode 27.1"$'\n'* ]]; then matching=true; fi
+          done < <(find /Applications -maxdepth 1 -type d -name 'Xcode*.app' | sort)
+          echo "Shipping Xcode 27.1 available: $matching"
+          echo 'Toolchain inventory only; this job does not prove released app behavior.'
