@@ -24,7 +24,8 @@ test('a card has a session from when another Mac says so until that one ends or 
   const tree = git(other, 'hash-object', '-t', 'tree', '-w', '/dev/null'), ref = (n) => `refs/seats/${String(n).repeat(64)}`;
   const sit = (n, said) => git(other, 'push', '-q', '-f', 'origin', `${git(other, 'commit-tree', tree, '-m', typeof said === 'string' ? said : JSON.stringify(said))}:${ref(n)}`);
   const seat = (name, ago, more) => ({ seat: name, session: 's', lastActivityAt: new Date(NOW - ago).toISOString(), ...more });
-  const look = async (now = NOW) => [...await cardSessions([desk, desk, path.join(dir, 'no desk')], file, { now })].sort();
+  const sessions = (now = NOW) => cardSessions([desk, desk, path.join(dir, 'no desk')], file, { now });
+  const look = async (now) => [...(await sessions(now)).keys()].sort();
 
   assert.deepEqual(await look(), []);
   sit(1, seat('home/garden/shed', MIN));
@@ -33,8 +34,9 @@ test('a card has a session from when another Mac says so until that one ends or 
   sit(4, seat('example/garden#7', MIN));
   sit(5, 'not a record');
   assert.deepEqual(await look(), ['garden/shed'], 'not one that fell silent, was cut off, is on an issue or says nothing');
-  sit(2, seat('home/garden/fence', 0));
+  sit(2, seat('home/garden/fence', 0, { host: 'cabin.local' }));
   assert.deepEqual(await look(), ['garden/fence', 'garden/shed'], 'it showed itself again');
+  assert.deepEqual([...await sessions()].sort(), [['garden/fence', [{ host: 'cabin.local', at: NOW }]], ['garden/shed', [{ host: null, at: NOW - MIN }]]], 'and on which machine');
   git(other, 'push', '-q', 'origin', `:${ref(1)}`);
   assert.deepEqual(await look(), ['garden/fence'], 'its session ended');
 

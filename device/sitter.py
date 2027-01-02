@@ -5901,7 +5901,7 @@ def load(name, default):
 def save(name, value):
     p = os.path.join(HOME, name)
     with open(p + ".new", "w") as f:
-        json.dump(value, f)
+        f.write(json.dumps(value))  # the same bytes as json.dump, which takes several times as long
     os.replace(p + ".new", p)
 
 
