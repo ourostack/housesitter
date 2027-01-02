@@ -463,7 +463,7 @@ test('without root here, only an older version is called behind', async () => {
   assert.match(sitterItem(same, 'studio').text, /needs a Mac with the KVM's root key/);
 });
 
-test('tools that started before the plugin was replaced are counted', (t) => {
+test('tools that started before the plugin was replaced are counted, without the watcher, which is not the agent\'s to start', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kvm-tools-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const plugin = path.join(root, 'plugins/housesitter'), swapped = path.join(root, '.housesitter-x/next'), proc = path.join(root, 'proc');
@@ -479,7 +479,8 @@ test('tools that started before the plugin was replaced are counted', (t) => {
     fs.writeFileSync(path.join(proc, pid, 'stat'), `${pid} (py (x)) S ${Array(18).fill(0).join(' ')} ${started * hz} 0`);
   };
   run('1', ['python3', 'mcp/server.py'], swapped, 100); // started in the folder that was swapped out
-  run('2', ['python3', path.join(plugin, 'watch.py')], root, 100); // before the update
+  run('2', ['python3', path.join(plugin, 'mcp/server.py')], root, 100); // before the update
+  run('5', ['python3', path.join(plugin, 'watch.py')], root, 100);
   run('3', ['python3', 'mcp/server.py'], plugin, 950); // after it
   run('4', ['python3', '/elsewhere/other.py'], root, 100);
   const script = `${fs.readFileSync('device/kvm-plugin.py', 'utf8')}\nprint(old_tools(Path(${JSON.stringify(plugin)}), Path(${JSON.stringify(proc)})))\n`;

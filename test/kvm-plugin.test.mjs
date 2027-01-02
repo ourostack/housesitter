@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { adopt, defaultRefs, fakeDeps } from '../src/adopt.mjs';
-import { pluginItem, readKvmPlugin } from '../src/kvm-plugin.mjs';
+import { pluginItem, readKvmPlugin, updateKvmPlugin } from '../src/kvm-plugin.mjs';
 
 const destination = '/userdata/ouro/home/.ouro-cli/plugins/housesitter';
 const bundle = path.join(import.meta.dirname, '../plugins/housesitter');
@@ -209,6 +209,17 @@ test("a normal sitter update reports the agent plugin upgrade and keeps this KVM
   assert.equal((await kvm.inspect()).state, 'current');
   await kvm.run();
   assert.equal(fs.statSync(kvm.dir).ino, inode, 'already current');
+});
+
+test('a watcher on old code is a warning, never a failed update', async () => {
+  const answer = (watcher) => ({ ssh: async () => ({ status: 0, stdout: JSON.stringify({ state: 'current', installed: release, missing: [], unresolved: [], watcher }) }) });
+  for (const [watcher, says] of [['changing', /its watcher starts the new code within minutes/], ['old', /still runs the code from before.*update-kvm studio/], ['by-hand', /nothing on the KVM would start it again/], ['unknown', /can't tell whether.*update-kvm studio/]]) {
+    const p = await readKvmPlugin(answer(watcher).ssh), item = pluginItem(p, 'studio');
+    assert.equal(item.dot, 'warn');
+    assert.match(item.text, says);
+    assert.equal((await updateKvmPlugin({ name: 'studio', deps: answer(watcher) })).ok, true);
+  }
+  assert.equal('watcher' in await readKvmPlugin(answer('constructor').ssh), false);
 });
 
 test('adoption never creates an agent plugin or downgrades a newer one', async () => {

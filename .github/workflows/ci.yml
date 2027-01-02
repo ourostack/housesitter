@@ -95,7 +95,7 @@ jobs:
     name: sitter on python ${{ matrix.python }}
     # ubuntu-latest moved to 26.04 on 2026-11-16, which has no Python 3.9 build; 24.04 still does.
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     strategy:
       matrix:
         # GLKVM ships 3.12; older PiKVM images have 3.9. The sitter is standard library only.

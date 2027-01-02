@@ -24,6 +24,13 @@ const deviceReasons = {
   'plugin-unreadable': ['the plugin could not be read', 'Check the installation and its permissions on the KVM'],
 };
 
+const watcherNotes = {
+  changing: () => 'its watcher starts the new code within minutes, once it has finished what it is doing',
+  old: (name) => `its watcher still runs the code from before its last update. It normally changes over within 10 minutes of an update${name ? `. If this stays, run housesitter update-kvm ${name}` : ''}`,
+  'by-hand': () => 'its watcher still runs the code from before its last update, and nothing on the KVM would start it again: end it and run /etc/init.d/S99housesitter-watch start there',
+  unknown: (name) => `the KVM can't tell whether its watcher runs the new code${name ? `; housesitter update-kvm ${name} checks again` : ''}`,
+};
+
 async function askPlugin(ssh, input, update) {
   // A truncated script cannot run its final call. Never forward diagnostics
   // from the transport or parser: they can contain the KVM's settings.
@@ -33,9 +40,9 @@ async function askPlugin(ssh, input, update) {
   if (r?.status !== 0) return { ...unknown('ssh'), sshStatus: Number.isInteger(r?.status) ? r.status : null };
   const unreadable = unknown('answer');
   try {
-    const { state, installed, previous, missing, unresolved, fallback, problem, old_tools, reason } = JSON.parse(r.stdout);
+    const { state, installed, previous, missing, unresolved, fallback, problem, old_tools, watcher, reason } = JSON.parse(r.stdout);
     if (state === 'unknown') return typeof reason === 'string' && Object.hasOwn(deviceReasons, reason) ? unknown(reason) : unreadable;
-    const old = Number.isInteger(old_tools) && old_tools > 0 ? { old_tools } : {};
+    const old = { ...(Number.isInteger(old_tools) && old_tools > 0 ? { old_tools } : {}), ...(Object.hasOwn(watcherNotes, watcher) ? { watcher } : {}) };
     if (state === 'missing') return { state, installed: null, release };
     if (!['behind', 'current', 'newer'].includes(state) || !version(installed)
         || (state === 'current') !== (installed === release) || (previous && (!update || !version(previous) || state !== 'current'))) return unreadable;
@@ -94,12 +101,13 @@ export function pluginItem(p, name) {
   const unresolved = p.unresolved?.filter((key) => !p.fallback?.includes(key));
   if (unresolved?.length) note.push(`check the agent environment for ${unresolved.join(', ')} (unverified)`);
   const what = p.previous ? `updated from ${p.previous} to ${p.installed}` : `${p.installed} installed (${p.state})`;
-  const dot = p.state === 'behind' || note.length ? 'warn' : 'ok';
+  const dot = p.state === 'behind' || note.length || p.watcher ? 'warn' : 'ok';
   if (name && p.fallback) note.push(confirmFallback);
   if (name && p.problem === 'settings') note.push('repair .mcp.json on the KVM');
   if (name && p.state === 'behind') note.push(`update with housesitter update-kvm ${name}`);
   if (p.old_tools) note.push(`${p.old_tools} running ${p.old_tools === 1 ? 'tool still uses' : 'tools still use'} the code from before its last update, until the KVM's agent starts ${p.old_tools === 1 ? 'it' : 'them'} again`);
   else if (p.previous) note.push("agent tools use the updated code at their next start");
+  if (p.watcher) note.push(watcherNotes[p.watcher](name));
   return { dot, text: [`Housesitter plugin: ${what} · bundled ${p.release}`, ...note].join('; ') };
 }
 
