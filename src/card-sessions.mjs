@@ -24,13 +24,13 @@ async function seatsOf(desk, known) {
       let said = null;
       try { said = JSON.parse(line.slice(line.indexOf(' ') + 1)); } catch { /* not a session's record */ }
       const [, card] = /^[^/#]+\/([^/#]+\/[^/#]+)$/.exec(said?.seat ?? '') ?? []; // `<desk>/<track>/<card>`; an issue's has a #
-      known[line.split(' ')[0]] = { card: said?.unfinished ? null : card ?? null, at: Date.parse(said?.lastActivityAt) || 0 };
+      known[line.split(' ')[0]] = { card: said?.unfinished ? null : card ?? null, at: Date.parse(said?.lastActivityAt) || 0, host: typeof said?.host === 'string' ? said.host : null };
     }
   }
   return Object.fromEntries(shown.filter((sha) => known[sha]).map((sha) => [sha, known[sha]]));
 }
 
-/** The cards, as `<track>/<card>`, that a session has now. A desk that can't be asked keeps its last answer, which runs out by itself. */
+/** The cards, as `<track>/<card>`, that a session has now, each with the machine of every such session and when it last showed itself. A desk that can't be asked keeps its last answer, which runs out by itself. */
 export async function cardSessions(desks, file, { now = Date.now() } = {}) {
   const before = readJson(file) ?? {}, seats = {};
   await Promise.all([...new Set(desks)].filter((desk) => fs.existsSync(path.join(desk, '.git'))).map(async (desk) => {
@@ -41,5 +41,9 @@ export async function cardSessions(desks, file, { now = Date.now() } = {}) {
     }
   }));
   try { fs.writeFileSync(file, JSON.stringify(seats), { mode: 0o600 }); } catch (e) { console.error(`Could not remember which cards have a session: ${e.message}`); }
-  return new Set(Object.values(seats).flatMap((s) => Object.values(s)).filter((s) => s.card && now - s.at < SILENT_MS).map((s) => s.card));
+  const working = new Map();
+  for (const { card, at, host } of Object.values(seats).flatMap((s) => Object.values(s)).filter((s) => s.card && now - s.at < SILENT_MS)) {
+    working.set(card, [...working.get(card) ?? [], { host: host ?? null, at }]);
+  }
+  return working;
 }
