@@ -15,12 +15,14 @@ import XCTest
         XCUIDevice.shared.orientation = .portrait
     }
 
-    /// By day and after dark, whatever time it is: the house changes colour with the hour.
-    private let hours = [("by day", "13"), ("after dark", "22")]
-
-    // Each of these, and each fold below, is its own test, so that CI can share them between Macs (app.yml).
-    func testEveryScreenByDay() async throws { try await walk("shut, by day", hour: "13") }
-    func testEveryScreenAfterDark() async throws { try await walk("shut, after dark", hour: "22") }
+    // Every screen, by day and after dark whatever time it is: the house changes colour with the hour. Each of these, and each
+    // fold below, is its own test, so that CI can share them between Macs (app.yml).
+    func testTheHouseShutByDay() throws { try walkTheHouse("shut, by day", hour: "13") }
+    func testTheHouseShutAfterDark() throws { try walkTheHouse("shut, after dark", hour: "22") }
+    func testWhatYouAskedForShutByDay() throws { try walkWhatYouAskedFor("shut, by day", hour: "13") }
+    func testWhatYouAskedForShutAfterDark() throws { try walkWhatYouAskedFor("shut, after dark", hour: "22") }
+    func testAMacAndAChatShutByDay() async throws { try await walkAMacAndAChat("shut, by day", hour: "13") }
+    func testAMacAndAChatShutAfterDark() async throws { try await walkAMacAndAChat("shut, after dark", hour: "22") }
 
     /// Straight after launch: the first, and the next, which remembers its Macs.
     func testNothingOpensUnasked() {
@@ -40,49 +42,56 @@ import XCTest
 
     /// The house's clock as you come and go: when the app opens, back from a Mac, and with Housesitter's work open and
     /// closed again. By day it was white, too faint to read, until you had been to another page (2026-12-24).
-    func testTheClockOnTheHouse() {
-        for (light, hour) in hours {
-            let feel = OuroFeel(app)
-            func look(_ when: String) {
-                sleep(2)
-                let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-                picture.name = "the clock \(when), \(light)"
-                picture.lifetime = .keepAlways
-                add(picture)
-                XCTContext.runActivity(named: "the clock \(when), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
-            }
-            start(hour)
-            look("when it opens")
-            tapAboveTheBox(see("Studio"), in: app)
-            XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
-            look("on a Mac")
-            // Pulling a Mac's page down, as the look does, already goes back to the house.
-            let back = app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch
-            if back.exists { back.tap() }
-            XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
-            _ = see("Studio")
-            look("back from a Mac")
-            openItsWork()
-            look("over its work")
-            // The same pull closes its work.
-            let close = app.buttons["Close"].firstMatch
-            if close.exists { close.tap() }
-            XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
-            look("with its work closed")
+    func testTheClockOnTheHouseByDay() { theClockOnTheHouse("by day", hour: "13") }
+    func testTheClockOnTheHouseAfterDark() { theClockOnTheHouse("after dark", hour: "22") }
+
+    private func theClockOnTheHouse(_ light: String, hour: String) {
+        let feel = OuroFeel(app)
+        func look(_ when: String) {
+            sleep(2)
+            let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            picture.name = "the clock \(when), \(light)"
+            picture.lifetime = .keepAlways
+            add(picture)
+            XCTContext.runActivity(named: "the clock \(when), \(light)") { _ in feel.expect(feel.clockStaysReadable(swipes: 1)) }
         }
+        start(hour)
+        look("when it opens")
+        tapAboveTheBox(see("Studio"), in: app)
+        XCTAssertTrue(app.buttons["Control Studio"].firstMatch.waitForExistence(timeout: 20))
+        look("on a Mac")
+        // Pulling a Mac's page down, as the look does, already goes back to the house.
+        let back = app.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home", "Back to Home"])).firstMatch
+        if back.exists { back.tap() }
+        XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
+        _ = see("Studio")
+        look("back from a Mac")
+        openItsWork()
+        look("over its work")
+        // The same pull closes its work.
+        let close = app.buttons["Close"].firstMatch
+        if close.exists { close.tap() }
+        XCTAssertTrue(app.buttons["Ask Housesitter"].firstMatch.waitForExistence(timeout: 10))
+        look("with its work closed")
     }
 
-    // Every screen with the Duo open and half open. Shut is the two tests above, which CI runs on a shut Duo of its own.
+    // Every screen with the Duo open and half open. Shut is the tests above, which CI runs on a shut Duo of its own.
     func testTheHouseOpenByDay() throws { try houseInAFold(.open, "open, by day", hour: "13") }
     func testTheHouseOpenAfterDark() throws { try houseInAFold(.open, "open, after dark", hour: "22") }
     func testTheHouseHalfOpenByDay() throws { try houseInAFold(.partiallyOpen, "half open, by day", hour: "13") }
     func testTheHouseHalfOpenAfterDark() throws { try houseInAFold(.partiallyOpen, "half open, after dark", hour: "22") }
-    func testAMacOpen() throws { try macInAFold(.open, "open") }
-    func testAMacHalfOpen() throws { try macInAFold(.partiallyOpen, "half open") }
-    func testAChatOpenByDay() async throws { try await chatInAFold(.open, "open, by day", hour: "13") }
-    func testAChatOpenAfterDark() async throws { try await chatInAFold(.open, "open, after dark", hour: "22") }
-    func testAChatHalfOpenByDay() async throws { try await chatInAFold(.partiallyOpen, "half open, by day", hour: "13") }
-    func testAChatHalfOpenAfterDark() async throws { try await chatInAFold(.partiallyOpen, "half open, after dark", hour: "22") }
+    func testAMacOpenByDay() throws { try macInAFold(.open, "open, by day", hour: "13") }
+    func testAMacOpenAfterDark() throws { try macInAFold(.open, "open, after dark", hour: "22") }
+    func testAMacHalfOpenByDay() throws { try macInAFold(.partiallyOpen, "half open, by day", hour: "13") }
+    func testAMacHalfOpenAfterDark() throws { try macInAFold(.partiallyOpen, "half open, after dark", hour: "22") }
+    func testAChatOpenByDay() async throws { try await chatInAFold(.open, "open, by day", hour: "13", typeInTheChat) }
+    func testAChatScrolledUpOpenByDay() async throws { try await chatInAFold(.open, "open, by day", hour: "13", scrollUpTheChat) }
+    func testAChatOpenAfterDark() async throws { try await chatInAFold(.open, "open, after dark", hour: "22", typeInTheChat) }
+    func testAChatScrolledUpOpenAfterDark() async throws { try await chatInAFold(.open, "open, after dark", hour: "22", scrollUpTheChat) }
+    func testAChatHalfOpenByDay() async throws { try await chatInAFold(.partiallyOpen, "half open, by day", hour: "13", typeInTheChat) }
+    func testAChatScrolledUpHalfOpenByDay() async throws { try await chatInAFold(.partiallyOpen, "half open, by day", hour: "13", scrollUpTheChat) }
+    func testAChatHalfOpenAfterDark() async throws { try await chatInAFold(.partiallyOpen, "half open, after dark", hour: "22", typeInTheChat) }
+    func testAChatScrolledUpHalfOpenAfterDark() async throws { try await chatInAFold(.partiallyOpen, "half open, after dark", hour: "22", scrollUpTheChat) }
 
     /// What is on the house, its clock first, on the house it then looks at.
     private func houseInAFold(_ posture: OuroDuoHinge.Posture, _ held: String, hour: String) throws {
@@ -96,14 +105,16 @@ import XCTest
         try walkWhatYouAskedFor(held, hour: hour, shot: shot)
     }
 
-    private func macInAFold(_ posture: OuroDuoHinge.Posture, _ name: String) throws {
+    private func macInAFold(_ posture: OuroDuoHinge.Posture, _ held: String, hour: String) throws {
         let hinge = try fold(posture)
-        for (light, hour) in hours { try walkAMac("\(name), \(light)", hour: hour, shot: pictures(hinge, "\(name), \(light)")) }
+        try walkAMac(held, hour: hour, shot: pictures(hinge, held))
     }
 
-    private func chatInAFold(_ posture: OuroDuoHinge.Posture, _ held: String, hour: String) async throws {
+    private func chatInAFold(_ posture: OuroDuoHinge.Posture, _ held: String, hour: String,
+                             _ walk: @MainActor (String, (String) throws -> Void) throws -> Void) async throws {
         let hinge = try fold(posture)
-        try await walkAChat(held, hour: hour, shot: pictures(hinge, held))
+        try await openTheChat(hour)
+        try walk(held, pictures(hinge, held))
     }
 
     private func pictures(_ hinge: OuroDuoHinge, _ held: String) -> (String) throws -> Void {
@@ -330,12 +341,12 @@ import XCTest
         _ = see("Setting up the kitchen iMac")
     }
 
-    /// Every screen. Each part starts the app afresh, so a screen that fails doesn't hide the next.
-    private func walk(_ posture: String, hour: String) async throws {
-        try walkTheHouse(posture, hour: hour)
-        try walkWhatYouAskedFor(posture, hour: hour)
+    /// Each part starts the app afresh, so a screen that fails doesn't hide the next.
+    private func walkAMacAndAChat(_ posture: String, hour: String) async throws {
         try walkAMac(posture, hour: hour)
-        try await walkAChat(posture, hour: hour)
+        try await openTheChat(hour)
+        try typeInTheChat(posture) { _ in }
+        try scrollUpTheChat(posture) { _ in }
     }
 
     private func look(_ screen: String, _ posture: String, _ shot: (String) throws -> Void) throws {
@@ -380,23 +391,38 @@ import XCTest
         try look("controlling a Mac, typing", posture, shot)
     }
 
-    /// A long chat with the keyboard up.
-    private func walkAChat(_ posture: String, hour: String, shot: (String) throws -> Void = { _ in }) async throws {
-        let feel = OuroFeel(app)
+    private let chat = "Conversation with Housesitter"
+
+    private func openTheChat(_ hour: String) async throws {
         _ = try await URLSession.shared.data(from: URL(string: sample + "/sample/chat/long")!)
         start(hour)
-        let list = "Conversation with Housesitter"
-        feel.expect(feel.listStaysFilled(list, for: 5) { [self] in tapTheMiddle(of: app.buttons["Ask Housesitter"].firstMatch, in: app) })
-        try look("the chat", posture, shot)
-        feel.expect(feel.listReachesTheSides(list))
+        let feel = OuroFeel(app)
+        feel.expect(feel.listStaysFilled(chat, for: 5) { [self] in tapTheMiddle(of: app.buttons["Ask Housesitter"].firstMatch, in: app) })
+    }
+
+    private func tapTheMessageBox() {
         app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
-        feel.expect(feel.listStaysFilled(list))
+    }
+
+    /// The chat as it opens, and with the keyboard up.
+    private func typeInTheChat(_ posture: String, shot: (String) throws -> Void) throws {
+        let feel = OuroFeel(app)
+        try look("the chat", posture, shot)
+        feel.expect(feel.listReachesTheSides(chat))
+        tapTheMessageBox()
+        feel.expect(feel.listStaysFilled(chat))
         try look("the chat, typing", posture, shot)
-        feel.expect(feel.clockStaysReadable(scrolling: list))
+        feel.expect(feel.keyboardHasAWayDown(in: chat))
+    }
+
+    /// Earlier messages with the keyboard up, and back to the latest.
+    private func scrollUpTheChat(_ posture: String, shot: (String) throws -> Void) throws {
+        let feel = OuroFeel(app)
+        tapTheMessageBox()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        feel.expect(feel.clockStaysReadable(scrolling: chat))
         try look("the chat, scrolled up", posture, shot)
         let jump = app.buttons["Jump to latest"].firstMatch
-        if jump.exists { feel.expect(feel.listStaysFilled(list) { jump.tap() }) }
-        app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", [XCUIElement.ElementType.textView, .textField].map(\.rawValue))).firstMatch.tap()
-        feel.expect(feel.keyboardHasAWayDown(in: list))
+        if jump.exists { feel.expect(feel.listStaysFilled(chat) { jump.tap() }) }
     }
 }

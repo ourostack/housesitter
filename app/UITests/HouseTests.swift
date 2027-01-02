@@ -41,39 +41,40 @@ import XCTest
         for size in sizes { XCTAssertEqual(size.width, sizes[0].width, accuracy: 1, "\(names): \(sizes)") }
     }
 
-    func testEveryMacHasTheSameWindow() {
-        for hour in ["13", "22"] {
-            house(4181, ["-hour", hour])
-            says("All is well")
-            same(["Ada’s Mac mini"])
-            sleep(4)
-            picture("one at \(hour)")
+    func testEveryMacHasTheSameWindowByDay() { everyMacHasTheSameWindow("13") }
+    func testEveryMacHasTheSameWindowAfterDark() { everyMacHasTheSameWindow("22") }
 
-            house(4182, ["-hour", hour])
-            says("All is well")
-            same(["Ada’s Mac mini", "Grace’s Mac mini"])
-            XCTAssertFalse(button("Ada’s old MacBook").exists, "no Housesitter, no window")
-            sleep(4)
-            picture("two at \(hour)")
+    private func everyMacHasTheSameWindow(_ hour: String) {
+        house(4181, ["-hour", hour])
+        says("All is well")
+        same(["Ada’s Mac mini"])
+        sleep(4)
+        picture("one at \(hour)")
 
-            house(4183, ["-hour", hour])
-            says("Can’t reach Evangeline’s Mac mini", lines: "Can’t reach\nEvangeline’s Mac mini")
-            same(["Ada’s Mac mini", "Grace’s Mac mini", "Evangeline’s Mac mini"])
-            sleep(4)
-            picture("three at \(hour)")
-            app.swipeUp()
-            picture("three at \(hour), further down")
+        house(4182, ["-hour", hour])
+        says("All is well")
+        same(["Ada’s Mac mini", "Grace’s Mac mini"])
+        XCTAssertFalse(button("Ada’s old MacBook").exists, "no Housesitter, no window")
+        sleep(4)
+        picture("two at \(hour)")
 
-            house(4185, ["-hour", hour])
-            says("3 Macs need a look")
-            same(["Ada’s Mac mini", "Grace’s Mac mini", "Studio", "Attic Mac", "Kitchen iMac"])
-            sleep(4)
-            picture("five at \(hour)")
-            app.swipeUp()
-            picture("five at \(hour), further down")
-            app.swipeUp()
-            picture("five at \(hour), at the bottom")
-        }
+        house(4183, ["-hour", hour])
+        says("Can’t reach Evangeline’s Mac mini", lines: "Can’t reach\nEvangeline’s Mac mini")
+        same(["Ada’s Mac mini", "Grace’s Mac mini", "Evangeline’s Mac mini"])
+        sleep(4)
+        picture("three at \(hour)")
+        app.swipeUp()
+        picture("three at \(hour), further down")
+
+        house(4185, ["-hour", hour])
+        says("3 Macs need a look")
+        same(["Ada’s Mac mini", "Grace’s Mac mini", "Studio", "Attic Mac", "Kitchen iMac"])
+        sleep(4)
+        picture("five at \(hour)")
+        app.swipeUp()
+        picture("five at \(hour), further down")
+        app.swipeUp()
+        picture("five at \(hour), at the bottom")
     }
 
     /// A Mac's page opened before its KVM has answered told its own owner that only the owner can see its screen (#1792).

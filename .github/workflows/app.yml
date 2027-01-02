@@ -2,7 +2,7 @@ name: App
 # The iPhone app (app/): its core's tests, and the app itself in a simulator against the page's made-up Macs.
 # The app is built once for each Xcode, and its tests are shared between many Macs, so that every job takes under ten minutes
 # (#2101). A new UI test goes in one group below; test/app-ci.test.mjs fails while it is in none. Keep a group's tests to about
-# four minutes.
+# four minutes, and to three on a Duo, whose boot and Device Hub take longer.
 on:
   # Required CI calls the whole workflow for app-affecting PRs, main pushes and merge groups.
   workflow_call:
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   evidence:
     if: always()
-    needs: [core, app, duo, feel-day, feel-dark, feel-clock, feel-chat]
+    needs: [core, app, duo, feel-day, feel-dark, feel-clock-day, feel-clock-dark, feel-chat, feel-notification]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
@@ -93,6 +93,15 @@ jobs:
         with: { name: products-app, path: "${{ runner.temp }}/products" }
       - name: Unpack the build
         run: tar -xf "$RUNNER_TEMP/products/products.tar" -C "$RUNNER_TEMP"
+      # Without its first-day jobs: see the app job.
+      - name: The phone starts booting
+        continue-on-error: true
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ci-simulator.py" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/445013d14d8efcd5280cafc3469bb13b4970ac90/scripts/ci-simulator.py
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          python3 -I "$RUNNER_TEMP/ci-simulator.py" before-boot "$phone" --no-first-boot-jobs
+          xcrun simctl boot "$phone"
       # Fireworks move, and a still can't say how bright they look: a few seconds of the midnight show over a house where every
       # Mac is well, in app-pictures, to watch before changing them. The simulator records no sound.
       - name: Record the midnight show
@@ -102,20 +111,19 @@ jobs:
         continue-on-error: true
         run: |
           said() { echo "$(date -u +%T) $*"; }
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           nc -z 127.0.0.1 4182 || { python3 ../scripts/page-sample.py 4173 > /dev/null 2>&1 & sleep 5; }
-          xcrun simctl boot "$phone" 2> /dev/null || true
-          xcrun simctl bootstatus "$phone" -b > /dev/null
+          xcrun simctl bootstatus "$PHONE" -b > /dev/null
+          python3 -I "$RUNNER_TEMP/ci-simulator.py" quiet "$PHONE" --no-first-boot-jobs
           said "booted"
-          xcrun simctl install "$phone" "$RUNNER_TEMP/Products/Debug-iphonesimulator/Housesitter.app"
-          xcrun simctl launch --terminate-running-process "$phone" bot.ouro.housesitter -fresh YES -looked YES \
+          xcrun simctl install "$PHONE" "$RUNNER_TEMP/Products/Debug-iphonesimulator/Housesitter.app"
+          xcrun simctl launch --terminate-running-process "$PHONE" bot.ouro.housesitter -fresh YES -looked YES \
             -kvms '("http://127.0.0.1:4182")' -date 2027-01-01T00:00
           said "launched"
           sleep 10
           # Recorded beside the pictures, not among them: a recorder that never stops would keep growing a file being uploaded.
           # It stops only once it has started, so it is told to stop after it says so, and killed if it won't.
           video="$RUNNER_TEMP/midnight.mp4" log="$RUNNER_TEMP/midnight.log"
-          xcrun simctl io "$phone" recordVideo --codec=h264 --force "$video" > "$log" 2>&1 & rec=$!
+          xcrun simctl io "$PHONE" recordVideo --codec=h264 --force "$video" > "$log" 2>&1 & rec=$!
           for _ in $(seq 60); do grep -q "Recording started" "$log" && break; sleep 1; done
           said "recording"
           sleep 12
@@ -140,16 +148,27 @@ jobs:
       matrix:
         include:
           - { name: "a slow conversation", tests: HousesitterUITests/AppUITests/testAConversationThatIsSlowToLoad HousesitterUITests/AppUITests/testSaysWhenAKVMCannotCheckWhoYouAre HousesitterUITests/AppUITests/testHearsYouWhileItWorks HousesitterUITests/AppUITests/testAFrozenMacAsksBeforeItRestarts HousesitterUITests/AppUITests/testShowsEarlierShortMessages }
-          - { name: "a long conversation after dark", tests: HousesitterUITests/AppUITests/testUsesALongConversationAfterDark HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat HousesitterUITests/AppUITests/testSaysWhenHousesitterMayHaveDoneIt HousesitterUITests/AppUITests/testNoFireworksWhileAMacNeedsYou }
-          - { name: "the keyboard", tests: HousesitterUITests/AppUITests/testUsesALongConversationWithTheKeyboardUp HousesitterUITests/AppUITests/testTheKeyboardCanAlwaysBePutAway HousesitterUITests/AppUITests/testWhatYouAskedForAfterDarkInLargeType }
+          - { name: "a long conversation", tests: HousesitterUITests/AppUITests/testUsesALongConversationWithTheKeyboardUp HousesitterUITests/AppUITests/testReadingTheLatestAnswerInALongChat }
+          - { name: "a long conversation after dark", tests: HousesitterUITests/AppUITests/testUsesALongConversationAfterDark HousesitterUITests/AppUITests/testSaysWhenHousesitterMayHaveDoneIt HousesitterUITests/HouseTests/testExistingMacsHaveOneRecognizableCaptionEach }
+          - { name: "the keyboard", tests: HousesitterUITests/AppUITests/testTheKeyboardCanAlwaysBePutAway HousesitterUITests/AppUITests/testNothingStaysRaisedAfterTyping }
           - { name: "answers", tests: HousesitterUITests/AppUITests/testHousesitterAnswers HousesitterUITests/AppUITests/testANewPhoneFindsYourMacs HousesitterUITests/AppUITests/testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose HousesitterUITests/AppUITests/testShowsWhatHousesitterIsWorkingOn }
           - { name: "reading", tests: HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessageAfterDark HousesitterUITests/AppUITests/testTheChatsTitleReadsOverEveryMessage HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouInEarlierMessages HousesitterUITests/AppUITests/testManyAnswersAtOnceLeaveYouWhereYouAreReading }
-          - { name: "a Mac and what you asked for", tests: HousesitterUITests/AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing HousesitterUITests/AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked HousesitterUITests/AppUITests/testNothingStaysRaisedAfterTyping HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart }
-          - { name: "New Year and off the network", tests: HousesitterUITests/AppUITests/testNoFireworksOnAnOrdinaryDay HousesitterUITests/AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading HousesitterUITests/AppUITests/testFireworksOnNewYearsEve HousesitterUITests/AppUITests/testTapsDontWaitOnAnAnimationUIKitLeftCounted HousesitterUITests/OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment HousesitterUITests/HouseTests/testExistingMacsHaveOneRecognizableCaptionEach HousesitterUITests/HouseTests/testNoFireworksWhileAPlugIsOff }
-          - { name: "the windows", tests: HousesitterUITests/HouseTests/testEveryMacHasTheSameWindow }
-          - { name: "the house", tests: HousesitterUITests/HouseTests/testAMacNotHeardFromYetIsOnlyConnecting HousesitterUITests/HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold HousesitterUITests/HouseTests/testAMacsStateStaysAboveAskWithTheLargestText HousesitterUITests/HouseTests/testFireworksAtMidnightWithEveryMacWell HousesitterUITests/HouseTests/testADarkPhoneByDay HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook }
+          - { name: "a Mac and what you asked for", tests: HousesitterUITests/AppUITests/testWatchesOnTheWholePhoneAndTouchesNothing HousesitterUITests/AppUITests/testShowsWhatYouAskedForAndAsksHousesitterAboutAPart HousesitterUITests/AppUITests/testLooksFirstAndControlsWhenAsked HousesitterUITests/AppUITests/testRecordedWaitsStaySeparateFromWhoHasThePart HousesitterUITests/AppUITests/testWhatYouAskedForAfterDarkInLargeType }
+          - { name: "New Year and off the network", tests: HousesitterUITests/AppUITests/testNoFireworksOnAnOrdinaryDay HousesitterUITests/AppUITests/testAnswersThatArriveLeaveYouWhereYouAreReading HousesitterUITests/AppUITests/testFireworksOnNewYearsEve HousesitterUITests/AppUITests/testTapsDontWaitOnAnAnimationUIKitLeftCounted HousesitterUITests/OffNetworkTests/testAnOffNetworkPartIsVisibleToItsOwnerAndBecomesOldNews HousesitterUITests/OffNetworkTests/testANonOwnerCannotReadTheSyntheticAssignment HousesitterUITests/HouseTests/testNoFireworksWhileAPlugIsOff }
+          - { name: "the windows by day", tests: HousesitterUITests/HouseTests/testEveryMacHasTheSameWindowByDay HousesitterUITests/HouseTests/testADarkPhoneByDay HousesitterUITests/HouseTests/testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook }
+          - { name: "the windows after dark", tests: HousesitterUITests/HouseTests/testEveryMacHasTheSameWindowAfterDark HousesitterUITests/HouseTests/testAMacsStateStaysAboveAskWithTheLargestText }
+          - { name: "the house", tests: HousesitterUITests/HouseTests/testAMacNotHeardFromYetIsOnlyConnecting HousesitterUITests/HouseTests/testTroubleOnAMacWithoutAWindowIsStillTold HousesitterUITests/HouseTests/testFireworksAtMidnightWithEveryMacWell HousesitterUITests/AppUITests/testNoFireworksWhileAMacNeedsYou }
     steps:
       - uses: actions/checkout@v5
+      # A new phone's first-day jobs (indexing, photos, news) put a load of 500 on these 3 cores and lost taps and launches, so they
+      # never start: Ouro UI's own simulators leave them out too.
+      - name: The phone starts booting
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ci-simulator.py" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/445013d14d8efcd5280cafc3469bb13b4970ac90/scripts/ci-simulator.py
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          python3 -I "$RUNNER_TEMP/ci-simulator.py" before-boot "$phone" --no-first-boot-jobs
+          xcrun simctl boot "$phone"
       # A download can stop partway and still report success, so only a whole archive counts, and it gets one more try.
       - name: The build
         continue-on-error: true
@@ -165,6 +184,11 @@ jobs:
         with: { name: products-app, path: "${{ runner.temp }}/products" }
       - name: Unpack the build
         run: tar -xf "$RUNNER_TEMP/products/products.tar" -C "$RUNNER_TEMP"
+      - name: The phone finished booting
+        timeout-minutes: 10
+        run: |
+          xcrun simctl bootstatus "$PHONE" -b > /dev/null
+          python3 -I "$RUNNER_TEMP/ci-simulator.py" quiet "$PHONE" --no-first-boot-jobs
       - name: Test the app
         working-directory: app
         env: { TESTS: "${{ matrix.tests }}" }
@@ -172,7 +196,6 @@ jobs:
           python3 ../scripts/page-sample.py 4173 &
           node ../scripts/off-network-sample.mjs &
           build=$(find "$RUNNER_TEMP/Products" -maxdepth 1 -name "*.xctestrun" | head -1)
-          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           mkdir -p "$RUNNER_TEMP/app"
           for script in ci-quiet-watch.sh ci-stalls.py; do
             curl -fsSL --retry 5 -o "$RUNNER_TEMP/$script" "https://raw.githubusercontent.com/ourostack/ouro-ui-apple/9f4f4d1229ff967ab4dd484e20e13df4e447e255/scripts/$script"
@@ -183,7 +206,7 @@ jobs:
             local run=$1 log="$RUNNER_TEMP/app/$1.log" ended=0 looks
             shift
             OURO_QUIET_WATCH_LOOK=10 OURO_RUN_LIMIT=1200 sh "$RUNNER_TEMP/ci-quiet-watch.sh" 600 "$log" \
-              xcodebuild test-without-building -xctestrun "$build" -destination "id=$phone" -resultBundlePath "$RUNNER_TEMP/app/$run.xcresult" "${@/#/-only-testing:}" || ended=$?
+              xcodebuild test-without-building -xctestrun "$build" -destination "id=$PHONE" -resultBundlePath "$RUNNER_TEMP/app/$run.xcresult" "${@/#/-only-testing:}" || ended=$?
             grep -E "error:|Test Case.*(passed|failed)|\*\* |^ci-quiet-watch:" "$log" || true
             python3 -I "$RUNNER_TEMP/ci-stalls.py" report "The $run try" "$log" "$RUNNER_TEMP/app/$run.xcresult" | tee -a "$GITHUB_STEP_SUMMARY" || true
             looks=$(find "$RUNNER_TEMP/app" -name "$run-look-[0-9]*.txt" | wc -l | tr -d ' ')
@@ -222,20 +245,27 @@ jobs:
       matrix:
         include:
           - { name: "a Mac as it folds", tests: HousesitterUITests/DuoTests/testAMacFollowsTheFold }
-          - { name: "back from a Mac", tests: HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone }
-          - { name: "New Year and folding", tests: HousesitterUITests/DuoTests/testFireworksOnTheShutPhone HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac }
-          - { name: "beside the house", tests: HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone HousesitterUITests/DuoTests/testTheMacBesideTheHouseMovesOnToTheNext HousesitterUITests/DuoTests/testAHouseOfOneOnTheFoldingPhone }
-          - { name: "more Macs", tests: HousesitterUITests/DuoTests/testAHouseOfTwoOnTheFoldingPhone HousesitterUITests/DuoTests/testAHouseOfThreeOnTheFoldingPhone HousesitterUITests/DuoTests/testAHouseOfFiveOnTheFoldingPhone }
+          - { name: "back from a Mac", tests: HousesitterUITests/DuoTests/testBackFromAMacOnTheShutPhone }
+          - { name: "a chat on the open phone", tests: HousesitterUITests/DuoTests/testTheChatOnTheOpenPhone }
+          - { name: "New Year and a house of one", tests: HousesitterUITests/DuoTests/testFireworksOnTheShutPhone HousesitterUITests/DuoTests/testAHouseOfOneOnTheFoldingPhone }
+          - { name: "back while folding and a house of two", tests: HousesitterUITests/DuoTests/testBackWhileFoldingOnAMac HousesitterUITests/DuoTests/testAHouseOfTwoOnTheFoldingPhone }
+          - { name: "nothing behind and a house of three", tests: HousesitterUITests/DuoTests/testNothingBehindIsFoundOnTheOpenPhone HousesitterUITests/DuoTests/testAHouseOfThreeOnTheFoldingPhone }
+          - { name: "beside the house and a house of five", tests: HousesitterUITests/DuoTests/testTheMacBesideTheHouseMovesOnToTheNext HousesitterUITests/DuoTests/testAHouseOfFiveOnTheFoldingPhone }
           - { name: "the house open by day", tests: HousesitterUITests/FeelTests/testTheHouseOpenByDay }
           - { name: "the house open after dark", tests: HousesitterUITests/FeelTests/testTheHouseOpenAfterDark }
           - { name: "the house half open by day", tests: HousesitterUITests/FeelTests/testTheHouseHalfOpenByDay }
           - { name: "the house half open after dark", tests: HousesitterUITests/FeelTests/testTheHouseHalfOpenAfterDark }
           - { name: "the chat open by day", tests: HousesitterUITests/FeelTests/testAChatOpenByDay }
+          - { name: "the chat scrolled up, open by day", tests: HousesitterUITests/FeelTests/testAChatScrolledUpOpenByDay }
           - { name: "the chat open after dark", tests: HousesitterUITests/FeelTests/testAChatOpenAfterDark }
+          - { name: "the chat scrolled up, open after dark", tests: HousesitterUITests/FeelTests/testAChatScrolledUpOpenAfterDark }
           - { name: "the chat half open by day", tests: HousesitterUITests/FeelTests/testAChatHalfOpenByDay }
+          - { name: "the chat scrolled up, half open by day", tests: HousesitterUITests/FeelTests/testAChatScrolledUpHalfOpenByDay }
           - { name: "the chat half open after dark", tests: HousesitterUITests/FeelTests/testAChatHalfOpenAfterDark }
-          - { name: "a Mac open", tests: HousesitterUITests/FeelTests/testAMacOpen HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright }
-          - { name: "a Mac half open", tests: HousesitterUITests/FeelTests/testAMacHalfOpen HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac }
+          - { name: "the chat scrolled up, half open after dark", tests: HousesitterUITests/FeelTests/testAChatScrolledUpHalfOpenAfterDark }
+          - { name: "a Mac open by day", tests: HousesitterUITests/FeelTests/testAMacOpenByDay HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright }
+          - { name: "a Mac open after dark", tests: HousesitterUITests/FeelTests/testAMacOpenAfterDark HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac }
+          - { name: "a Mac half open", tests: HousesitterUITests/FeelTests/testAMacHalfOpenByDay HousesitterUITests/FeelTests/testAMacHalfOpenAfterDark }
     uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@card-cf437a3d79eb
     with:
       name: Housesitter, ${{ matrix.name }}
@@ -246,7 +276,7 @@ jobs:
       timeout-minutes: 30
       prepare: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
   # Ouro Feel with the Duo folded shut. A build ships only from a commit that has passed this. Not a matrix, which keeps one
-  # job's outputs: the evidence needs each one's.
+  # job's outputs: the evidence needs each one's. Each has a test that looks at a screen with Ouro Feel, or feel-phones.yml fails it.
   feel-day:
     needs: build-feel
     permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
@@ -255,7 +285,7 @@ jobs:
       name: Housesitter, by day
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testEveryScreenByDay HousesitterUITests/FeelTests/testNothingOpensUnasked
+      only-testing: HousesitterUITests/FeelTests/testAMacAndAChatShutByDay HousesitterUITests/FeelTests/testNothingOpensUnasked
       products-artifact: products-feel
       phones: '["iPhone Duo"]'
       runner: xcode-27
@@ -268,20 +298,33 @@ jobs:
       name: Housesitter, after dark
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testEveryScreenAfterDark
+      only-testing: HousesitterUITests/FeelTests/testAMacAndAChatShutAfterDark HousesitterUITests/FeelTests/testTheHouseShutAfterDark
       products-artifact: products-feel
       phones: '["iPhone Duo"]'
       runner: xcode-27
       before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
-  feel-clock:
+  feel-clock-day:
     needs: build-feel
     permissions: { contents: read, issues: write }
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
     with:
-      name: Housesitter, the clock
+      name: Housesitter, the clock by day
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testTheClockOnTheHouse
+      only-testing: HousesitterUITests/FeelTests/testTheClockOnTheHouseByDay
+      products-artifact: products-feel
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+  feel-clock-dark:
+    needs: build-feel
+    permissions: { contents: read, issues: write }
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    with:
+      name: Housesitter, the clock after dark
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testTheClockOnTheHouseAfterDark HousesitterUITests/FeelTests/testWhatYouAskedForShutAfterDark
       products-artifact: products-feel
       phones: '["iPhone Duo"]'
       runner: xcode-27
@@ -291,10 +334,23 @@ jobs:
     permissions: { contents: read, issues: write }
     uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
     with:
-      name: Housesitter, a long chat and a notification
+      name: Housesitter, a long chat and the house
       project: app/Housesitter.xcodeproj
       scheme: Housesitter
-      only-testing: HousesitterUITests/FeelTests/testUsesALongChat HousesitterUITests/FeelTests/testTappingANotification
+      only-testing: HousesitterUITests/FeelTests/testUsesALongChat HousesitterUITests/FeelTests/testTheHouseShutByDay
+      products-artifact: products-feel
+      phones: '["iPhone Duo"]'
+      runner: xcode-27
+      before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+  feel-notification:
+    needs: build-feel
+    permissions: { contents: read, issues: write }
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    with:
+      name: Housesitter, a notification and what you asked for
+      project: app/Housesitter.xcodeproj
+      scheme: Housesitter
+      only-testing: HousesitterUITests/FeelTests/testTappingANotification HousesitterUITests/FeelTests/testWhatYouAskedForShutByDay
       products-artifact: products-feel
       phones: '["iPhone Duo"]'
       runner: xcode-27

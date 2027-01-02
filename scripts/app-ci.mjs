@@ -63,7 +63,7 @@ export function appChanged(eventName, event, cwd) {
 
 /** jobs: what each UI job came to, as app.yml's `needs` has it. */
 export function requireUIEvidence(jobs) {
-  for (const job of ['core', 'app', 'duo', 'feel-day', 'feel-dark', 'feel-clock', 'feel-chat']) {
+  for (const job of ['core', 'app', 'duo', 'feel-day', 'feel-dark', 'feel-clock-day', 'feel-clock-dark', 'feel-chat', 'feel-notification']) {
     const { result, outputs } = jobs[job] ?? {};
     if (result !== 'success') throw new Error(`The ${job} UI job is ${result || 'missing'}; every UI job must pass`);
     if (job.startsWith('feel-') && outputs?.passed !== 'true') throw new Error(`The ${job} job has no passing native phone evidence`);

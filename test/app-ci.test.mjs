@@ -116,7 +116,7 @@ test('the executable required gate rejects cancelled, failed, skipped and missin
   assert.throws(() => requireAppEvidence('success', 'false', 'success'), /must skip/);
 });
 
-const uiJobs = { core: {}, app: {}, duo: {}, 'feel-day': { passed: 'true' }, 'feel-dark': { passed: 'true' }, 'feel-clock': { passed: 'true' }, 'feel-chat': { passed: 'true' } };
+const uiJobs = { core: {}, app: {}, duo: {}, 'feel-day': { passed: 'true' }, 'feel-dark': { passed: 'true' }, 'feel-clock-day': { passed: 'true' }, 'feel-clock-dark': { passed: 'true' }, 'feel-chat': { passed: 'true' }, 'feel-notification': { passed: 'true' } };
 const uiPassed = () => Object.fromEntries(Object.entries(uiJobs).map(([job, outputs]) => [job, { result: 'success', outputs }]));
 
 test('successful siblings cannot hide cancelled, skipped or missing native UI evidence', () => {
