@@ -1,18 +1,25 @@
 """The plugin's watcher (plugins/housesitter/watch.py): wakes the agent once per new thing, with a fake ouro."""
 from hermetic import tearDownModule  # noqa: F401  (first: a sandboxed HOME and a write tripwire)
+import importlib.util
 import json
 import re
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
 from fake_v2 import FakeV2
-from plugin_base import FLEET, IN, OUT, PLUGIN, PluginCase, iso, slurp
+from plugin_base import FLEET, IN, OUT, PLUGIN, ROOT, PluginCase, iso, slurp
 import peer  # noqa: E402
 import watch  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("page", os.path.join(ROOT, "device", "page.py"))
+page = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(page)
+PORTS = (watch.APP_PORT, watch.APP_HTTPS_PORT)
 
 
 class WatchTest(PluginCase):
@@ -507,6 +514,104 @@ class OnV2(PluginCase):
         self.assertIn("another strand", got["status"])
         self.assertEqual([m["id"] for m in peer.messages(peer.get_gist(OUT)[2])], ["0000bb06"])
         self.assertEqual(peer.send("One more thing.", ts=self.now)["status"], "sent")
+
+class TheApp(PluginCase):
+    """What the watcher tells the agent's daemon of the app on its KVM: a real page, with a stand-in for `tailscale`."""
+    def setUp(self):
+        super().setUp()
+        state = os.path.join(self.dir, "Housesitter.ouro", "state")
+        os.environ["HOUSESITTER_AGENT_STATE"] = state
+        self.v2, self.lines = FakeV2(state), []
+        self.addCleanup(lambda: self.v2.server and self.v2.stop())
+        self.installed = os.path.join(os.environ["HOUSESITTER_HOME"], "page.py")
+        open(self.installed, "w").close()
+        self.page = page.serve(0)
+        self.addCleanup(self.page.server_close)
+        threading.Thread(target=self.page.serve_forever, daemon=True).start()
+        self.addCleanup(self.page.shutdown)
+        port = self.page.server_address[1]
+        ports = patch.object(watch, "APP_PORT", port)
+        ports.start()
+        self.addCleanup(ports.stop)
+        self.net = {"BackendState": "Running", "Self": {"Online": True}}
+        self.web = {"Web": {"attic-kvm.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:%d" % port}}}}}
+        self.w = watch.Watcher(out=self.lines.append, run=self.tailscale)
+
+    def tailscale(self, cmd, **_):
+        self.assertIn(cmd[1:], (["status", "--json", "--peers=false"], ["serve", "status", "--json"]))  # it only asks
+        said = self.net if cmd[1] == "status" else self.web
+        if isinstance(said, Exception):
+            raise said
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(said).encode("utf-8"))
+
+    def told(self):
+        self.v2.apps = {}
+        self.w.tell_app()
+        return self.v2.apps.get("Housesitter")
+
+    def test_it_looks_where_the_page_is(self):
+        self.assertEqual(PORTS, (page.PORT, page.HTTPS_PORT))
+
+    def test_it_says_that_the_app_works_each_time_and_logs_it_once(self):
+        self.assertEqual(self.told(), {"works": True})
+        self.assertEqual(self.told(), {"works": True})
+        self.assertEqual([json.loads(ln)["event"] for ln in self.lines], ["app"])
+
+    def test_each_fault_is_told_with_what_is_wrong(self):
+        up, shared = self.net, self.web
+        here = shared["Web"]["attic-kvm.example.ts.net:8443"]
+        for net, web, why in (
+            ({"BackendState": "NeedsLogin"}, shared, "isn't connected (it says NeedsLogin)"),
+            ({"BackendState": "Running", "Self": {"Online": False}}, shared, "lost its connection"),
+            (up, {}, "run there: tailscale serve --bg --https=8443 http://127.0.0.1:%d" % watch.APP_PORT),
+            (up, {"Web": {"attic-kvm.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}}}, "doesn't share its page"),
+            (up, {"Web": {"attic-kvm.example.ts.net:443": here}}, "doesn't share its page"),
+            (FileNotFoundError(), shared, "can't tell whether phones reach it"),
+            (up, subprocess.TimeoutExpired("tailscale", 10), "can't tell whether phones reach it"),
+            ([], shared, "can't tell whether phones reach it"),
+        ):
+            with self.subTest(why=why, net=net):
+                self.net, self.web = net, web
+                told = self.told()
+                self.assertIs(told["works"], False)
+                self.assertIn(why, told["why"])
+
+    def test_a_page_that_stopped_is_told(self):
+        self.page.shutdown()
+        self.page.server_close()
+        self.assertIn("its page doesn't answer on this KVM", self.told()["why"])
+
+    def test_another_program_on_its_port_is_not_the_app(self):
+        with patch.object(watch, "APP_PORT", self.v2.server.server_address[1]):
+            self.assertIn("something else answers", self.told()["why"])
+
+    def test_an_ouro_v2_from_before_apps_leaves_no_line_in_the_log(self):
+        self.v2.apps = None
+        self.w.tell_app()
+        self.assertEqual(self.lines, [])
+
+    def test_a_daemon_that_is_down_is_logged_once_and_told_when_it_is_back(self):
+        self.v2.stop()
+        self.w.tell_app()
+        self.w.tell_app()
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn("error", json.loads(self.lines[0]))
+        self.v2.start()
+        self.assertEqual(self.told(), {"works": True})
+
+    def test_a_kvm_without_the_app_tells_nothing(self):
+        os.remove(self.installed)
+        self.assertIsNone(self.told())
+
+    def test_an_agent_still_on_the_old_engine_is_told_nothing(self):
+        with patch.object(watch, "on_v2", return_value=False):
+            self.assertIsNone(self.told())
+
+    def test_a_fault_in_one_look_does_not_end_the_next(self):
+        with patch.object(self.w, "tell_app", side_effect=[RuntimeError("odd"), None, SystemExit]), patch.object(watch.time, "sleep"):
+            self.assertRaises(SystemExit, self.w.keep_telling)
+        self.assertEqual([json.loads(ln)["error"] for ln in self.lines], ["RuntimeError: odd"])
+
 
 if __name__ == "__main__":
     unittest.main()

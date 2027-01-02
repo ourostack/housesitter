@@ -17,6 +17,9 @@ On ouro-v2 the watcher asks the agent's own daemon for the turn, under the event
 On the old engine a wake starts two Node processes, about 120 MB on a KVM with under 1 GB. So one that fails is tried again after a growing
 wait (30 s to 10 min), and one that `ouro` refuses (it would refuse it every time) is tried once per run of this program;
 Ouroboros is told once, and watch-refused.json keeps the reason until a wake gets through.
+On ouro-v2 it also looks at the app on this KVM (device/page.py) and tells the agent's daemon whether it works, every APP_SEC and in a
+thread of its own, so that no wait for GitHub makes a working app look dead. `ouro-v2 doctor` counts the app as a way for people to
+reach the agent for as long as it hears that. Nothing here starts the app or shares it again: the sitter does.
 Each tick it also flushes whatever peer messages are still queued (peer.flush_if_due): sends go out at once, so the
 queue holds only what GitHub's rate limit made wait, and it goes when GitHub allows.
 
@@ -26,6 +29,7 @@ It remembers what it has woken the agent for in watch-seen.json and watch-state.
     python3 watch.py [--once]
 """
 import glob
+import http.client
 import json
 import os
 import re
@@ -45,6 +49,9 @@ WOKEN_MAX = 500
 PEER_STALE_SEC = 3600  # an older message is logged, not delivered: by then it describes a past that has moved on
 WAKE_WAIT_MAX_SEC = 600
 LEFT_SEC = 600  # how long a message left to another strand is looked at again: a KVM still up by then has long had it
+APP = "Housesitter"  # the app's name in `ouro-v2 doctor`, the same on every KVM
+APP_PORT, APP_HTTPS_PORT = 8787, 8443  # page.py's
+APP_SEC = 30  # the daemon counts what it heard for 3 minutes, so a few looks can fail
 # The `code:` lines of an `ouro` refusal that trying again cannot change.
 REFUSED = re.compile(r"^code: (needs-\S+|\S*invalid\S*)$", re.M)
 
@@ -79,6 +86,49 @@ def agent_state():
 def on_v2():
     """Whether the agent lives on ouro-v2, also while that is down: the old engine must never start beside it."""
     return os.path.exists(os.path.join(agent_state(), "ouro.db"))
+
+
+def ask_v2(path, body):
+    """A request to the agent's own daemon, whose address and key change when it starts."""
+    with open(os.path.join(agent_state(), "daemon.json")) as f:
+        at = json.load(f)
+    return urllib.request.Request("http://%s%s" % (at["addr"], path), data=json.dumps(body).encode("utf-8"),
+                                  headers={"Authorization": "Bearer " + at["token"], "Content-Type": "application/json"})
+
+
+def app_fault(run=subprocess.run):
+    """Why a phone can't open the app on this KVM, and what to do there, as far as the KVM can tell. None when nothing is wrong."""
+    page = http.client.HTTPConnection("127.0.0.1", APP_PORT, timeout=10)
+    try:
+        page.request("GET", "/")
+        got = page.getresponse()
+        # Without a name from Tailscale the app turns everyone away, in its own words.
+        if got.status != 403 or not json.loads(got.read(1000))["error"].startswith("Open this page over Tailscale"):
+            return "something else answers on port %d, where its page should be" % APP_PORT
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "something else answers on port %d, where its page should be" % APP_PORT
+    except (OSError, http.client.HTTPException) as e:
+        return "its page doesn't answer on this KVM (%s). The sitter starts it: see whether the sitter runs, and page.log beside it" % (one_line(e, 80) or type(e).__name__)
+    finally:
+        page.close()
+
+    def tailscale(*args):
+        r = run(["tailscale"] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        return json.loads(r.stdout)
+    try:
+        net = tailscale("status", "--json", "--peers=false")
+        if net["BackendState"] != "Running":
+            return "Tailscale on this KVM isn't connected (it says %s), so no phone reaches the app" % one_line(net["BackendState"], 40)
+        if (net.get("Self") or {}).get("Online") is False:
+            return "this KVM has lost its connection to Tailscale, so no phone reaches the app"
+        shared = tailscale("serve", "status", "--json").get("Web") or {}
+        for address, site in shared.items():
+            to = ((site.get("Handlers") or {}).get("/") or {}).get("Proxy")
+            if address.endswith(":%d" % APP_HTTPS_PORT) and to == "http://127.0.0.1:%d" % APP_PORT:
+                return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+        return "can't tell whether phones reach it: asking `tailscale` on this KVM failed (%s)" % type(e).__name__
+    return "Tailscale on this KVM doesn't share its page. To share it, run there: tailscale serve --bg --https=%d http://127.0.0.1:%d" % (APP_HTTPS_PORT, APP_PORT)
 
 
 def last_turn_ms(previous):
@@ -121,6 +171,7 @@ class Watcher:
         self.refused = set()
         self.wake_fails, self.wake_after = 0, 0
         self.turn_ended = None
+        self.app = None
 
     # ---------- memory ----------
 
@@ -181,11 +232,8 @@ class Watcher:
         """Ask ouro-v2 for the turn, with all of his tools, as `ouro msg` gives him: with less trust ouro-v2 runs commands only in a
         sandbox, which this KVM's kernel doesn't have. Its answer comes when the turn has ended, so one that says nothing for a few seconds has begun,
         and the daemon goes on with it by itself, also through a restart."""
-        with open(os.path.join(agent_state(), "daemon.json")) as f:
-            at = json.load(f)
-        ask = urllib.request.Request("http://%s/v1/conversations/housesitter-watch/messages" % at["addr"],
-                                     data=json.dumps({"message": message, "inbound_key": eid, "trust": "family", "claimed_name": "housesitter watch", "caller_why": because}).encode("utf-8"),
-                                     headers={"Authorization": "Bearer " + at["token"], "Content-Type": "application/json"})
+        ask = ask_v2("/v1/conversations/housesitter-watch/messages",
+                     {"message": message, "inbound_key": eid, "trust": "family", "claimed_name": "housesitter watch", "caller_why": because})
         said = []
 
         def wait():
@@ -450,6 +498,35 @@ class Watcher:
                       "how": "a drill: sitter_status with simulate \"stale-heartbeat\" answers the same way; nothing on the Mac changed"}):
             os.rename(path, "%s.consumed-%s" % (path, ts))
 
+    # ---------- the app ----------
+
+    def tell_app(self):
+        """Tell the agent's daemon whether the app on this KVM works. One without the app has nothing to tell."""
+        if not on_v2() or not os.path.exists(os.path.join(env("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter"), "page.py")):
+            return
+        why = app_fault(self.run)
+        now = {"works": False, "why": why} if why else {"works": True}
+        try:
+            with urllib.request.urlopen(ask_v2("/v1/apps/" + APP, now), timeout=10):
+                pass
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return  # an ouro-v2 from before it heard of apps
+            now = {"error": "ouro-v2 answered %d: %s" % (e.code, one_line(e.read(300).decode("utf-8", "replace")))}
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
+            now = {"error": one_line(e) or type(e).__name__}  # the daemon isn't there; the next look tells it
+        if now != self.app:
+            self.app = now
+            self.say(event="app", **now)
+
+    def keep_telling(self):
+        while True:
+            try:
+                self.tell_app()
+            except Exception as e:  # noqa: BLE001 - a fault in one look never ends the next
+                self.say(event="error", source="app", error=one_line("%s: %s" % (type(e).__name__, e), 300))
+            time.sleep(APP_SEC)
+
     # ---------- the loop ----------
 
     def tick(self):
@@ -484,6 +561,10 @@ def main(argv):
         return 2
     w = Watcher()
     w.say(event="start", every_sec=int(env("HOUSESITTER_WATCH_SEC", "30")), agent=env("HOUSESITTER_AGENT", "housesitter"))
+    if "--once" in argv:
+        w.tell_app()
+    else:
+        threading.Thread(target=w.keep_telling, daemon=True).start()
     while True:
         w.tick()
         if "--once" in argv:
