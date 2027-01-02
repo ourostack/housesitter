@@ -22,6 +22,29 @@ import XCTest
         XCTFail("\(element) can't be touched on the open phone")
     }
 
+    /// Half opens the shut phone. On the simulator iOS can stop partway and go back to the cover with the hinge half open (#2142):
+    /// then it is shut and half opened once more, and the log says so. Sent back twice, the test fails. Only iOS picks the display,
+    /// so the window's size tells this apart from a fault in the app.
+    private func halfOpen(_ hinge: OuroDuoHinge, _ app: XCUIApplication) throws {
+        func sides() -> [CGFloat] {
+            let size = app.windows.firstMatch.frame.size
+            return [size.width, size.height].sorted()
+        }
+        let cover = sides()
+        for again in [false, true] {
+            if again {
+                print("iOS went back to the cover with the hinge half open: folding once more")
+                try hinge.set(.closed)
+                sleep(3)
+            }
+            try hinge.set(.partiallyOpen)
+            sleep(3)
+            let inside = expectation(for: NSPredicate { _, _ in MainActor.assumeIsolated { sides() != cover } }, evaluatedWith: nil)
+            if XCTWaiter().wait(for: [inside], timeout: 20) == .completed { return }
+        }
+        XCTFail("iOS kept the app on the cover, \(cover), with the hinge half open")
+    }
+
     func testAMacFollowsTheFold() throws {
         guard ProcessInfo.processInfo.environment["OURO_DUO_POSTURE_DIR"] != nil else { throw XCTSkip("Needs a Duo that folds: CI's Duo job runs it.") }
         continueAfterFailure = true
@@ -363,7 +386,7 @@ extension DuoTests {
         XCTAssertTrue((cover.width > cover.height ? screen : control).waitForExistence(timeout: 20), "Studio stays selected on the cover")
         _ = namedBack(in: app, "Folded shut on Studio")
         try hinge.shot("folded-shut-mac")
-        try hinge.set(.partiallyOpen)
+        try halfOpen(hinge, app)
         XCTAssertTrue(control.waitForExistence(timeout: 20))
         XCTAssertTrue(studio.waitForNonExistence(timeout: 10))
         XCTAssertTrue(buttons.element.wait(for: \.label, toEqual: original, timeout: 10), "the tabletop keeps its original Back label")
