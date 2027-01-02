@@ -16,7 +16,7 @@ test('phone-first real Mac page agrees with the synthetic notice, including unav
   try {
     for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 1280, height: 900 }]) {
       for (const colorScheme of ['light', 'dark']) {
-        for (const mode of ['open', 'unavailable', 'closed', 'table']) {
+        for (const mode of ['open', 'unavailable', 'closed', 'table', 'system', 'system-history', 'system-normal']) {
           const context = await browser.newContext({ viewport, colorScheme, reducedMotion: 'reduce', serviceWorkers: 'block' });
           try {
             const refused = [];
@@ -45,11 +45,22 @@ test('phone-first real Mac page agrees with the synthetic notice, including unav
               assert.match(text, /Its compressed memory is 82% full \(at \d\d:\d\d\); when it is full, macOS stops programs and the Mac can restart/);
               assert.match(text, /Most memory now: copilot 24\.0 GB, claude 6\.0 GB/);
               assert.match(fixture.notice, /table of compressed memory was 82% full \(820 of 1000 segments\)[\s\S]*Most memory now: copilot 24\.0 GB, claude 6\.0 GB/);
+            } else if (mode === 'system' || mode === 'system-history') {
+              assert.match(text, /Fseventsd \(PID 42\) held 8\.2 GB \(6\.3 GB of it compressed\)/);
+              assert.match(fixture.notice, /fseventsd \(PID 42\) held 8\.2 GB \(6\.3 GB of it compressed\)/);
+              assert.match(text, /earlier size and onset unknown/);
+              assert.match(text, /restart safety is untested and this report takes no action/);
+              if (mode === 'system-history') assert.match(text, /3 samples from .* to /);
+              assert.doesNotMatch(text + fixture.notice, /14\.5 GB|fseventsd caused|memory box/);
             } else {
               assert.doesNotMatch(text, /Most memory now|is open|could not be read/);
+              if (mode === 'system-normal') {
+                assert.doesNotMatch(text, /Fseventsd/);
+                assert.equal(fixture.notice, undefined);
+              }
             }
-            if (mode !== 'table') assert.match(fixture.notice, /same group total can appear beside several apps/);
-            assert.doesNotMatch(text + fixture.notice, /44\.4|undefined|NaN|\[object Object\]/);
+            if (mode !== 'table' && !mode.startsWith('system')) assert.match(fixture.notice, /same group total can appear beside several apps/);
+            assert.doesNotMatch(text + (fixture.notice ?? ''), /44\.4|undefined|NaN|\[object Object\]/);
             const stem = `${viewport.width}-${colorScheme}-${mode}`;
             fs.writeFileSync(path.join(evidence, `${stem}.json`), JSON.stringify({ fixture, visible: text }, null, 2));
             for (const zoom of [100, 200]) {
