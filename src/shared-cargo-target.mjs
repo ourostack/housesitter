@@ -1,6 +1,7 @@
 // The one Rust build folder a Mac's cargo config shares between all checkouts (`build.target-dir` in ~/.cargo/config.toml). It is beside
 // no Cargo.toml, so the build-output stage never finds it, and cargo itself removes nothing: on a Mac with many agents it grew by
-// 15 GiB in three hours. Every checkout path gets builds of its own there, which nothing uses once that checkout is done.
+// 15 GiB in three hours. Checkouts of one repository write to the same builds, and each rebuild leaves the object files of the one it
+// replaced, so those go too, however new the build is.
 // This takes single builds out of it, not the folder, which is never quiet. Cargo's own locks are held while they are moved aside,
 // so no build meets a folder that is half gone; a build that needs one later makes it again.
 import fs from 'node:fs';
@@ -66,6 +67,26 @@ export function staleBuilds(profile, { now, quiet, publishedQuiet }) {
     .filter((x) => now - x.newest >= quiet && (now - x.newest >= publishedQuiet || isCache(profile, x.dir) || !published(x.dir)));
 }
 
+const OBJECT = /^([^.]+)\.[0-9a-z]+\.([0-9a-z]+)\.rcgu\.o$/; // `<crate>-<hash>.<part>.<run of the compiler>.rcgu.o`
+/** In one profile, the object files a later run of the compiler replaced: [{ file, bytes }]. rustc names them after its run and never removes them.
+ * A program or library there was made from the newest run's, and holds its own code: the others only name the lines in a backtrace of an older one.
+ * One with a second name stays: it may be one the newest run took unchanged, old time and all, from `incremental`. Some only older runs share
+ * stay that way too, until the whole build goes. */
+export function replacedObjects(profile) {
+  return listDirs(path.join(profile, 'build')).flatMap(listDirs).map((u) => path.join(u, 'out')).filter(isDir).flatMap((out) => {
+    const crates = new Map(); // crate -> its newest time in each run, and the files
+    for (const n of names(out)) {
+      const [, crate, run] = OBJECT.exec(n) ?? []; if (!run) continue;
+      const file = path.join(out, n); let s; try { s = fs.lstatSync(file); } catch { continue; }
+      if (!s.isFile()) continue;
+      const c = crates.get(crate) ?? { runs: new Map(), files: [] }; crates.set(crate, c);
+      c.runs.set(run, Math.max(c.runs.get(run) ?? 0, s.mtimeMs));
+      if (s.nlink === 1) c.files.push({ run, file, bytes: s.blocks * 512 });
+    }
+    return [...crates.values()].flatMap(({ runs, files }) => { const last = Math.max(...runs.values()); return files.filter((x) => runs.get(x.run) < last).map(({ file, bytes }) => ({ file, bytes })); });
+  });
+}
+
 const said = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 29 }); return !r.error && !r.signal && r.stdout ? r.stdout : null; };
 const onThisMac = { openFiles: () => said('/usr/sbin/lsof', ['-nPw', '-Fn']), commands: () => said('/bin/ps', ['-axww', '-o', 'command=']), clock: Date.now };
 
@@ -75,9 +96,25 @@ const onThisMac = { openFiles: () => said('/usr/sbin/lsof', ['-nPw', '-Fn']), co
 const LOCKED = /^\S+ (\+\S+ )?(build|b|check|c|clippy|doc|d|fix|fmt|metadata|rustc|fetch|update|tree|locate-project)( |$)/;
 const runs = (commands) => commands === null || commands.split('\n').some((l) => /^(\S*\/)?cargo(-[\w-]+)?( |$)/.test(l) && !LOCKED.test(l));
 
+/** Removes what `replacedObjects` finds, except a file that is open, until `end`. Run with cargo's locks held; a running test needs none of them. */
+export function clearReplaced(profile, { end = Infinity }, on = onThisMac) {
+  const r = { objects: 0, objectBytes: 0, objectsKept: 0 }, found = replacedObjects(profile), files = found.length ? on.openFiles() : '';
+  if (files === null) return { ...r, objectsKept: found.length };
+  const open = new Set(files.split('\n').filter((l) => l.startsWith(`n${profile}/`)).map((l) => l.slice(1))), times = new Map();
+  for (const { file, bytes } of found) {
+    if (on.clock() >= end) break;
+    if (open.has(file)) { r.objectsKept++; continue; }
+    const out = path.dirname(file);
+    try { if (!times.has(out)) times.set(out, fs.statSync(out)); fs.unlinkSync(file); r.objects++; r.objectBytes += bytes; } catch { r.objectsKept++; }
+  }
+  for (const [out, s] of times) try { fs.utimesSync(out, s.atimeMs / 1000, s.mtimeMs / 1000); } catch { /* it only waits longer */ } // this wasn't a build, so its quiet time goes on
+  return r;
+}
+
 /** Moves those of `dirs` that are still stale and that nothing uses into `aside`, until `end`. Run with cargo's locks held. */
 export function moveStale(profile, aside, dirs, { now, quiet, end = Infinity, commands }, on = onThisMac) {
-  const r = { moved: 0, bytes: 0, kept: 0 }, caches = runs(commands ?? on.commands()), files = on.openFiles();
+  const r = { moved: 0, bytes: 0, kept: 0 }; if (!dirs.length) return r;
+  const caches = runs(commands ?? on.commands()), files = on.openFiles();
   if (files === null) return { ...r, kept: dirs.length };
   const used = new Set(files.split('\n').filter((l) => l.startsWith(`n${profile}/`)).map((l) => l.slice(profile.length + 2).split('/')).map((p) => p.slice(0, p[0] === 'build' ? 3 : 2).join('/')));
   fs.mkdirSync(aside, { recursive: true });
@@ -103,17 +140,20 @@ function clear(aside, late) {
 
 /**
  * Trims the shared build folder. A profile a build is using for the whole `lockWait` (seconds, for each lock) is left for the next pass.
- * `commands` stands in for the running commands in a test. Returns { removed, bytes, kept, busy }; `removed` counts builds. A dry run takes no lock, asks nothing about use and changes nothing.
+ * `commands` stands in for the running commands in a test. Returns { removed, objects, bytes, kept, busy }; `removed` counts builds, `objects` files of replaced ones. A dry run takes no lock, asks nothing about use and changes nothing.
  */
 export function trimSharedCargoTarget(dir, { now = Date.now(), quiet, publishedQuiet, dry = false, lockWait = 20, late = () => false, commands }) {
-  const total = { removed: 0, bytes: 0, kept: 0, busy: 0 };
+  const total = { removed: 0, objects: 0, bytes: 0, kept: 0, busy: 0 };
   // What a run that was cut off had already moved.
   if (!dry) for (const n of names(dir)) if (n.startsWith(ASIDE) && isDir(path.join(dir, n))) clear(path.join(dir, n), late);
   for (const profile of profilesIn(dir)) {
     if (late()) break;
-    const stale = staleBuilds(profile, { now, quiet, publishedQuiet });
-    if (dry) { total.removed += stale.length; total.bytes += stale.reduce((n, x) => n + x.bytes, 0); continue; }
-    if (!stale.length) continue;
+    const stale = staleBuilds(profile, { now, quiet, publishedQuiet }), replaced = replacedObjects(profile);
+    if (dry) {
+      const left = replaced.filter((x) => !stale.some((b) => x.file.startsWith(`${b.dir}/`)));
+      total.removed += stale.length; total.objects += left.length; total.bytes += [...stale, ...left].reduce((n, x) => n + x.bytes, 0); continue;
+    }
+    if (!stale.length && !replaced.length) continue;
     const aside = path.join(dir, `${ASIDE}${process.pid}-${path.relative(dir, profile).replaceAll('/', '-')}`), wait = LOCKS.length * lockWait * 1000;
     // Ending this command ends only the first `lockf`, so the one that moves things stops by itself, well before that.
     const opts = { now, quiet, end: Date.now() + wait + 150000, commands }, self = [process.execPath, fileURLToPath(import.meta.url), profile, aside, JSON.stringify(opts)];
@@ -121,7 +161,7 @@ export function trimSharedCargoTarget(dir, { now = Date.now(), quiet, publishedQ
     const cmd = LOCKS.reduceRight((rest, l) => ['/usr/bin/lockf', '-k', '-s', '-t', String(lockWait), path.join(profile, l), ...rest], self);
     const r = spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf8', input: JSON.stringify(stale.map((x) => x.dir)), timeout: wait + 240000 });
     let did = null; try { did = JSON.parse(r.stdout); } catch { /* a lock wasn't free, or it was ended */ }
-    if (did) { total.removed += did.moved; total.bytes += did.bytes; total.kept += did.kept; } else total.busy++;
+    if (did) { total.removed += did.moved; total.objects += did.objects; total.bytes += did.bytes + did.objectBytes; total.kept += did.kept + did.objectsKept; } else total.busy++;
     clear(aside, late);
   }
   return total;
@@ -129,5 +169,6 @@ export function trimSharedCargoTarget(dir, { now = Date.now(), quiet, publishedQ
 
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [, , profile, aside, opts] = process.argv;
-  process.stdout.write(JSON.stringify(moveStale(profile, aside, JSON.parse(fs.readFileSync(0, 'utf8')), JSON.parse(opts))));
+  const moved = moveStale(profile, aside, JSON.parse(fs.readFileSync(0, 'utf8')), JSON.parse(opts));
+  process.stdout.write(JSON.stringify({ ...moved, ...clearReplaced(profile, JSON.parse(opts)) }));
 }
