@@ -33,7 +33,8 @@ test('a card has a session from when another Mac says so until that one ends or 
   sit(3, seat('home/garden/pond', MIN, { unfinished: true }));
   sit(4, seat('example/garden#7', MIN));
   sit(5, 'not a record');
-  assert.deepEqual(await look(), ['garden/shed'], 'not one that fell silent, was cut off, is on an issue or says nothing');
+  assert.deepEqual(await look(), ['example/garden#7', 'garden/shed'], 'not one that fell silent, was cut off or says nothing');
+  git(other, 'push', '-q', 'origin', `:${ref(4)}`);
   sit(2, seat('home/garden/fence', 0, { host: 'cabin.local' }));
   assert.deepEqual(await look(), ['garden/fence', 'garden/shed'], 'it showed itself again');
   assert.deepEqual([...await sessions()].sort(), [['garden/fence', [{ host: 'cabin.local', at: NOW }]], ['garden/shed', [{ host: null, at: NOW - MIN }]]], 'and on which machine');

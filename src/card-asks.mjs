@@ -53,6 +53,19 @@ const wordsOf = (said) => {
   return (quoted ? quoted[1] : said).trim();
 };
 
+/** The issues and pull requests that do a step, as `<owner>/<repository>#<number>`: the one in review, and those it waits for to merge or
+ *  close. Any other it mentions may be history, and a wait for a release is over only after its work is. */
+function issuesOf({ state, evidence = '' } = {}) {
+  const issue = String.raw`([\w-]+\/[\w.-]+)(?:#|\/(?:pull|issues)\/)(\d+)`, name = ([, repo, n]) => `${repo}#${n}`;
+  const review = state === 'in review' ? new RegExp(issue).exec(evidence) : null;
+  const waits = [...evidence.matchAll(/Waits for .*?(?=\. |$)/g)].flatMap(([said]) => [...said.matchAll(new RegExp(`${issue} to (?:merge|close)\\b`, 'g'))]);
+  return [...new Set([...review ? [review] : [], ...waits].map(name))];
+}
+const withIssues = (part, step) => {
+  const on = part.done ? [] : issuesOf(step);
+  return on.length ? { ...part, on } : part;
+};
+
 const idOf = (...of) => createHash('sha256').update(of.join('\n')).digest('hex').slice(0, 24);
 
 /** The state and evidence of each row of the card's Steps table. */
@@ -83,7 +96,7 @@ function movedOn(card, text, askedFor) {
     const parts = [...said.matchAll(/^- `([^`]+)`: (.*)$/gm)].map(([, step, part]) => {
       const { state, evidence } = steps.get(step) ?? {}, told = `. ${evidence}`, own = part.trim();
       const bare = evidence && own.endsWith(told) ? own.slice(0, -told.length) : own.replace(MOVED_NOTE, '');
-      return { step, text: bare.replace(/ \(also `[^`]+`\)$/, ''), done: OVER.includes(state) };
+      return { step, ...withIssues({ text: bare.replace(/ \(also `[^`]+`\)$/, ''), done: OVER.includes(state) }, steps.get(step)) };
     });
     const untold = parts.some((p) => /^tell-the-person(-\d+)?$/.test(p.step) && !p.done);
     if (!words || (field('How it ended') && !untold)) return [];
@@ -91,11 +104,12 @@ function movedOn(card, text, askedFor) {
   });
 }
 
-/** What a card says was asked: `{ status, changed, asks: [{ id, by, words, asked, parts: [{ text, done }] }] }`, `by` as the card names them.
+/** What a card says was asked: `{ status, changed, asks: [{ id, by, words, asked, parts: [{ text, done, on }] }] }`, `by` as the card names them
+ *  and `on` the issues and pull requests that an open part's step is done in, if it names any.
  *  The id comes from the card and the entry's first line or old record, so every Mac with the card gives it the same one. */
 export function asksOn({ card, text }) {
   const section = /^## Asked for[ \t]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m.exec(text)?.[1] ?? '';
-  const asks = [];
+  const asks = [], steps = stepsOf(text);
   let ask = null;
   for (const line of section.split(/\r?\n/)) {
     const head = /^- \*\*([^*]+?):\*\*\s*(.*)$/.exec(line);
@@ -106,7 +120,7 @@ export function asksOn({ card, text }) {
       ask = null; // other text, which is not part of the entry above it
     } else if (ask && line.trim()) {
       const [, mark, part] = /^\s+[-*+] (?:\[(.)\]|Done:)\s+(.*)$/.exec(line) ?? [];
-      if (part) ask.parts.push({ text: partText(part), done: mark !== ' ' });
+      if (part) ask.parts.push(withIssues({ text: partText(part), done: mark !== ' ' }, steps.get(/ \(`([^`]+)`\)/.exec(part)?.[1])));
       else if (!ask.parts.length && !/^\s+[-*+] /.test(line)) ask.said += `\n${line.trim()}`;
     }
   }

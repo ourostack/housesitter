@@ -89,6 +89,19 @@ test('the last open part of a card is held by the machine of its session, also o
   assert.deepEqual([two.asks[0].working, two.others, two.asks[0].parts.some((p) => p.who)], ['this', [], false], 'which of two it is on, nobody says');
 });
 
+test('a part is held by whoever has the issue or pull request that its step is done in, also with other parts left', () => {
+  const steps = [['hinge', 'in review', 'https://github.com/example/garden/pull/7 is up. It follows example/old#1'], ['latch', 'pending', 'Ordered in example/old#2. Waits for example/garden#8 to close. Waits for example/garden#9 to be released'], ['oil', 'delivered', 'Waits for example/garden#7 to merge'], ['bell', 'pending', 'See example/garden#7']];
+  const table = `\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, said]) => `| ${id} | — | — | ${state} | ${said} |`).join('\n')}\n`;
+  const gate = card(entry('mend the gate', ['[ ] hang it (`hinge`)', '[ ] shut it (`latch`)', '[x] oil it (`oil`)', '[ ] ring it (`bell`)']));
+  const cards = [{ ...gate, text: gate.text + table }];
+  assert.deepEqual(asksOn(cards[0]).asks[0].parts.map((p) => p.on), [['example/garden#7'], ['example/garden#8'], undefined, undefined]);
+  const working = new Map(['7', '8', '9'].flatMap((n) => [...on(`example/garden#${n}`, 'a Dev Box', ...n === '8' ? ['home'] : [])]));
+  const { asks: [ask], others } = told(all({ cards }), { working });
+  assert.deepEqual(others.map(({ name, parts }) => [name, parts.map((p) => p.part)]), [['a Dev Box', [1, 2]]]);
+  assert.match(others[0].id, /^\S+$/, 'a KVM takes no spaces in it');
+  assert.deepEqual(ask.parts.map((p) => p.who), [undefined, { now: true, next: null }, undefined, undefined]);
+});
+
 test('words cut through an emoji are still text the app can read', () => {
   const long = 'x'.repeat(7999) + '😀';
   const [{ words, parts: [part] }] = told(all({ cards: [card(entry(long, [`[ ] ${long}`]))] })).asks;

@@ -1,4 +1,4 @@
-// Which cards of a desk an agent's session is working on, on any Mac. Desk keeps one ref per session in the desk's own
+// Which cards of a desk, and which issues, an agent's session is working on, on any Mac. Desk keeps one ref per session in the desk's own
 // repository, `refs/seats/<hash>`: its commit's subject says the card and when the session last showed itself. Desk sends a new
 // one every three minutes and takes the ref away when the session ends.
 import { execFile } from 'node:child_process';
@@ -23,14 +23,14 @@ async function seatsOf(desk, known) {
     for (const line of (await git('log', '--no-walk', '--format=%H %s', ...fresh)).split('\n').filter(Boolean)) {
       let said = null;
       try { said = JSON.parse(line.slice(line.indexOf(' ') + 1)); } catch { /* not a session's record */ }
-      const [, card] = /^[^/#]+\/([^/#]+\/[^/#]+)$/.exec(said?.seat ?? '') ?? []; // `<desk>/<track>/<card>`; an issue's has a #
+      const [, card = /^[\w.-]+\/[\w.-]+#\d+$/.exec(said?.seat ?? '')?.[0]] = /^[^/#]+\/([^/#]+\/[^/#]+)$/.exec(said?.seat ?? '') ?? []; // `<desk>/<track>/<card>`, or an issue as `<owner>/<repository>#<number>`
       known[line.split(' ')[0]] = { card: said?.unfinished ? null : card ?? null, at: Date.parse(said?.lastActivityAt) || 0, host: typeof said?.host === 'string' ? said.host : null };
     }
   }
   return Object.fromEntries(shown.filter((sha) => known[sha]).map((sha) => [sha, known[sha]]));
 }
 
-/** The cards, as `<track>/<card>`, that a session has now, each with the machine of every such session and when it last showed itself. A desk that can't be asked keeps its last answer, which runs out by itself. */
+/** The cards, as `<track>/<card>`, and the issues that a session has now, each with the machine of every such session and when it last showed itself. A desk that can't be asked keeps its last answer, which runs out by itself. */
 export async function cardSessions(desks, file, { now = Date.now() } = {}) {
   const before = readJson(file) ?? {}, seats = {};
   await Promise.all([...new Set(desks)].filter((desk) => fs.existsSync(path.join(desk, '.git'))).map(async (desk) => {
