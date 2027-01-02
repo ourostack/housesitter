@@ -1078,23 +1078,28 @@ syncBuiltinESMExports();
   const run = (...args) => { const r = spawnSync(process.execPath, ['--import', fake, BIN, 'peer', 'drill', ...args, '--json', '--why', 'a synthetic test'], { encoding: 'utf8', env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config } }); return [r.status, JSON.parse(r.stdout.trim().split('\n').at(-1))]; };
   const calls = () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
 
-  let [status, said] = run('no', 'key');
-  assert.deepEqual([status, said.ok, said.kvm.mac, calls().length], [0, true, 'studio', 0]);
+  let [status, said] = run('no', 'key', '--mac', 'mini');
+  assert.deepEqual([status, said.ok, said.kvm.mac, calls().length], [1, false, 'mini', 0]);
   assert.match(said.kvm.why, /no root key/);
   fs.mkdirSync(path.join(home, '.ssh'));
   for (const n of ['mini', 'studio']) fs.writeFileSync(path.join(home, '.ssh', `housesitter-${n}-ecdsa`), '');
+  const studio = 'root@192.0.2.8', mini = 'root@192.0.2.7';
   run('own');
   run('other', '--mac', 'mini');
   run('--end');
-  assert.deepEqual(calls().map(([to, d]) => [to, d.label]), [['root@192.0.2.8', 'own'], ['root@192.0.2.7', 'other'], ['root@192.0.2.7', 'other']]);
-  assert.ok(Date.parse(calls()[1][1].until) > Date.now() && Date.parse(calls()[2][1].until) <= Date.now());
-  run('again', '--mac', 'mini');
+  assert.deepEqual(calls().map(([to, d]) => [to, d.label, Date.parse(d.until) > Date.now()]), [[studio, 'own', true], [mini, 'other', true], [studio, 'other', false], [mini, 'other', false]]);
+
+  // A mark that failed may have arrived all the same, so --end asks for it until that KVM answers.
   fs.writeFileSync(answer, '255');
+  [status, said] = run('cut off', '--mac', 'mini');
+  assert.deepEqual([status, said.ok], [1, false]);
   [status, said] = run('--end');
-  assert.deepEqual([status, said.ok, said.kvm.mac], [1, false, 'mini'], 'it says that the KVM goes on with it');
-  fs.writeFileSync(answer, '3');
-  [status, said] = run('he', 'lives', 'elsewhere');
-  assert.deepEqual([status, said.kvm], [0, undefined]);
+  assert.deepEqual([status, said.ok, said.kvms.map((k) => k.mac)], [1, false, ['mini']]);
+  fs.rmSync(answer);
+  [status, said] = run('--end');
+  assert.deepEqual([status, said.kvms], [0, [{ mac: 'mini' }]]);
+  [status, said] = run('--end');
+  assert.deepEqual([status, said.kvms], [0, undefined]);
 });
 
 test('a planned drill: `peer drill` labels everything sent until it ends, and the watch says so when it wakes the agent', async () => {
