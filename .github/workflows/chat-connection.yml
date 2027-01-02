@@ -1,0 +1,19 @@
+name: Chat connection proof
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - app/HousesitterKit/Sources/HousesitterKit/Talk.swift
+      - app/HousesitterKit/Tests/HousesitterKitTests/TalkTests.swift
+      - .github/workflows/chat-connection.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  chat:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Reproduce the first late read with fake time and KVMs
+        run: swift test --package-path app/HousesitterKit --filter TalkTests

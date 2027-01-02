@@ -1,4 +1,6 @@
 @testable import HousesitterKit
+import Foundation
+import Network
 import Testing
 
 /// How much of a long conversation is open.
@@ -60,5 +62,75 @@ import Testing
         many = said(0..<40)
         many[20].state = "waiting"
         #expect(Talk.Opened.start(many, nil) == 20)
+    }
+
+    @Test(arguments: [16.0, 25, 45]) func aSingleLateFirstReadIsStillConnecting(_ seconds: Double) async throws {
+        let server = try ChatKVM(), kvm = try #require(KVM(await server.start()))
+        defer { server.stop() }
+        let suite = UUID().uuidString, store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var time = Date.now
+        let talk = Talk(kvm: kvm, store: store)
+        talk.now = { time }
+
+        async let first: Void = talk.refresh()
+        await server.next()
+        time += seconds
+        server.reply(status: 502)
+        await first
+        #expect(!talk.read && talk.trouble == nil, "one late first read still shows the existing connecting note")
+
+        async let second: Void = talk.refresh()
+        await server.next()
+        server.reply(status: 502)
+        await second
+        #expect(talk.trouble != nil, "another failed read confirms the silence without another patience interval")
+    }
+}
+
+/// A made-up KVM whose reply is released after the test advances the phone's clock.
+private final class ChatKVM: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "chat-kvm")
+    private let listener: NWListener
+    private var line: NWConnection?
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var received = false
+
+    init() throws { listener = try NWListener(using: .tcp, on: .any) }
+
+    func start() async -> String {
+        await withCheckedContinuation { ready in
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+            listener.newConnectionHandler = { [self] connection in
+                connection.start(queue: queue)
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] _, _, _, _ in
+                    line = connection
+                    if let waiting { self.waiting = nil; waiting.resume() } else { received = true }
+                }
+            }
+            listener.start(queue: queue)
+        }
+        return "http://127.0.0.1:\(listener.port!.rawValue)"
+    }
+
+    func next() async {
+        await withCheckedContinuation { ready in
+            queue.async { [self] in
+                if received { received = false; ready.resume() } else { waiting = ready }
+            }
+        }
+    }
+
+    func reply(status: Int = 200, body: String = #"{"said":[],"moves":true}"#) {
+        queue.async { [self] in
+            guard let line else { return }
+            self.line = nil
+            line.send(content: Data("HTTP/1.1 \(status) Response\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8),
+                      isComplete: true, completion: .contentProcessed { _ in line.cancel() })
+        }
+    }
+
+    func stop() {
+        queue.sync { line?.cancel(); line = nil; listener.cancel() }
     }
 }

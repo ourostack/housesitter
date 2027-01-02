@@ -148,6 +148,7 @@ import Observation
     private var records: [URL: Record] = [:]
     /// Since when each KVM has been asked without an answer.
     private var silent: [URL: Date] = [:]
+    var now: () -> Date = { .now }
     private var answered: Set<URL> = []
     /// When this phone first saw each message held that it knows nothing of.
     private var heldSince: [String: Date] {
@@ -221,7 +222,7 @@ import Observation
     private var all: [KVM] { [kvm] + others.filter { $0 != kvm } }
     /// Once its chat has answered, only silence there counts: the list of Macs can be slow by itself.
     private func gone(_ kvm: KVM) -> Bool {
-        silent[kvm.url].map { -$0.timeIntervalSinceNow >= Fleet.patience } ?? false || !answered.contains(kvm.url) && lost.contains(kvm.url)
+        silent[kvm.url].map { now().timeIntervalSince($0) >= Fleet.patience } ?? false || !answered.contains(kvm.url) && lost.contains(kvm.url)
     }
     /// Silent for good, as far as the phone can tell, and not only slow to read out its chat.
     private func dead(_ kvm: KVM) -> Bool {
@@ -343,7 +344,7 @@ import Observation
     private struct Has: Decodable, Sendable { var has: Bool? }
 
     private func read(_ kvm: KVM) async {
-        let url = kvm.url, asked = Date.now
+        let url = kvm.url, asked = now()
         silent[url] = silent[url] ?? asked
         let wait = Task { try await Task.sleep(for: .seconds(4)); if !all.contains(where: { $0 != kvm && answers($0) }) { late = true } }
         defer { wait.cancel(); show() }
@@ -380,7 +381,7 @@ import Observation
                 await deliver(kvm)
             } else { fail(nil) }
         } catch {
-            if -asked.timeIntervalSinceNow > 45 { silent[url] = .now } // the phone slept through it, which says nothing about the KVM
+            if now().timeIntervalSince(asked) > 45 { silent[url] = now() } // the phone slept through it, which says nothing about the KVM
             guard all.allSatisfy(gone) else { return }
             let error = error as? KVMError
             trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. Its KVM is busy or restarting. Still trying." : unreachable)
