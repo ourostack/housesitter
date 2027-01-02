@@ -49,7 +49,7 @@ function whenOf(said) {
 // `27 December 2026, 10:40pm Seattle, Ada, iMessage`: who asked comes after the time, and agents may say behind it where they did.
 const askerOf = (head) => {
   const said = head.split(',').map((s) => s.trim());
-  const time = said.findLastIndex((s) => /^\d{1,2}:\d\d|^\d{1,2} [A-Z][a-z]+ \d{4}$/.test(s));
+  const time = said.findLastIndex((s) => /\b\d{1,2}(?::\d\d| ?[ap]m\b)|^\d{1,2} [A-Z][a-z]+ \d{4}$|\b(?:morning|noon|afternoon|evening|night|midnight)\b/.test(s));
   return (time < 0 ? said.at(-1) : said[time + 1]) ?? '';
 };
 

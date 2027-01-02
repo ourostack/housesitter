@@ -34,8 +34,8 @@ test("only the owner's own asks are sent, by a name that nobody else the agent k
 
 test('who asked is found also when the card says where they did, and a promise to them is not theirs', () => {
   const by = (head) => asksOn(card(`- **${head}:** "x"`)).asks[0].by;
-  assert.deepEqual(['1 January 2027, 4:48pm Seattle, Ada, iMessage', '1 January 2027, 4:48pm, Ada', '1 January 2027, Ada, by mail', 'nobody knows when, Ada'].map(by), ['Ada', 'Ada', 'Ada', 'Ada']);
-  assert.notEqual(by('1 January 2027, 4:48pm Seattle, Birch promised (Birch, to Ada'), 'Ada');
+  assert.deepEqual(['1 January 2027, 4:48pm Seattle, Ada, iMessage', '1 January 2027, 4:48pm, Ada', '1 January 2027, Ada, by mail', '1 January 2027, 5pm Seattle, Ada', '1 January 2027, about 17:40, Ada', '1 January 2027, evening, Ada', 'nobody knows when, Ada'].map(by), Array(7).fill('Ada'));
+  assert.equal(by('1 January 2027, 4:48pm Seattle, Birch promised Ada, by mail'), 'Birch promised Ada');
 });
 
 test('a card says what was asked, when, and each part without the notes agents keep behind it', () => {
