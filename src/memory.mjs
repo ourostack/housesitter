@@ -38,6 +38,9 @@ export const tableOf = (state) => path.join(state, 'memory-table.jsonl');
 // Mac that was well and the share where macOS acts, and the readings in memory-table.jsonl are there to move it.
 export const SPEAK = 0.7, QUIET = 0.5; // said once as it reaches SPEAK, and again only after it has fallen below QUIET
 const KEEP = 48 * HOUR;
+// A provisional reporting floor for #2150, not a measured usual size or a reason to restart anything.
+const SYSTEM_LARGE = 1, SAMPLE_GAP = 3 * MIN;
+const processEvent = (e) => e.key.startsWith('process memory ');
 const pct = (share) => `${Math.floor(share * 100)}%`;
 const and = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
@@ -165,7 +168,7 @@ async function lookAtApps({ state, deps, now, log, st, seen: out = {} }) {
 /** One look at the login window's own boxes. The memory box is closed. `off`: the job is switched off, so it only sees an earlier press through. */
 export async function lookAtBoxes({ state, kvm = null, mac = null, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state), seen = null, off = false }) {
   if (off && !st.held && !open(st.kvm)) return { tell: false };
-  const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') && e.key !== 'table' }), began = deps.clock();
+  const { event, end } = begin({ state, st, deps, now, log, own: (e) => !e.key.startsWith('woke ') && e.key !== 'table' && !processEvent(e) }), began = deps.clock();
   const time = () => now + deps.clock() - began;
   // Which of the apps that ran before a press through the KVM have ended. st.kvm.ended is missing for as long as that isn't known.
   const judge = (after) => {
@@ -343,6 +346,34 @@ export async function lookAtTable({ state, deps = realDeps(), now = Date.now(), 
   return end();
 }
 
+const processLine = (p, at) => `${p.name} (PID ${p.pid}) held ${p.gb.toFixed(1)} GB${Number.isFinite(p.compressedGb) ? ` (${p.compressedGb.toFixed(1)} GB of it compressed)` : ''} at ${at}. ${p.samples > 1 ? `Seen at or above ${SYSTEM_LARGE.toFixed(1)} GB in ${p.samples} samples from ${p.since} to ${at}` : `First observed at or above ${SYSTEM_LARGE.toFixed(1)} GB at ${at}`}; earlier size and onset unknown.`;
+
+/** A read-only look in the existing minute watcher, independent of memory pressure and the login window. */
+export async function lookAtProcesses({ state, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state) }) {
+  const { event, end } = begin({ state, st, deps, now, log, own: processEvent }), previous = st.processMemory;
+  let processes;
+  try {
+    processes = await deps.processes();
+    if (!Array.isArray(processes) || !processes.length || processes.some((p) => !Number.isInteger(p.pid) || p.pid <= 0 || !Number.isFinite(p.gb) || p.gb < 0 || typeof p.name !== 'string')) throw new Error('no complete per-program memory reading');
+  } catch (e) {
+    log(`could not read per-program memory: ${e.message}`);
+    if (previous) st.processMemory = { ...previous, unreadAt: iso(now) };
+    return end();
+  }
+  const at = iso(now), gap = now - Date.parse(previous?.at);
+  const current = processes.filter((p) => p.name === 'fseventsd' && p.gb >= SYSTEM_LARGE).map((p) => {
+    const before = !previous?.unreadAt && gap > 0 && gap <= SAMPLE_GAP && previous?.current.find((b) => b.pid === p.pid);
+    return {
+      pid: p.pid, name: p.name, gb: p.gb,
+      ...(Number.isFinite(p.compressedGb) && p.compressedGb >= 0 && p.compressedGb <= p.gb ? { compressedGb: p.compressedGb } : {}),
+      since: before?.since ?? at, samples: (before?.samples ?? 0) + 1,
+    };
+  });
+  st.processMemory = { at, current };
+  for (const p of current) event(`process memory ${p.pid}`, processLine(p, at), 1);
+  return end();
+}
+
 /** Looks again and again. A look that fails is tried again at once; one that goes on failing, at the usual pace. */
 export async function watch({ once, every = EVERY, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.error, turns = Infinity }) {
   for (let i = 0, fails = 0; i < turns; i += 1) {
@@ -388,7 +419,8 @@ export async function tellAgent({ state, name, tell, users = realDeps().users, n
     // A press through the KVM can land where the box no longer is, so after one that is more than Housesitter knows.
     ...(kvmPressed(st, now) ? [] : ['Housesitter quit no app.']),
     `Most memory now: ${most.length ? most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ') : 'unavailable; per-program usage could not be read'}.`,
-    ...(due.some((e) => e.key !== 'table') ? ["The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures."] : []),
+    ...(due.some((e) => processEvent(e)) ? ['The 1.0 GB reporting floor is provisional, not a measured usual size. This does not identify what caused swap growth. Restart safety is untested; this report takes no action.'] : []),
+    ...(due.some((e) => e.key !== 'table' && !processEvent(e)) ? ["The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures."] : []),
     'Please find out what fills the memory and put that right. Keep every app and chat that has work in it open.'].join('\n'));
   if (ok) writeJson(toldOf(state), { ...told, ...Object.fromEntries(due.map((e) => [e.key, { at: iso(now), upto: e.at }])) });
 }
@@ -398,10 +430,19 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
   let st = readJson(fileOf(state), {});
   const recent = (t) => now - Date.parse(t) < HOUR, out = [], shown = [];
   const told = (list) => { const t = readJson(toldOf(state), {}); return [...out, list.every(([key, at]) => t[key]?.upto >= at) ? 'its agent has been asked to find out why' : 'its agent has not been told of this yet']; };
+  const processes = () => {
+    const p = st.processMemory;
+    if (!recent(p?.at)) return;
+    for (const x of p.current) { out.push(processLine(x, p.at)); shown.push([`process memory ${x.pid}`, x.since]); }
+    if (p.current.length) {
+      if (p.unreadAt) out.push(`per-program memory could not be read at ${p.unreadAt}; the sizes above are the last reading`);
+      out.push('the 1.0 GB reporting floor is provisional, not a measured usual size; swap growth is not attributed; restart safety is untested and this report takes no action');
+    }
+  };
   const button = () => { if (st.held) { out.push(`its KVM's left mouse button may be down, or go down late: ${st.held.why}`); shown.push(['held', st.held.at]); } };
   // A job that is switched off looks at nothing but this.
   if (!recent(st.at) && recent(st.held?.seen)) { button(); return told(shown); }
-  if (!recent(st.at)) return [];
+  if (!recent(st.at)) { processes(); return out.length ? told(shown) : []; }
   const before = (st.boxes ?? []).filter((b) => b.memory), filling = (s) => !!s.table?.said && recent(s.table.at);
   let most = [];
   if (before.length || filling(st)) {
@@ -436,18 +477,30 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
     if (!up.length) out.push(mostNow(most));
     shown.push(['table', st.table.said]);
   }
+  processes();
   if (!out.length) return out;
   return told(shown);
 }
 
 /** The programs that use the most memory, from `top`, whose number counts what was moved to disk too. */
 export function memoryUsers(top) {
-  const by = new Map(), unit = { B: 2 ** -30, K: 2 ** -20, M: 2 ** -10, G: 1, T: 1024 };
-  for (const l of top.split('\n')) {
-    const m = /^\s*\d+\s+([\d.]+)([BKMGT])[+-]?\s+(.+?)\s*$/.exec(l);
-    if (m) by.set(m[3], (by.get(m[3]) ?? 0) + Number(m[1]) * unit[m[2]]);
-  }
+  const by = new Map();
+  for (const p of memoryProcesses(top)) by.set(p.name, (by.get(p.name) ?? 0) + p.gb);
   return [...by].map(([name, gb]) => ({ name, gb })).filter((u) => u.gb >= 0.1).sort((a, b) => b.gb - a.gb).slice(0, 5);
+}
+
+/** Both the old MEM-only output and MEM/CMPRS output use the same per-process figures. CMPRS is part of MEM. */
+export function memoryProcesses(top) {
+  const out = [], unit = { B: 2 ** -30, K: 2 ** -20, M: 2 ** -10, G: 1, T: 1024 };
+  const amount = (text) => { const m = /^([\d.]+)([BKMGT])[+-]?$/.exec(text); return m ? Number(m[1]) * unit[m[2]] : text === '0' ? 0 : NaN; };
+  const compressed = /^\s*PID\s+MEM\s+CMPRS\s+COMMAND\s*$/m.test(top);
+  for (const l of top.split('\n')) {
+    const m = (compressed ? /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.+?)\s*$/ : /^\s*(\d+)\s+(\S+)\s+(.+?)\s*$/).exec(l);
+    if (!m) continue;
+    const gb = amount(m[2]), cmprs = compressed ? amount(m[3]) : NaN;
+    if (Number.isFinite(gb)) out.push({ pid: Number(m[1]), name: m[compressed ? 4 : 3], gb, ...(Number.isFinite(cmprs) && cmprs >= 0 && cmprs <= gb ? { compressedGb: cmprs } : {}) });
+  }
+  return out;
 }
 
 // Two readings of the listed apps, `seconds` apart, and the login window's own boxes. The lock screen is the login window's too,
@@ -478,6 +531,7 @@ const CLOSE = `${SCREEN}function run([id]) {
 
 export function realDeps() {
   const must = async (what, ...cmd) => { const r = await run(...cmd); if (r.code !== 0) throw new Error(`${what} failed: ${String(r.stderr || r.code).trim().slice(0, 200)}`); return String(r.stdout); };
+  const top = (timeoutMs) => must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,cmprs,command'], { timeoutMs });
   return {
     // Some Macs are at 2 all day, so this says when to look and is never told by itself.
     short: async () => Number(await must('reading the memory level', '/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeoutMs: 10000 })) >= 2,
@@ -502,7 +556,8 @@ export function realDeps() {
     unmark: () => clearMarks(),
     clock: () => Date.now(),
     pause: (ms) => new Promise((r) => setTimeout(r, ms)),
-    users: async (timeoutMs = 120000) => memoryUsers(await must('top', '/usr/bin/top', ['-l', '1', '-stats', 'pid,mem,command'], { timeoutMs })),
+    users: async (timeoutMs = 120000) => memoryUsers(await top(timeoutMs)),
+    processes: async () => memoryProcesses(await top(10000)),
     // Segments in use and the most there can be. Neither needs root.
     table: async () => {
       const [used, limit] = (await must('reading the table of compressed memory', '/usr/sbin/sysctl', ['-n', 'vm.compressor.segment.total', 'vm.compressor.segment.limit'], { timeoutMs: 10000 })).trim().split(/\s+/).map(Number);
@@ -523,7 +578,7 @@ export async function watchThisMac(state, { config = loadConfig, deps = realDeps
     const { tell } = await what({ state, st, now: Date.now(), deps, log, off, mac: cfg.macs?.[own], kvm: ownKvm(cfg) });
     if (tell) send({ state, agent: cfg.fleet?.tell || cfg.agent, name: cfg.fleet?.name || os.hostname().replace(/\.local$/, '') });
   };
-  await Promise.all([watch({ ...pace, once: once(lookAtApps) }), watch({ ...pace, once: once(lookAtBoxes), every: MIN }), watch({ ...pace, once: once(lookAtTable), every: MIN })]);
+  await Promise.all([watch({ ...pace, once: once(lookAtApps) }), watch({ ...pace, once: once(lookAtBoxes), every: MIN }), watch({ ...pace, once: once(lookAtTable), every: MIN }), watch({ ...pace, once: once(lookAtProcesses), every: MIN })]);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === PROGRAM) {

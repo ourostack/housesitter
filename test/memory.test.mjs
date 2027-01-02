@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pressClose, readPicture, readState, target } from '../src/memory-box-kvm.mjs';
-import { keepWatching, look, lookAtBoxes, lookAtTable, memoryProblems, memoryUsers, QUIET, reading, realDeps, SPEAK, stopWatching, tableOf, tellAgent, WATCH, watch, watchThisMac } from '../src/memory.mjs';
+import { keepWatching, look, lookAtBoxes, lookAtProcesses, lookAtTable, memoryProblems, memoryProcesses, memoryUsers, QUIET, reading, realDeps, SPEAK, stopWatching, tableOf, tellAgent, WATCH, watch, watchThisMac } from '../src/memory.mjs';
 import { imageSize } from '../src/keys.mjs';
 import { SCREEN } from '../src/prompts.mjs';
 import { installAgent } from '../src/recovery.mjs';
@@ -447,17 +447,21 @@ test('what a press did is said to be unknown when it was read too late, and that
 
 test('the watcher of a job that is listed as off looks at nothing but a press that is not over', async () => {
   const looks = async (listed, press) => {
-    const m = kvmMac(() => ({ why: STILL_CAN })), did = { short: 0, table: 0 };
+    const m = kvmMac(() => ({ why: STILL_CAN })), did = { short: 0, table: 0, processes: 0 };
     if (press) await m.look(0, OPTED);
     m.letting = m.closing = 0;
     const { short } = m.deps;
-    Object.assign(m.deps, { short: () => { did.short += 1; return short(); }, table: async () => { did.table += 1; return { used: 1, limit: 10 }; } });
+    Object.assign(m.deps, {
+      short: () => { did.short += 1; return short(); },
+      table: async () => { did.table += 1; return { used: 1, limit: 10 }; },
+      processes: async () => { did.processes += 1; return [{ pid: 42, name: 'fseventsd', gb: 0.3 }]; },
+    });
     await watchThisMac(m.state, { config: () => ({ launchd_disabled: listed ? [WATCH] : [], macs: {} }), deps: m.deps, tell: () => {}, turns: 1, sleep: async () => {} });
-    return [did.short, did.table, m.letting, m.closing];
+    return [did.short, did.table, did.processes, m.letting, m.closing];
   };
-  assert.deepEqual(await looks(true, true), [0, 0, 1, 0]);
-  assert.deepEqual(await looks(true, false), [0, 0, 0, 0]);
-  assert.deepEqual(await looks(false, false), [1, 1, 1, 1]);
+  assert.deepEqual(await looks(true, true), [0, 0, 0, 1, 0]);
+  assert.deepEqual(await looks(true, false), [0, 0, 0, 0, 0]);
+  assert.deepEqual(await looks(false, false), [1, 1, 1, 1, 1]);
 });
 
 test('a look that fails as a late press lands leaves its outcome open', async () => {
@@ -656,6 +660,146 @@ test('a memory box that an older version told the agent about is not told again'
 
 test('the same program counts once among those that use the most memory', () => {
   assert.deepEqual(memoryUsers('PID MEM COMMAND\n12 1536M+ copilot \n13 512M- copilot\n14 3G  Google Chrome He\n15 2801K login'), [{ name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
+});
+
+test('the minute watcher reports a large fseventsd without a memory box or a filling table', async () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-system-memory-')), sent = [];
+  let reads = 0;
+  const deps = {
+    clock: () => 0, short: async () => false, look: async () => ({ apps: [], boxes: [] }), letGo: async () => null,
+    table: async () => ({ used: 70, limit: 1000 }),
+    processes: async () => { reads += 1; return [{ pid: 42, name: 'fseventsd', gb: 8.2, compressedGb: 6.3 }]; },
+    carryOn: () => assert.fail('reporting must not signal a process'),
+    close: () => assert.fail('reporting must not close a window'),
+  };
+  await watchThisMac(state, { deps, config: () => ({ macs: {} }), turns: 1, sleep: async () => {}, tell: (r) => sent.push(r) });
+  assert.equal(reads, 1, 'one per-program reading per minute, even with normal memory pressure');
+  const page = (await memoryProblems(state, Date.now(), () => assert.fail('use the saved sample'))).join('; ');
+  assert.match(page, /fseventsd.*8\.2 GB.*6\.3 GB of it compressed/);
+  assert.match(page, /earlier size and onset unknown/i);
+  assert.equal(sent.length, 1);
+  let notice;
+  await tellAgent({ state, name: 'Studio', users: async () => [], tell: async (text) => { notice = text; return { ok: true }; } });
+  assert.match(notice, /fseventsd.*8\.2 GB.*6\.3 GB of it compressed/);
+  assert.match(notice, /does not identify what caused swap growth/);
+  assert.doesNotMatch(notice, /14\.5 GB|fseventsd caused|restart fseventsd|memory box/);
+});
+
+test('system-memory top readings count compressed memory as part of the total and retain existing program totals', () => {
+  const top = 'PID MEM CMPRS COMMAND\n42 8.2G+ 6.3G- fseventsd\n43 3G 0B Google Chrome He\n44 1536M 1G copilot\n45 512M 0 copilot\n46 2801K N/A login';
+  assert.deepEqual(memoryProcesses(top).slice(0, 2), [
+    { pid: 42, name: 'fseventsd', gb: 8.2, compressedGb: 6.3 },
+    { pid: 43, name: 'Google Chrome He', gb: 3, compressedGb: 0 },
+  ]);
+  assert.deepEqual(memoryUsers(top), [{ name: 'fseventsd', gb: 8.2 }, { name: 'Google Chrome He', gb: 3 }, { name: 'copilot', gb: 2 }]);
+  for (const cmprs of ['N/A', '-', '9G', 'NaNG']) {
+    assert.deepEqual(memoryProcesses(`PID MEM CMPRS COMMAND\n42 8.2G ${cmprs} fseventsd`), [{ pid: 42, name: 'fseventsd', gb: 8.2 }]);
+  }
+});
+
+function systemMemory() {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-system-samples-')), sent = [], logs = [];
+  let processes = [{ pid: 42, name: 'fseventsd', gb: 8.2, compressedGb: 6.3 }];
+  const users = async () => [{ name: 'fseventsd', gb: 8.2 }];
+  return {
+    state, sent, logs,
+    async sample(min, next = processes) {
+      processes = next;
+      return lookAtProcesses({ state, now: T0 + min * MIN, log: (line) => logs.push(line), deps: { clock: () => 0, processes: async () => { if (next instanceof Error) throw next; return next; } } });
+    },
+    page: async (min) => (await memoryProblems(state, T0 + min * MIN, () => assert.fail('the report must use its recorded sample'))).join('; '),
+    tell: (min, ok = true) => tellAgent({ state, now: T0 + min * MIN, name: 'Studio', users, tell: async (text) => { sent.push(text); return { ok }; } }),
+  };
+}
+
+test('system-memory duration is only the span of samples, including across a watcher restart', async () => {
+  const f = systemMemory();
+  await f.sample(0); await f.tell(0);
+  assert.match(f.sent[0], /First observed.*2026-12-27T17:00:00Z.*earlier size and onset unknown/);
+  await f.sample(1); await f.tell(1);
+  await f.sample(2);
+  const page = await f.page(2);
+  assert.match(page, /3 samples from 2026-12-27T17:00:00Z to 2026-12-27T17:02:00Z/);
+  assert.match(page, /agent has been asked/);
+  assert.equal(f.sent.length, 1, 'a fresh load of persisted history does not notify again within the hour');
+  await f.sample(6);
+  assert.match(await f.page(6), /First observed.*17:06:00Z/);
+  assert.doesNotMatch(await f.page(6), /17:00:00Z|3 samples/);
+});
+
+test('missing, invalid, absent, smaller and changed-PID system samples cannot extend a duration', async () => {
+  for (const next of [
+    new Error('fictional timeout'), [], [{ pid: 42, name: 'fseventsd', gb: NaN }],
+    [{ pid: 7, name: 'normal-program', gb: 12 }],
+    [{ pid: 42, name: 'fseventsd', gb: 0.3 }],
+    [{ pid: 43, name: 'fseventsd', gb: 8.2 }],
+  ]) {
+    const f = systemMemory();
+    await f.sample(0);
+    await f.sample(1, next);
+    if (next instanceof Error || !next.length || Number.isNaN(next[0]?.gb)) {
+      assert.match(await f.page(1), /could not be read.*17:01:00Z.*last reading/);
+      assert.match(f.logs.at(-1), /could not read per-program memory/);
+    }
+    await f.sample(2, [{ pid: 42, name: 'fseventsd', gb: 8.3 }]);
+    assert.match(await f.page(2), /First observed.*17:02:00Z/);
+    assert.doesNotMatch(await f.page(2), /samples from.*17:00:00Z/);
+  }
+});
+
+test('normal system programs and unrelated large apps cause no independent memory notice', async () => {
+  const f = systemMemory();
+  for (let min = 0; min < 3; min += 1) {
+    assert.deepEqual(await f.sample(min, [{ pid: 42, name: 'fseventsd', gb: 0.3 }, { pid: 7, name: 'copilot', gb: 24 }]), { tell: false });
+    await f.tell(min);
+    assert.equal(await f.page(min), '');
+  }
+  assert.deepEqual(f.sent, []);
+});
+
+test('system-memory delivery retries a refused message and refreshes its sampled facts after an hour', async () => {
+  const f = systemMemory();
+  await f.sample(0); await f.tell(0, false); await f.tell(5);
+  assert.equal(f.sent.length, 2);
+  for (let min = 1; min <= 65; min += 1) await f.sample(min);
+  await f.tell(65);
+  assert.equal(f.sent.length, 3);
+  assert.match(f.sent.at(-1), /66 samples from 2026-12-27T17:00:00Z to 2026-12-27T18:05:00Z/);
+});
+
+test('unaccepted system-memory evidence survives an unread, smaller or absent later sample', async () => {
+  for (const next of [
+    new Error('fictional timeout'),
+    [{ pid: 42, name: 'fseventsd', gb: 0.3 }],
+    [{ pid: 7, name: 'other-program', gb: 3 }],
+  ]) {
+    const f = systemMemory();
+    await f.sample(0); await f.tell(0, false);
+    await f.sample(1, next); await f.tell(5);
+    assert.equal(f.sent.length, 2, 'the undelivered, dated observation is still owed');
+    assert.match(f.sent[1], /held 8\.2 GB.*at 2026-12-27T17:00:00Z/);
+    assert.doesNotMatch(f.sent[1], /samples from|17:01:00Z/);
+    await f.tell(6);
+    assert.equal(f.sent.length, 2, 'accepted historical evidence is not sent twice');
+  }
+});
+
+test('the saved check-in and notice agree on synthetic system samples and stay silent for a normal control', async () => {
+  for (const mode of ['system', 'system-history', 'system-normal']) {
+    const state = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-system-report-'));
+    const { record, notice } = await memoryReport(state, mode, T0);
+    if (mode === 'system-normal') {
+      assert.deepEqual(record.problems, []);
+      assert.equal(notice, undefined);
+    } else {
+      const line = record.problems.find((p) => p.startsWith('fseventsd'));
+      assert.ok(notice.includes(line), 'one shared statement for the check-in and agent');
+      assert.match(line, /8\.2 GB \(6\.3 GB of it compressed\)/);
+      assert.match(notice, /Restart safety is untested; this report takes no action/);
+      if (mode === 'system-history') assert.match(line, /3 samples from 2026-12-27T16:58:00Z to 2026-12-27T17:00:00Z/);
+      assert.doesNotMatch(notice, /abnormal|leak|14\.5 GB|memory box/);
+    }
+  }
 });
 
 test('the page and notice name actual program totals, not repeated dialog group figures', async () => {

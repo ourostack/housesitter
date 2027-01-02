@@ -33,7 +33,7 @@ get = page.Handler.do_GET
 def serve(self):
     if self.path.startswith("/sample/"):
         mode = self.path.rsplit("/", 1)[1]
-        if mode not in ("open", "unavailable", "closed", "table"):
+        if mode not in ("open", "unavailable", "closed", "table", "system", "system-history", "system-normal"):
             return self.answer(404, {"error": "unknown fictional memory state"})
         return self.answer(200, select(mode))
     if self.path == "/page.js":
