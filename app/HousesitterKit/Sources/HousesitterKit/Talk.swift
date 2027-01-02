@@ -682,7 +682,7 @@ import Observation
             let back = !answers(kvm)
             await read(kvm)
             if back, answers(kvm) { Task { await settleOthers(kvm) } } // by itself: another that goes silent now holds up nothing here
-            let soon = working || silent[kvm.url] != nil && trouble == nil && (!gone(kvm) || failedReads[kvm.url, default: 0] < 2) || outgoing.map { $0.state != .failed } ?? false
+            let soon = working || silent[kvm.url] != nil && trouble == nil && (!gone(kvm) || !read && failedReads[kvm.url, default: 0] < 2) || outgoing.map { $0.state != .failed } ?? false
             let slept = now()
             try? await Task.sleep(for: .seconds(soon ? 1.5 : 8))
             if now().timeIntervalSince(slept) > Fleet.patience { silent[kvm.url] = nil; failedReads[kvm.url] = nil } // so did the phone
