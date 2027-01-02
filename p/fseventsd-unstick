@@ -1,0 +1,28 @@
+#!/bin/bash
+# macOS's fseventsd can stop freeing old events for good. It then grows by gigabytes and keeps a processor busy (arimendelow/desk#681).
+# It counts its place in 32 bits, and sticks when that runs out. This puts the place back to 0 in the running process. It never restarts
+# fseventsd: a restart makes open agents and Orca lose the folders they watch (arimendelow/desk#1064).
+# Run by root every 10 minutes (install-fseventsd-unstick.sh). It stops fseventsd for a moment to look, so it only does that when it holds
+# over 300 MB (healthy: under 50) and 100 MB more than at the last look: memory it once had can stay with it.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd) SEEN=${SEEN:-/var/run/bot.ouro.fseventsd-unstick.seen}
+pid=$(/usr/bin/pgrep -x fseventsd) || exit 0
+mb=$(/usr/bin/footprint -p "$pid" -f bytes 2>/dev/null | awk '/Footprint: [0-9]+ B/ {for (i = 1; i < NF; i++) if ($i == "Footprint:") {print int($(i + 1) / 1048576); exit}}')
+[ -n "$mb" ] || { echo "$(date -u +%FT%TZ) fseventsd ($pid): its size could not be read"; exit 1; }
+read -r old was 2>/dev/null < "$SEEN" || { old=0 was=0; }
+[ "$old" = "$pid" ] || was=0
+[ "$mb" -ge "${OVER:-300}" ] && [ "$mb" -ge $((was + ${MORE:-100})) ] || exit 0
+
+# The clean-up only runs when files change.
+d=$(mktemp -d /private/tmp/fseventsd-unstick.XXXXXX)
+( while [ -d "$d" ]; do : > "$d/tick"; rm -f "$d/tick"; sleep 0.05; done ) 2>/dev/null & tick=$!
+trap 'kill $tick 2>/dev/null; rm -rf "$d"' EXIT
+lldb=/Library/Developer/CommandLineTools/usr/bin/lldb
+[ -x "$lldb" ] || lldb=/usr/bin/lldb
+said=$("$lldb" -x -b -p "$pid" -o "command script import \"$HERE/fseventsd_place.py\"" 2>&1)
+line=$(sed -n 's/^SAID //p' <<< "$said")
+echo "$(date -u +%FT%TZ) fseventsd ($pid) holds $mb MB: ${line:-no answer from lldb: $(tail -n 1 <<< "$said")}"
+case $line in
+  *"not stuck"*|*"put back to 0") echo "$pid $mb" > "$SEEN" ;;
+  *) exit 1 ;;
+esac
