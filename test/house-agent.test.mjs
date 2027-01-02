@@ -172,12 +172,14 @@ const loader = `
   const exec = child.execFile;
   child.execFile = (file, args, opts, done) => {
     if (file === process.env.HOUSESITTER_OURO) return exec(file, args, opts, done);
-    if (file === '/usr/bin/sqlite3' && args.at(-1).includes('from obligations')) {
+    if (file === '/usr/bin/sqlite3' && args.at(-1).includes('from approvals')) {
       note({ readList: true });
       if (made.badRead) return done(Object.assign(new Error('failed'), { code: 1 }), '', 'records unavailable');
-      const list = JSON.stringify({ t: 'ask', b: { id: 'one', words: 'paint ' + (sent() + 1), origin: { friendId: 'owner' }, steps: [] } });
-      if (pace) return pace(made.pace.read ?? 0, AbortSignal.timeout(opts.timeout)).then(() => done(null, list, ''), (e) => done(Object.assign(e, { killed: true }), '', ''));
-      return done(null, list, '');
+      const card = path.join(process.env.HOME, 'AgentBundles', 'ferry.ouro', 'desk', 'garden', 'shed');
+      fs.mkdirSync(card, { recursive: true });
+      fs.writeFileSync(path.join(card, 'task.md'), '---\\nstatus: processing\\n---\\n\\n## Asked for\\n\\n- **28 December 2026, Ada:** "paint ' + (sent() + 1) + '"\\n');
+      if (pace) return pace(made.pace.read ?? 0, AbortSignal.timeout(opts.timeout)).then(() => done(null, '', ''), (e) => done(Object.assign(e, { killed: true }), '', ''));
+      return done(null, '', '');
     }
     if (args.includes('kern.memorystatus_vm_pressure_level')) return done(null, '1', '');
     if (file === '/usr/bin/osascript' && (made.slowWindows || made.pace?.hold) && !args.some((a) => a.includes('proc_pidinfo'))) {
@@ -448,7 +450,7 @@ function reportingMac(t) {
   for (const [file, text] of [
     ['.local/bin/ouro-v2', ''],
     ['AgentBundles/ferry.ouro/state/ouro.db', ''],
-    ['AgentBundles/ferry.ouro/friends/owner.json', JSON.stringify({ id: 'owner', trustLevel: 'family', kind: 'human', externalIds: [{ provider: 'local' }] })],
+    ['AgentBundles/ferry.ouro/friends/owner.json', JSON.stringify({ id: 'owner', name: 'Ada', trustLevel: 'family', kind: 'human', externalIds: [{ provider: 'local' }] })],
   ]) {
     const f = path.join(m.dir, file);
     fs.mkdirSync(path.dirname(f), { recursive: true });
