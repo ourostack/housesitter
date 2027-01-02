@@ -533,7 +533,10 @@ class TheApp(PluginCase):
         ports = patch.object(watch, "APP_PORT", port)
         ports.start()
         self.addCleanup(ports.stop)
-        self.net = {"BackendState": "Running", "Self": {"Online": True}}
+        self.net = {"BackendState": "Running", "Self": {"Online": True, "DNSName": "attic-kvm.example.ts.net."}}
+        self.owned = os.path.join(self.home, "config.json")
+        with open(self.owned, "w") as f:
+            json.dump({"owner": "ada@example.com"}, f)
         self.web = {"Web": {"attic-kvm.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:%d" % port}}}}}
         self.w = watch.Watcher(out=self.lines.append, run=self.tailscale)
 
@@ -544,9 +547,10 @@ class TheApp(PluginCase):
             raise said
         return subprocess.CompletedProcess(cmd, 0, json.dumps(said).encode("utf-8"))
 
-    def told(self):
+    def told(self, looks=2):
         self.v2.apps = {}
-        self.w.tell_app()
+        for _ in range(looks):
+            self.w.tell_app()
         return self.v2.apps.get("Housesitter")
 
     def test_it_looks_where_the_page_is(self):
@@ -563,6 +567,7 @@ class TheApp(PluginCase):
         for net, web, why in (
             ({"BackendState": "NeedsLogin"}, shared, "isn't connected (it says NeedsLogin)"),
             ({"BackendState": "Running", "Self": {"Online": False}}, shared, "lost its connection"),
+            (dict(up, Self={"Online": True, "DNSName": "loft-kvm.example.ts.net."}), shared, "doesn't share its page under the KVM's name"),
             (up, {}, "run there: tailscale serve --bg --https=8443 http://127.0.0.1:%d" % watch.APP_PORT),
             (up, {"Web": {"attic-kvm.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}}}, "doesn't share its page"),
             (up, {"Web": {"attic-kvm.example.ts.net:443": here}}, "doesn't share its page"),
@@ -575,6 +580,19 @@ class TheApp(PluginCase):
                 told = self.told()
                 self.assertIs(told["works"], False)
                 self.assertIn(why, told["why"])
+
+    def test_an_app_that_lets_nobody_write_does_not_work(self):
+        os.remove(self.owned)
+        self.assertIn("names no owner", self.told()["why"])
+
+    def test_one_bad_look_is_not_told(self):
+        self.assertEqual(self.told(), {"works": True})
+        web, self.web = self.web, {}
+        self.assertIsNone(self.told(looks=1))
+        self.web = web
+        self.assertEqual(self.told(looks=1), {"works": True})
+        self.web = {}
+        self.assertIsNone(self.told(looks=1))
 
     def test_a_page_that_stopped_is_told(self):
         self.page.shutdown()
@@ -608,9 +626,21 @@ class TheApp(PluginCase):
             self.assertIsNone(self.told())
 
     def test_a_fault_in_one_look_does_not_end_the_next(self):
-        with patch.object(self.w, "tell_app", side_effect=[RuntimeError("odd"), None, SystemExit]), patch.object(watch.time, "sleep"):
+        with patch.object(self.w, "tell_app", side_effect=[RuntimeError("odd"), None, SystemExit]) as looks, patch.object(watch.time, "sleep"):
             self.assertRaises(SystemExit, self.w.keep_telling)
-        self.assertEqual([json.loads(ln)["error"] for ln in self.lines], ["RuntimeError: odd"])
+            self.assertEqual([json.loads(ln)["error"] for ln in self.lines], ["RuntimeError: odd"])
+            looks.side_effect = [RuntimeError("odd"), SystemExit]
+            with patch.object(self.w, "say", side_effect=OSError(28, "No space left on device")):
+                self.assertRaises(SystemExit, self.w.keep_telling)
+
+    def test_the_watcher_tells_it_while_it_runs_and_not_with_once(self):
+        told = threading.Event()
+        with patch.object(watch.Watcher, "keep_telling", lambda w: told.set()), patch.object(watch.Watcher, "say"), patch.object(watch.Watcher, "tick") as tick:
+            watch.main(["--once"])
+            self.assertFalse(told.is_set())
+            tick.side_effect = lambda: told.wait(60) and sys.exit()
+            self.assertRaises(SystemExit, watch.main, [])
+        self.assertTrue(told.is_set())
 
 
 if __name__ == "__main__":

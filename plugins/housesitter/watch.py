@@ -51,7 +51,7 @@ WAKE_WAIT_MAX_SEC = 600
 LEFT_SEC = 600  # how long a message left to another strand is looked at again: a KVM still up by then has long had it
 APP = "Housesitter"  # the app's name in `ouro-v2 doctor`, the same on every KVM
 APP_PORT, APP_HTTPS_PORT = 8787, 8443  # page.py's
-APP_SEC = 30  # the daemon counts what it heard for 3 minutes, so a few looks can fail
+APP_SEC = 30  # the daemon counts what it heard for 3 minutes
 # The `code:` lines of an `ouro` refusal that trying again cannot change.
 REFUSED = re.compile(r"^code: (needs-\S+|\S*invalid\S*)$", re.M)
 
@@ -111,9 +111,19 @@ def app_fault(run=subprocess.run):
         return "its page doesn't answer on this KVM (%s). The sitter starts it: see whether the sitter runs, and page.log beside it" % (one_line(e, 80) or type(e).__name__)
     finally:
         page.close()
+    home = env("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter")
+    try:
+        with open(os.path.join(home, "config.json")) as f:
+            owner = json.load(f).get("owner")
+    except (OSError, ValueError, AttributeError):
+        owner = None
+    if not owner:
+        return "the app lets nobody write, because %s/config.json names no owner. `housesitter adopt` sets one" % home
+    # The init script that starts this may have a shorter PATH than the sitter's (device/S99housesitter).
+    path = dict(os.environ, PATH=os.environ.get("PATH", "") + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 
     def tailscale(*args):
-        r = run(["tailscale"] + list(args), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        r = run(["tailscale"] + list(args), env=path, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
         return json.loads(r.stdout)
     try:
         net = tailscale("status", "--json", "--peers=false")
@@ -121,14 +131,14 @@ def app_fault(run=subprocess.run):
             return "Tailscale on this KVM isn't connected (it says %s), so no phone reaches the app" % one_line(net["BackendState"], 40)
         if (net.get("Self") or {}).get("Online") is False:
             return "this KVM has lost its connection to Tailscale, so no phone reaches the app"
-        shared = tailscale("serve", "status", "--json").get("Web") or {}
-        for address, site in shared.items():
-            to = ((site.get("Handlers") or {}).get("/") or {}).get("Proxy")
-            if address.endswith(":%d" % APP_HTTPS_PORT) and to == "http://127.0.0.1:%d" % APP_PORT:
-                return None
+        # A share belongs to the name the KVM had when it was made, and leads nowhere once the KVM is renamed.
+        address = "%s:%d" % (net["Self"]["DNSName"].rstrip("."), APP_HTTPS_PORT)
+        site = (tailscale("serve", "status", "--json").get("Web") or {}).get(address) or {}
+        if ((site.get("Handlers") or {}).get("/") or {}).get("Proxy") == "http://127.0.0.1:%d" % APP_PORT:
+            return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
         return "can't tell whether phones reach it: asking `tailscale` on this KVM failed (%s)" % type(e).__name__
-    return "Tailscale on this KVM doesn't share its page. To share it, run there: tailscale serve --bg --https=%d http://127.0.0.1:%d" % (APP_HTTPS_PORT, APP_PORT)
+    return "Tailscale on this KVM doesn't share its page under the KVM's name. To share it, run there: tailscale serve --bg --https=%d http://127.0.0.1:%d" % (APP_HTTPS_PORT, APP_PORT)
 
 
 def last_turn_ms(previous):
@@ -171,7 +181,7 @@ class Watcher:
         self.refused = set()
         self.wake_fails, self.wake_after = 0, 0
         self.turn_ended = None
-        self.app = None
+        self.app, self.app_doubt = None, False
 
     # ---------- memory ----------
 
@@ -505,6 +515,9 @@ class Watcher:
         if not on_v2() or not os.path.exists(os.path.join(env("HOUSESITTER_HOME", "/etc/kvmd/user/housesitter"), "page.py")):
             return
         why = app_fault(self.run)
+        first, self.app_doubt = bool(why) and not self.app_doubt, bool(why)
+        if first:
+            return  # the sitter may be starting the page again; what was last said still counts until the next look
         now = {"works": False, "why": why} if why else {"works": True}
         try:
             with urllib.request.urlopen(ask_v2("/v1/apps/" + APP, now), timeout=10):
@@ -524,7 +537,10 @@ class Watcher:
             try:
                 self.tell_app()
             except Exception as e:  # noqa: BLE001 - a fault in one look never ends the next
-                self.say(event="error", source="app", error=one_line("%s: %s" % (type(e).__name__, e), 300))
+                try:
+                    self.say(event="error", source="app", error=one_line("%s: %s" % (type(e).__name__, e), 300))
+                except Exception:  # noqa: BLE001 - nor does a log on a full disk
+                    pass
             time.sleep(APP_SEC)
 
     # ---------- the loop ----------
@@ -561,9 +577,7 @@ def main(argv):
         return 2
     w = Watcher()
     w.say(event="start", every_sec=int(env("HOUSESITTER_WATCH_SEC", "30")), agent=env("HOUSESITTER_AGENT", "housesitter"))
-    if "--once" in argv:
-        w.tell_app()
-    else:
+    if "--once" not in argv:
         threading.Thread(target=w.keep_telling, daemon=True).start()
     while True:
         w.tick()
