@@ -27,7 +27,7 @@ function kvm() {
   const out = path.join(d, 'samples', 'mem.csv');
   const top = path.join(d, 'samples', 'top.log');
   const run = (env) => { const r = spawnSync('/bin/sh', [SCRIPT, out], { encoding: 'utf8', env: { ...process.env, PROC: proc, EVERY: '0', ...env } }); assert.equal(r.status, 0, r.stderr); assert.equal(r.stderr, ''); };
-  return { d, proc, out, top, run };
+  return { d, proc, out, top, add, run };
 }
 
 test('memsample names the 8 largest processes, stays quiet about ones that ended, and trims its files', () => {
@@ -47,6 +47,14 @@ test('memsample names the 8 largest processes, stays quiet about ones that ended
   for (const f of [out, top]) fs.writeFileSync(f, 'x'.repeat(3000));
   run({ SAMPLES: '1', MAX_KB: '2' });
   for (const f of [out, top]) { assert.equal(fs.statSync(`${f}.1`).size, 3000); assert.ok(fs.statSync(f).size < 2000); }
+});
+
+test("the agent's memory counts ouro-v2 itself and his helpers, and not the sitter", () => {
+  const { out, add, run } = kvm();
+  add(30, 75000, '/userdata/ouro/home/.local/bin/ouro-v2 up --foreground --bundle /userdata/ouro/home/AgentBundles/Housesitter.ouro');
+  add(31, 20000, 'python3 /userdata/ouro/home/.ouro-cli/plugins/housesitter/watch.py');
+  run({ SAMPLES: '1' });
+  assert.match(fs.readFileSync(out, 'utf8').trim(), /,95000,2,90000$/);
 });
 
 test('low memory for ten minutes in a row saves the logs and restarts the KVM once; a dip or a fresh boot does not', () => {

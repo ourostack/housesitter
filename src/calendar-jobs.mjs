@@ -72,8 +72,10 @@ export function atomicState(file, state) {
     fs.fsyncSync(fd);
     fs.closeSync(fd); fd = undefined;
     fs.renameSync(tmp, file);
-    const dir = fs.openSync(path.dirname(file), 'r');
-    try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    if (process.platform !== 'win32') {
+      const dir = fs.openSync(path.dirname(file), 'r');
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    }
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
     try { fs.unlinkSync(tmp); } catch (e) { if (e.code !== 'ENOENT') throw e; }

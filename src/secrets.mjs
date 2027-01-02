@@ -22,6 +22,8 @@ export function secretTarget(name, which, mac = {}) {
   if (which in RESERVED) {
     throw fail('input-invalid', RESERVED[which] ? `${which} is the sitter's own name for ${RESERVED[which]}: housesitter secret ${name} ${RESERVED[which]}` : `the plug's password is made by housesitter plug ${name} adopt`);
   }
+  // Another person's password: only the KVM keeps it, never the Keychain of whoever runs the command.
+  if (which === 'second-login') return { ref: null, kvmName: which, kind: 'kvm-only' };
   if (!NAME_RULE.test(String(which || ''))) throw fail('input-invalid', `"${which}" is not a secret's name: 1-32 lower-case letters, digits and dashes, starting with a letter (like setup-password)`);
   return { ref: `keychain:housesitter/${name}-${which}`, kvmName: which, kind: 'named' };
 }
