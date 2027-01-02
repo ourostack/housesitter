@@ -1,0 +1,61 @@
+name: Independent release timing comparison 2146
+on:
+  push:
+    branches: [probe/release-2146-timing-01021101]
+permissions:
+  contents: read
+defaults:
+  run: { shell: bash }
+jobs:
+  timing:
+    name: Core timing in released build ${{ matrix.build }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: '38', sha: ae8433c67f04174cd93de91e6e6a129cb237b1e2 }
+          - { build: '39', sha: be24c701fae54971fbe94396154a2c1714a2bd35 }
+    steps:
+      - uses: actions/checkout@v5
+        with: { path: probe }
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.sha }}
+          path: released
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Observe real-time first reads and preserve transfer checks
+        env: { PROOF_BUILD: "${{ matrix.build }}" }
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof-home" "$RUNNER_TEMP/evidence/release-2146-timing"
+          export HOME="$RUNNER_TEMP/proof-home"
+          echo "Release iPhone build $PROOF_BUILD / $(git -C released rev-parse HEAD)" | tee "$RUNNER_TEMP/evidence/release-2146-timing/identity.log"
+          swift --version | tee -a "$RUNNER_TEMP/evidence/release-2146-timing/identity.log"
+          cp probe/tools/mac-mini-work-machine-setup-44a6682b-step-2146-attempt-1/ReleaseTiming.swift released/app/HousesitterKit/Tests/HousesitterKitTests/ReleaseTiming.swift
+          python3 probe/scripts/page-sample.py 4173 > "$RUNNER_TEMP/evidence/release-2146-timing/sample.log" 2>&1 &
+          sample=$!
+          echo "Own sample PID: $sample; deadline: 20 minutes" | tee "$RUNNER_TEMP/evidence/release-2146-timing/resources.log"
+          cleanup() {
+            command=$(ps -p "$sample" -o args= || true)
+            if [[ "$command" == *"probe/scripts/page-sample.py 4173"* ]]; then
+              kill "$sample"
+              wait "$sample" || true
+              echo 'Own sample exited' >> "$RUNNER_TEMP/evidence/release-2146-timing/resources.log"
+            elif test -z "$command"; then
+              echo 'Own sample already exited' >> "$RUNNER_TEMP/evidence/release-2146-timing/resources.log"
+            else
+              echo 'cleanup_pending: PID identity changed; not killed' >> "$RUNNER_TEMP/evidence/release-2146-timing/resources.log"
+            fi
+          }
+          trap cleanup EXIT
+          for attempt in $(seq 30); do curl -fsS http://127.0.0.1:4173/api/macs >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4173/api/macs >/dev/null
+          swift test --package-path released/app/HousesitterKit --filter ReleaseTiming --no-parallel 2>&1 | tee "$RUNNER_TEMP/evidence/release-2146-timing/timing.log"
+          swift test --package-path released/app/HousesitterKit --filter 'TalkTests|StrandsTests.aMessageLeavesASilentOneWhileYouAreGone' --no-parallel 2>&1 | tee "$RUNNER_TEMP/evidence/release-2146-timing/transfer.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-timing-${{ matrix.build }}
+          path: ${{ runner.temp }}/evidence/release-2146-timing
