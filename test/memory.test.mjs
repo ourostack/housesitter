@@ -681,7 +681,7 @@ test('the minute watcher reports a large fseventsd without a memory box or a fil
   let notice;
   await tellAgent({ state, name: 'Studio', users: async () => [], tell: async (text) => { notice = text; return { ok: true }; } });
   assert.match(notice, /fseventsd.*8\.2 GB.*6\.3 GB of it compressed/);
-  assert.match(notice, /does not identify what caused swap growth/);
+  assert.match(notice, /cause of swap growth are unknown/);
   assert.doesNotMatch(notice, /14\.5 GB|fseventsd caused|restart fseventsd|memory box/);
 });
 
@@ -715,16 +715,22 @@ function systemMemory() {
 test('system-memory duration is only the span of samples, including across a watcher restart', async () => {
   const f = systemMemory();
   await f.sample(0); await f.tell(0);
-  assert.match(f.sent[0], /First observed.*2026-12-27T17:00:00Z.*earlier size and onset unknown/);
+  assert.match(f.sent[0], /at 2026-12-27 17:00 UTC\. First recorded sample; earlier size and onset unknown/);
   await f.sample(1); await f.tell(1);
   await f.sample(2);
   const page = await f.page(2);
-  assert.match(page, /3 samples from 2026-12-27T17:00:00Z to 2026-12-27T17:02:00Z/);
+  assert.match(page, /at 2026-12-27 17:02 UTC.*3 samples at or above 1\.0 GB since 17:00 UTC/);
   assert.match(page, /agent has been asked/);
   assert.equal(f.sent.length, 1, 'a fresh load of persisted history does not notify again within the hour');
   await f.sample(6);
-  assert.match(await f.page(6), /First observed.*17:06:00Z/);
-  assert.doesNotMatch(await f.page(6), /17:00:00Z|3 samples/);
+  assert.match(await f.page(6), /17:06 UTC.*First recorded sample/);
+  assert.doesNotMatch(await f.page(6), /17:00 UTC|3 samples/);
+});
+
+test('system-memory sample times retain the date when a span crosses midnight', async () => {
+  const f = systemMemory();
+  await f.sample(419); await f.sample(420);
+  assert.match(await f.page(420), /at 2026-12-28 00:00 UTC.*2 samples at or above 1\.0 GB since 2026-12-27 23:59 UTC/);
 });
 
 test('missing, invalid, absent, smaller and changed-PID system samples cannot extend a duration', async () => {
@@ -742,8 +748,8 @@ test('missing, invalid, absent, smaller and changed-PID system samples cannot ex
       assert.match(f.logs.at(-1), /could not read per-program memory/);
     }
     await f.sample(2, [{ pid: 42, name: 'fseventsd', gb: 8.3 }]);
-    assert.match(await f.page(2), /First observed.*17:02:00Z/);
-    assert.doesNotMatch(await f.page(2), /samples from.*17:00:00Z/);
+    assert.match(await f.page(2), /17:02 UTC.*First recorded sample/);
+    assert.doesNotMatch(await f.page(2), /samples.*since 17:00 UTC/);
   }
 });
 
@@ -764,7 +770,7 @@ test('system-memory delivery retries a refused message and refreshes its sampled
   for (let min = 1; min <= 65; min += 1) await f.sample(min);
   await f.tell(65);
   assert.equal(f.sent.length, 3);
-  assert.match(f.sent.at(-1), /66 samples from 2026-12-27T17:00:00Z to 2026-12-27T18:05:00Z/);
+  assert.match(f.sent.at(-1), /at 2026-12-27 18:05 UTC.*66 samples at or above 1\.0 GB since 17:00 UTC/);
 });
 
 test('unaccepted system-memory evidence survives an unread, smaller or absent later sample', async () => {
@@ -777,8 +783,8 @@ test('unaccepted system-memory evidence survives an unread, smaller or absent la
     await f.sample(0); await f.tell(0, false);
     await f.sample(1, next); await f.tell(5);
     assert.equal(f.sent.length, 2, 'the undelivered, dated observation is still owed');
-    assert.match(f.sent[1], /held 8\.2 GB.*at 2026-12-27T17:00:00Z/);
-    assert.doesNotMatch(f.sent[1], /samples from|17:01:00Z/);
+    assert.match(f.sent[1], /held 8\.2 GB.*at 2026-12-27 17:00 UTC/);
+    assert.doesNotMatch(f.sent[1], /samples.*since|17:01 UTC/);
     await f.tell(6);
     assert.equal(f.sent.length, 2, 'accepted historical evidence is not sent twice');
   }
@@ -796,7 +802,7 @@ test('the saved check-in and notice agree on synthetic system samples and stay s
       assert.ok(notice.includes(line), 'one shared statement for the check-in and agent');
       assert.match(line, /8\.2 GB \(6\.3 GB of it compressed\)/);
       assert.match(notice, /Restart safety is untested; this report takes no action/);
-      if (mode === 'system-history') assert.match(line, /3 samples from 2026-12-27T16:58:00Z to 2026-12-27T17:00:00Z/);
+      if (mode === 'system-history') assert.match(line, /at 2026-12-27 17:00 UTC.*3 samples at or above 1\.0 GB since 16:58 UTC/);
       assert.doesNotMatch(notice, /abnormal|leak|14\.5 GB|memory box/);
     }
   }
