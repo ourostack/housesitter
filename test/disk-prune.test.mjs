@@ -1575,6 +1575,29 @@ test('standalone Cargo targets go wherever agents keep work, and nothing beside 
   } finally { f.done(); }
 });
 
+test('a Rust build in a session\'s files/ goes like any other standalone one, and nothing else in the session does (#2163)', async () => {
+  const f = linkedBuilds();
+  try {
+    const S = path.join(f.home, '.copilot', 'session-state'), at = (...p) => path.join(S, ...p), day = new Date(Date.now() - 25 * 3600000);
+    const target = (...p) => { const dir = at(...p); f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(dir, '.rustc_info.json'), '{}'); f.put(path.join(dir, 'debug', 'app')); f.age(dir, day); return dir; };
+    const idle = [target('one', 'files', 'rust-out'), target('two', 'files', 'target'), target('two', 'files', 'cold', 'target')];
+    const beside = [['one', 'events.jsonl'], ['one', 'files', 'report.md'], ['two', 'files', 'cold', 'app']].map((p) => { const d = at(...p); f.put(d); f.age(d, day); return d; });
+    const recent = target('three', 'files', 'target'); f.put(path.join(recent, 'debug', 'new'));
+    const open = target('four', 'files', 'target'), building = target('five', 'files', 'target'), history = target('one', 'checkpoints', 'target');
+    const venv = at('one', 'files', 'venv'); f.put(path.join(venv, 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55'); f.put(path.join(venv, 'pyvenv.cfg')); f.age(venv, day);
+    f.put(at('six', 'files', 'clone', '.git', 'HEAD')); const inClone = target('six', 'files', 'clone', 'target-main');
+    const elsewhere = path.join(f.home, 'elsewhere'); f.put(path.join(elsewhere, 'x')); fs.mkdirSync(at('seven')); fs.symlinkSync(elsewhere, at('seven', 'files')); f.put(at('loose-file'));
+    f.put(at('locked', 'files', 'x')); fs.chmodSync(at('locked'), 0);
+    const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
+    assert.ok(!real.buildOutputs().some((x) => x.dir.startsWith(at('seven'))), 'and a folder that can\'t be read stops nothing');
+    const { sweepBuildOutput } = await import('../src/disk-prune.mjs'), kept = new Map();
+    const sweep = (t) => sweepBuildOutput({ t: { ...DP, ...t }, deps: { ...real, buildCommands: () => [`rustc --out-dir ${building}/debug`], sessionScratch: null }, dry: false, out: () => {}, keep: (_, why, dir) => kept.set(dir, why), isOpen: (d) => d === open }).removed.map((x) => x.dir).sort();
+    assert.deepEqual(sweep({ safeMode: true }), idle.sort());
+    for (const p of [...beside, recent, open, building, history, venv, inClone]) assert.ok(fs.existsSync(p), p);
+    assert.match(kept.get(recent), /changed within 24 h/); assert.match(kept.get(open), /has it open/); assert.match(kept.get(building), /a build is running in it/);
+  } finally { try { fs.chmodSync(path.join(f.home, '.copilot', 'session-state', 'locked'), 0o700); } catch { /* not made yet */ } f.done(); }
+});
+
 test('dead-PID .seeding- and .gone- temp dirs under ~/.cache/tandem-engine-target are reclaimed even in safe mode; live-PID, open and normal wt-* stay', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-seed-')));
   try {

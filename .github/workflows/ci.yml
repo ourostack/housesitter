@@ -41,18 +41,22 @@ jobs:
     uses: ./.github/workflows/app.yml
   node:
     if: inputs.peer-proof == ''
-    name: node ${{ matrix.node }}
+    # The folder forests take 4 to 6 minutes and the other tests about 4. One after the other they ran into the ten minutes (#2167).
+    name: node ${{ matrix.node }}${{ matrix.part == 'forests' && ', folder forests' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         node: [22]
+        part: [others, forests]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
       - name: Start the npm-installed command
+        if: matrix.part == 'others'
         run: |
           expected=$(node -p "require('./package.json').version")
           prefix=$(mktemp -d "$RUNNER_TEMP/housesitter.XXXXXX")
@@ -75,21 +79,25 @@ jobs:
           python-version: '3.12'
       - run: npm install --omit=dev --no-audit --no-fund
       # Every tracked source file, not only what the tests import: a syntax error in an unimported module must fail CI too.
-      - run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
+      - if: matrix.part == 'others'
+        run: git ls-files -z '*.mjs' '*.js' | xargs -0 -n1 node --check
       - name: Test large synthetic folder forests
+        if: matrix.part == 'forests'
         shell: bash
         run: node --test test/idle-agents.test.mjs 2>&1 | tee "$RUNNER_TEMP/node-forest-tests.tap"
       - name: Test other Node behavior
+        if: matrix.part == 'others'
         shell: bash
         run: git ls-files -z ':(glob)test/*.test.mjs' ':!test/idle-agents.test.mjs' | xargs -0 node --test 2>&1 | tee "$RUNNER_TEMP/node-tests.tap"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: node-tests
+          name: node-tests-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/node-forest-tests.tap
             ${{ runner.temp }}/node-tests.tap
-      - run: node bin/housesitter.mjs demo
+      - if: matrix.part == 'others'
+        run: node bin/housesitter.mjs demo
   sitter:
     if: inputs.peer-proof == ''
     name: sitter on python ${{ matrix.python }}
