@@ -222,7 +222,7 @@ import Observation
 
     private var all: [KVM] { [kvm] + others.filter { $0 != kvm } }
     /// Once its chat has answered, only silence there counts: the list of Macs can be slow by itself.
-    /// Moving a message still uses the first 15 seconds of silence. The initial connection warning separately needs
+    /// Moving a message still uses the first 15 seconds of silence. An unconfirmed initial warning separately needs
     /// two failed reads: one request can spend 25 seconds waiting without proving the connection won't wake.
     private func gone(_ kvm: KVM) -> Bool {
         silent[kvm.url].map { now().timeIntervalSince($0) >= Fleet.patience } ?? false || !answered.contains(kvm.url) && lost.contains(kvm.url)
@@ -390,10 +390,11 @@ import Observation
                 failedReads[url] = nil
             } else { failedReads[url, default: 0] += 1 }
             let error = error as? KVMError
-            // A definite refusal or explanation is not silence, and must not be hidden behind another try.
+            // Only an initially unknown connection needs another try. A loaded chat and definite
+            // KVM explanations keep the existing silence deadline.
             guard all.allSatisfy(gone),
-                  error?.said != nil || error?.refused == true ||
-                  all.allSatisfy({ answered.contains($0.url) || lost.contains($0.url) || failedReads[$0.url, default: 0] > 1 }) else { return }
+                  read || error?.said != nil || error?.refused == true ||
+                  all.allSatisfy({ lost.contains($0.url) || failedReads[$0.url, default: 0] > 1 }) else { return }
             trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. Its KVM is busy or restarting. Still trying." : unreachable)
         }
     }

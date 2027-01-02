@@ -148,6 +148,33 @@ import Testing
         #expect(talk.trouble != nil, "the Mac list has independent evidence; opening the chat does not erase it")
     }
 
+    @Test func anAnsweredChatKeepsTheDeadlineWithAnUnansweredKVM() async throws {
+        let first = try ChatKVM(), other = try ChatKVM()
+        let home = try #require(KVM(await first.start())), away = try #require(KVM(await other.start()))
+        defer { first.stop(); other.stop() }
+        let suite = UUID().uuidString, store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var time = Date.now
+        let talk = Talk(kvm: home, store: store)
+        talk.now = { time }
+        talk.others = [away]
+        let following = Task { await talk.follow() }
+        defer { following.cancel() }
+        await first.next()
+        await other.next()
+        first.reply()
+        time += 1.5
+        await first.next()
+        #expect(talk.read)
+        time += 15
+        first.reply(status: 502)
+        other.reply(status: 502)
+        await first.next()
+        #expect(talk.trouble != nil, "a loaded chat keeps the all-KVM silence deadline even while another KVM has never answered")
+        following.cancel()
+        await following.value
+    }
+
     @Test(arguments: [403, 503]) func aLateExplicitRefusalIsStillShown(_ status: Int) async throws {
         let server = try ChatKVM(), kvm = try #require(KVM(await server.start()))
         defer { server.stop() }
