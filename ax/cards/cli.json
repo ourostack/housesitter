@@ -70,7 +70,7 @@
         { "code": "needs-why", "means": "key acts where other people see it, so it needs --why naming who asked and what they said.", "fix": "Add --why \"<who asked, and what they said>\"." },
         { "code": "input-invalid", "means": "The combo names a key Housesitter doesn't know.", "fix": "Write keys joined by +, such as cmd+space or Return." },
         { "code": "action-failed", "means": "No route reached the Mac's KVM, directly or through the outbox.", "fix": "Check the KVM with housesitter status, then press again." },
-        { "code": "action-unavailable", "means": "Through the outbox, the sitter refused the key: the screen isn't a desktop.", "fix": "Unlock first with housesitter unlock, then press again." }
+        { "code": "action-unavailable", "means": "Through the outbox, the sitter refused the key: the screen isn't a desktop.", "fix": "If it says Mission Control is open, press ctrl+up, which closes it. At a password screen, use housesitter unlock. Then press again." }
       ]
     },
     {

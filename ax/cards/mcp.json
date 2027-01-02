@@ -115,7 +115,7 @@
       "when": "To press a named key or shortcut on a desktop: Return to confirm, Tab to move, cmd+q to quit an app.",
       "errors": [
         { "code": "input-invalid", "means": "combo names a key the sitter doesn't know; result names it.", "fix": "Write keys joined by +, such as cmd+space or return." },
-        { "code": "action-unavailable", "means": "The screen isn't a desktop, so the sitter presses nothing; Escape is refused there because at a login window it opens the user list.", "fix": "Take a sitter_look, unlock with sitter_unlock first, then press the key again." },
+        { "code": "action-unavailable", "means": "The screen isn't a desktop, so the sitter presses nothing; Escape is refused there because at a login window it opens the user list. If result says Mission Control is open, only ctrl+up is pressed.", "fix": "Take a sitter_look. If Mission Control is open, close it with ctrl+up. At a password screen, use sitter_unlock. Then press the key again." },
         { "code": "action-failed", "means": "kvmd didn't take the key event.", "fix": "Check kvm_health and sitter_status, then press it again." }
       ]
     },

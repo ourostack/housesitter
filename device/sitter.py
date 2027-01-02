@@ -2958,6 +2958,40 @@ def classify_frame(f, cfg=BOOT):
     return "prompt_like"
 
 
+# Mission Control has no menu bar, but the strip across its top ends in the same plus, 26 points from the right edge: thin
+# at first, taller once the pointer has been up there. Measured on macOS 27.3, light and dark. The lock screen, the login
+# window and FileVault have their own icons there.
+MISSION_PLUS_X, MISSION_PLUS_Y = 26, (20, 78)
+MISSION_APART = 16  # grey levels between the plus and what is around it: 37 or more where it shows, even in a poor picture
+MISSION_KEYS = ["ControlLeft", "ArrowUp"]
+# How many points wide macOS may take the screen to be, whatever its pixels (System Settings > Displays).
+MISSION_WIDTHS = (1024, 1280, 1344, 1440, 1504, 1600, 1680, 1920, 2048, 2304, 2560, 3008, 3200, 3360, 3840)
+
+
+def mission_control(y, w, h):
+    """Is Mission Control open on this picture? Only by that plus, in its place: every pixel looked at on its arms is brighter
+    than every one around it, or every one is darker, and what is around it is plain. Where the KVM's video has lost it
+    (grey on grey, over a black wallpaper in light mode), the answer is no."""
+    if len(y) < w * h:
+        return False
+    for s in [w / points for points in MISSION_WIDTHS if points <= w <= 3 * points]:
+        x = w - MISSION_PLUS_X * s
+        for cy in (py * s for py in MISSION_PLUS_Y):
+            if x - 13 * s < 0 or cy + 13 * s >= h:
+                continue
+
+            def at(dx, dy):
+                return y[int(cy + dy * s) * w + int(x + dx * s)]
+            side = [o + 0.5 for o in range(-9, 9)]
+            arm, gap = [o for o in side if abs(o) > 2], [o for o in side if abs(o) > 4]
+            plus = [at(o, t) for o in arm for t in (-0.5, 0.5)] + [at(t, o) for o in arm for t in (-0.5, 0.5)]
+            around = [at(a, b) for a in gap for b in gap] + [v for o in (-12.5, 12.5) for v in (at(o, 0), at(0, o))]
+            apart = max(min(plus) - max(around), min(around) - max(plus))
+            if apart >= MISSION_APART and apart > max(around) - min(around):
+                return True
+    return False
+
+
 # macOS's start-up picture: the Apple logo in the middle of a dark screen and a thin progress bar below it. A Mac shows it
 # only while it starts, installs an update or shuts down, never when it wakes or is locked. Measured on the recorded
 # restart of 2026-11-09, which has it in two sizes. Each row is the logo's outline at 12 points across, 14 down.
@@ -4584,11 +4618,15 @@ def set_setup_mode(argv, now=None):
     raise ValueError("setup-mode on --mac <label> [--hours N, default 6, at most %d] | off" % SETUP_MAX_HOURS)
 
 
-def hands_refusal(cfg, kvmd, st, via="ssh", escape=False):
+def hands_refusal(cfg, kvmd, st, via="ssh", escape=False, keys=()):
     """An agent's clicks, keys and typing go only to a desktop, read fresh from the KVM's picture right now. At a login, lock
     or FileVault screen (or anything that doesn't read as a desktop: a full-screen app hides its menu bar, so show it
     first) only the sitter types, its own copy, at a field it can see. In setup mode, over SSH or MCP, any screen goes,
-    except Escape off a desktop (at a login window it switches to the list of users)."""
+    except Escape off a desktop (at a login window it switches to the list of users).
+    Mission Control has no menu bar either, and an agent opens it with ctrl+up from a desktop, so there `keys` may be
+    ctrl+up, which closes it, and nothing else. Never Escape, though it closes it too: ctrl+up changes nothing at a lock
+    screen, a login window, its list of users or FileVault (tried on macOS 27.3), so a picture that misled us, or a lock in
+    the moment before the key, costs nothing. Escape empties the password field or leaves it."""
     if via == "ssh" and not escape and setup_mode():
         return None
     if at_password_screen(st):
@@ -4598,6 +4636,11 @@ def hands_refusal(cfg, kvmd, st, via="ssh", escape=False):
     except Exception:  # noqa: BLE001
         kind = "unknown"
     if kind != "desktop":
+        try:
+            if mission_control(*frame_raw(kvmd, nudge=False)):
+                return None if list(keys) == MISSION_KEYS else "Mission Control is open; the only key an agent can press there is ctrl+up, which closes it. Then try again"
+        except Exception:  # noqa: BLE001
+            pass
         return "the KVM's picture reads as %s right now, not a desktop with its menu bar; agents type only on a desktop (a full-screen app: show its menu bar first)" % kind
     return None
 
@@ -5570,7 +5613,7 @@ def handle_op(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, dead
             return {"ok": False, "code": "input-invalid", "result": "args.text: 1-2000 characters"}
     if op in ("click", "key", "type"):
         escape = op == "key" and "Escape" in names
-        why = hands_refusal(cfg, kvmd, st, via, escape=escape)
+        why = hands_refusal(cfg, kvmd, st, via, escape=escape, keys=names if op == "key" else ())
         if why:
             if escape:
                 why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
