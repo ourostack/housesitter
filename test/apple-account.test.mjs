@@ -25,6 +25,14 @@ const MAC_PW = screen(['Enter the password for “someone”.'], [FIELD, CONTINU
 const CODE = screen(['Enter the verification code sent to your other devices']);
 const DONE = screen(['Update Complete']);
 
+test('the filled notice gives the agent facts and a once-only owner notice, not words to repeat', () => {
+  const at = BOOT + 300000;
+  const time = new Date(at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  for (const reason of ['after the 12:00 update reboot', 'when asked']) {
+    assert.equal(A.filledText({ at, reason }), `Housesitter filled the Apple Account password prompt ${reason} (${time}). Tell the owner once.`);
+  }
+});
+
 // seq: what `ls` shows, in order, then the last one for ever; submitting moves to the next after the first.
 function world({ seq = [PROMPT, DONE], now = BOOT + 300000, marker = MARKER, bootAt = BOOT, hasSecret = true, person = false } = {}) {
   const w = { calls: [], audit: [], told: [], state: {}, i: 0, typed: 0 };

@@ -14,6 +14,8 @@ import SwiftUI
         if testing, let id = Bundle.main.bundleIdentifier { defaults.removePersistentDomain(forName: id) }
         var offNetwork: SealedAsked?
         #if DEBUG
+        IdleCount.watch()
+        if defaults.bool(forKey: "strandAnimation") { IdleCount.strandOne() }
         // Fictional reports only: release builds have no endpoint or key override.
         if testing, let sample = defaults.string(forKey: "sealedSample"), let url = URL(string: sample),
            url.scheme == "http", url.host == "127.0.0.1", url.port == 4192 {

@@ -18,9 +18,9 @@ import { pathToFileURL } from 'node:url';
 import { atomicState } from './calendar-jobs.mjs';
 import { appGeneration, family, realDeps, stateDir } from './copilot-app.mjs';
 import { Refusal } from './hands.mjs';
-import { installAgent, realTell, uninstallAgent } from './recovery.mjs';
+import { installAgent, PLUGIN_UPDATES, realTell, uninstallAgent } from './recovery.mjs';
 
-export const PLUGIN_LABEL = 'bot.ouro.housesitter.plugin-update-restart';
+export const PLUGIN_LABEL = PLUGIN_UPDATES;
 export const EVERY_SEC = 300;
 const LOG_MAX = 1 << 20;
 
@@ -384,7 +384,7 @@ export async function pass(opts, deps, say = () => {}) {
 
 // Write (and, unless dry, load) the agent that runs one pass every five minutes. Desk looks for its file to say an update
 // "will be picked up automatically".
-export const installPluginAgent = ({ node, bin, ...rest }) => installAgent({ label: PLUGIN_LABEL, program: [node, bin, 'restart-copilot', '--plugin-updates', '--quiet'], every: EVERY_SEC, logName: 'housesitter-plugin-updates.launchd.log', ...rest });
+export const installPluginAgent = ({ node, bin, ...rest }) => installAgent({ label: PLUGIN_LABEL, program: [node, bin, 'restart-copilot', '--plugin-updates', '--quiet'], every: EVERY_SEC, interactive: true, logName: 'housesitter-plugin-updates.launchd.log', ...rest });
 
 export const uninstallPluginAgent = (o) => uninstallAgent({ label: PLUGIN_LABEL, ...o });
 

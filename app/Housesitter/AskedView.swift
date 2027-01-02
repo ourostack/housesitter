@@ -139,10 +139,12 @@ private struct ThingView: View {
                         Text(thing.words).font(.title3.weight(.semibold)).foregroundStyle(house.ink).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                         if let asked = thing.asked { Text("You asked \(asked.said).") }
                         if thing.group == .needsYou { Text("Its agent is waiting for you.").fontWeight(.medium).foregroundStyle(house.alarm) }
+                        if thing.session == .this { Text("An agent is working on this. It doesn’t say which part.") }
+                        if thing.session == .several { Text("An agent is working on this, or on something else kept with it. It doesn’t say which.") }
                         if thing.group == .old, let agent = thing.keepers.first(where: \.quiet) { Text("\(fleet.macs.title(of: agent.mac)) was \(agent.since), so this may have changed.").foregroundStyle(house.alarm) }
                     }
                     VStack(alignment: .leading, spacing: 16) { ForEach(Array(thing.parts.enumerated()), id: \.offset) { part($1, of: thing) } }
-                    if thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
+                    if thing.session == nil, thing.parts.contains(where: { !$0.done && $0.who.isEmpty }) { Text("Someone may have started a part without saying so.") }
                     if let open = chat(thing) { OuroButton("Ask about this", variant: .outline, action: open) }
                 } else {
                     Text("This is finished, or your Macs no longer say anything about it.")
@@ -159,19 +161,22 @@ private struct ThingView: View {
 
     @ViewBuilder private func part(_ part: Wanted.Part, of thing: Wanted.Thing) -> some View {
         if !part.done, let open = chat(thing, part) {
-            Button(action: open) { line(part, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
+            Button(action: open) { line(part, old: thing.keepers.allSatisfy(\.quiet), working: thing.session == .this, opens: true) }.buttonStyle(.ouroPress).accessibilityHint("Asks Housesitter about it")
         } else {
-            line(part)
+            line(part, old: thing.keepers.allSatisfy(\.quiet), working: thing.session == .this)
         }
     }
 
-    private func line(_ part: Wanted.Part, opens: Bool = false) -> some View {
+    private func line(_ part: Wanted.Part, old: Bool, working: Bool, opens: Bool = false) -> some View {
         let house = Paint(scheme)
         return HStack(alignment: .firstTextBaseline, spacing: 12) {
             Image(systemName: part.done ? "checkmark.circle.fill" : part.who.isEmpty ? "circle.dashed" : "circle").foregroundStyle(house.soft).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(part.text).foregroundStyle(part.done ? house.soft : house.ink)
-                Text(part.how(fleet.macs))
+                Text(part.how(fleet.macs, working: working))
+                if let wait = part.wait {
+                    Text(thingWait(wait, old: old))
+                }
             }
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             if opens { Image(systemName: "bubble.left").foregroundStyle(.tint).accessibilityHidden(true) }
@@ -179,6 +184,13 @@ private struct ThingView: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(minHeight: opens ? 44 : 0).contentShape(.rect)
         .accessibilityElement(children: .combine)
+    }
+
+    private func thingWait(_ wait: Wanted.Wait, old: Bool) -> String {
+        let summary = (old ? "Last reported: " : "") + wait.summary
+        guard let since = wait.since else { return summary + ". Start time not recorded" }
+        if since > Date() { return summary + ". Recorded time is ahead of this phone’s clock" }
+        return summary + ". Since \(since.formatted(date: .abbreviated, time: .shortened)) (\(since.ago))"
     }
 
     /// Opens the chat with Housesitter, or nil when none can be reached.
@@ -225,7 +237,7 @@ private extension Wanted.Holder {
         let who = agent.name.typeset, place = "on \(macs.title(of: agent.mac))"
         if agent.quiet { return "\(who) had it \(place)" + (includeAge ? ", \(agent.since)" : "") }
         if now { return "\(who) is on it, \(place)" }
-        return next.map { "\(who) continues \($0.said), \(place)" } ?? "\(who) continues when what it waits for is ready, \(place)"
+        return next.map { "\(who) continues \($0.said), \(place)" } ?? "\(who) is listed, with no next time recorded, \(place)"
     }
 }
 
@@ -233,9 +245,9 @@ private extension Wanted.Part {
     /// Who to show first: one at it now, else the next to be.
     var first: Wanted.Holder? { done ? nil : who.first(where: \.now) ?? who.min { $0.next ?? .distantFuture < $1.next ?? .distantFuture } }
 
-    func how(_ macs: [Mac]) -> String {
+    func how(_ macs: [Mac], working: Bool) -> String {
         if done { return finished.map { $0.seen ? "Finished \($0.at.said)" : "Finished \($0.at.said) or before" } ?? "Done" }
-        return first?.said(macs) ?? "No one is listed for this"
+        return first?.said(macs) ?? (working ? "An agent may be on this part" : "No one is listed for this")
     }
 }
 
@@ -249,7 +261,8 @@ private extension Wanted.Thing {
     /// Who has it, for its row: one name, and how many more.
     func whoHasIt(_ macs: [Mac], quiet: [Wanted.Agent]) -> String? {
         if group == .needsYou { return "\(waiting.first?.name.typeset ?? "Its agent") is waiting for you" }
-        guard let first else { return nil }
+        if session == .this, first?.now != true || first?.agent.quiet == true { return "An agent is working on it" }
+        guard let first else { return session == nil ? nil : "An agent may be on this" }
         let agent = first.agent
         var line = first.said(macs, includeAge: agent.heard == nil)
         if let report = agent.report(in: quiet, macs: macs), report.repeatTime { line += " (last report: \(report.time))" }
