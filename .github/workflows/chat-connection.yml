@@ -41,6 +41,7 @@ jobs:
           xcodegen -q
           xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" \
             -only-testing:HousesitterUITests/AppUITests/testAFirstLateFailedReadKeepsConnecting \
+            -only-testing:HousesitterUITests/AppUITests/testALateRefusalKeepsItsExplanation \
             -resultBundlePath "$RUNNER_TEMP/chat.xcresult" 2>&1 | tee "$RUNNER_TEMP/chat.log"
       - name: Save the real screen and surrounding context
         if: always()

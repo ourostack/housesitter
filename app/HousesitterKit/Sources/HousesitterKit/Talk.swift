@@ -389,8 +389,11 @@ import Observation
                 silent[url] = now() // the phone slept through it, which says nothing about the KVM
                 failedReads[url] = nil
             } else { failedReads[url, default: 0] += 1 }
-            guard all.allSatisfy({ gone($0) && (answered.contains($0.url) || lost.contains($0.url) || failedReads[$0.url, default: 0] > 1) }) else { return }
             let error = error as? KVMError
+            // A definite refusal or explanation is not silence, and must not be hidden behind another try.
+            guard all.allSatisfy(gone),
+                  error?.said != nil || error?.refused == true ||
+                  all.allSatisfy({ answered.contains($0.url) || lost.contains($0.url) || failedReads[$0.url, default: 0] > 1 }) else { return }
             trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. Its KVM is busy or restarting. Still trying." : unreachable)
         }
     }

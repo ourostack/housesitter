@@ -903,6 +903,16 @@ private extension XCUIElementQuery {
         _ = see("Housesitter looks after your Macs", 15)
         picture("chat connected after retry")
     }
+
+    func testALateRefusalKeepsItsExplanation() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/refused")!)
+        defer { _ = try? Data(contentsOf: URL(string: "\(sample)/sample/chat/read-again")!) }
+        see("Ask Housesitter").tap()
+        _ = see("The KVM refused this read", 35)
+        picture("chat explicit refusal after first late read")
+    }
 }
 
 extension XCUIApplication {

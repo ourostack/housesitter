@@ -342,6 +342,7 @@ UNSURE = threading.Event()
 checks = itertools.count(1)
 CHAT_READS = [None]
 CHAT_READY = threading.Event()
+CHAT_ERROR = [(502, {})]
 
 
 def get(self):
@@ -363,10 +364,11 @@ def get(self):
     if self.path in ("/sample/chat/long", "/sample/chat/new"):
         chat(LONG if self.path.endswith("long") else ())
         return self.answer(200, {"ok": True})
-    if self.path == "/sample/chat/late-read":
+    if self.path in ("/sample/chat/late-read", "/sample/chat/refused"):
         chat(())
         CHAT_READS[0] = {}
         CHAT_READY.clear()
+        CHAT_ERROR[0] = (403, {"error": "The KVM refused this read."}) if self.path.endswith("refused") else (502, {})
         return self.answer(200, {"ok": True})
     if self.path == "/sample/chat/read-again":
         CHAT_READS[0] = None
@@ -422,7 +424,7 @@ def get(self):
             CHAT_READS[0][port] = CHAT_READS[0].get(port, 0) + 1
             if CHAT_READS[0][port] == 1:
                 time.sleep(16)
-                return self.answer(502, {})
+                return self.answer(*CHAT_ERROR[0])
             CHAT_READY.wait(60)
         time.sleep(max(0, BUSY[0] - time.time()))
     answer(self)

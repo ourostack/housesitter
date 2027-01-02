@@ -148,6 +148,22 @@ import Testing
         #expect(talk.trouble != nil, "the Mac list has independent evidence; opening the chat does not erase it")
     }
 
+    @Test(arguments: [403, 503]) func aLateExplicitRefusalIsStillShown(_ status: Int) async throws {
+        let server = try ChatKVM(), kvm = try #require(KVM(await server.start()))
+        defer { server.stop() }
+        let suite = UUID().uuidString, store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        var time = Date.now
+        let talk = Talk(kvm: kvm, store: store)
+        talk.now = { time }
+        async let reading: Void = talk.refresh()
+        await server.next()
+        time += 16
+        server.reply(status: status, body: #"{"error":"The KVM refused this read."}"#)
+        await reading
+        #expect(talk.trouble == "The KVM refused this read.", "a definite explanation remains visible after the first late read")
+    }
+
     @Test(arguments: [14.99, 15.0]) func aMessageStillMovesAtTheOriginalDeadline(_ seconds: Double) async throws {
         let first = try ChatKVM(), other = try ChatKVM()
         let home = try #require(KVM(await first.start())), away = try #require(KVM(await other.start()))
