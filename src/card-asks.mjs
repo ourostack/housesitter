@@ -46,6 +46,13 @@ function whenOf(said) {
   return day ? Date.parse(`${day} ${hour}:${minute} ${half}`) || null : null;
 }
 
+// `27 December 2026, 10:40pm Seattle, Ada, iMessage`: who asked comes after the time, and agents may say behind it where they did.
+const askerOf = (head) => {
+  const said = head.split(',').map((s) => s.trim());
+  const time = said.findLastIndex((s) => /^\d{1,2}:\d\d|^\d{1,2} [A-Z][a-z]+ \d{4}$/.test(s));
+  return (time < 0 ? said.at(-1) : said[time + 1]) ?? '';
+};
+
 // Behind a part come the step that does it and what was checked; behind the words, the message they came in. Those are for agents.
 const partText = (said) => said.replace(/ \(`[^`]+`\).*$/, '').replace(/ \(checked \d{4}-.*$/, '').trim();
 const wordsOf = (said) => {
@@ -114,7 +121,7 @@ export function asksOn({ card, text }) {
   for (const line of section.split(/\r?\n/)) {
     const head = /^- \*\*([^*]+?):\*\*\s*(.*)$/.exec(line);
     if (head) {
-      ask = { id: idOf(card, line), by: head[1].split(',').at(-1).trim(), asked: whenOf(head[1]), said: head[2], parts: [] };
+      ask = { id: idOf(card, line), by: askerOf(head[1]), asked: whenOf(head[1]), said: head[2], parts: [] };
       asks.push(ask);
     } else if (/^\S/.test(line)) {
       ask = null; // other text, which is not part of the entry above it
