@@ -10,6 +10,8 @@
 //       "mac_password": "keychain:housesitter/studio-mac",        // copied once to the sitter, sealed there
 //       "user_names": ["Ada"],                                    // what the FileVault screen shows, to read it
 //       "unlock_lock_screen": false,                              // or "on_request" (an agent's want-desktop) or true
+//       "memory_dialog_close_via_kvm": false,                     // true: its KVM's mouse closes macOS's out-of-memory box where nothing may use Accessibility; only for the Mac it is set on
+//       "second_login": "ada",                                    // optional: another account's short name, opened after a restart and left open (docs/usage.md, "Keep a second login open")
 //       "power":  { "kind": "command", "cycle": "…" },            // optional: a relay of your own, or "fingerbot"; a smart plug is set up on the KVM (housesitter plug <mac> adopt)
 //       "health": { "kind": "json_age", "url": "https://…/heartbeat.json", "field": "at", "max_age_min": 3 },  // or { "host", "port" }
 //       "notify": { "kind": "ntfy", "url": "https://ntfy.sh/<your topic>", "email": "you@example.com" },  // or webhook; email needs an ntfy.sh account token
@@ -22,12 +24,14 @@
 //   "peer": { "user": "…", "standing_auth": { "by": "Ari", "on": "2026-11-20", "ops": ["root-key", "seal-secret", "signin"], "quote": "…" } }  // housesitter peer authorize
 //
 // Top level: "agent": "slugger" names the agent that owns this Mac and hears what Housesitter finds on it (without it: ouroboros).
+// "prompt_delivery": { "protocol": "housesitter-prompt/1", "program": ["/absolute/path/to/existing-authorized-recipient"] }
+// routes prompt work without granting rights. The recipient must confirm same-turn access and durable idempotent admission.
 // Top level: "keep_app_open": true keeps the Copilot app open on this Mac: the heartbeat opens it whenever it is not running, at login included.
 // Top level: "deploy": { "keep_releases": "all" } keeps every installed release of each tool on this Mac instead of three.
 // Top level, beside "macs": "disk_prune": { "floor_gib": 310, "keep_unsaved": true, "safe_mode": true, "unlisted_session_quiet_hours": 48, "prune_worktree_pools": false, "prune_user_temp": false, "share_worktree_files": false, "compress_idle_sessions": false }, this host's disk-prune floor and whether a worktree with
 // unsaved work (and "safe_mode": only regenerable caches, compressed histories and logs, and verified landed worktrees; ignored files such as .env or notes included) is kept instead of saved under ~/AgentBundles (other hosts keep the defaults); and "launchd_disabled": ["<label>", …], the launchd jobs `housesitter hold` keeps off.
 // "disk_prune": { "hygiene": { "enabled": true, "quiet_hours": 2, "session_idle_hours": 6, "gh_lookups": 10, "branch_gh_lookups": 25, "worktrees_per_pass": 100, "branches_per_pass": 500,
-// "archives_per_pass": 20, "flag_only": false, "budget_minutes": 5 } } tunes the worktree-hygiene stage every disk-prune pass runs (safe mode included); see worktree-hygiene.mjs.
+// "archives_per_pass": 20, "flag_only": false, "budget_minutes": 5, "resting_budget_minutes": 15 } } tunes the worktree-hygiene stage every disk-prune pass runs (safe mode included); see worktree-hygiene.mjs.
 //
 // Secret references (never the secret itself): keychain:<service>[/<account>] (macOS Keychain), env:<NAME>,
 // file:<path>. A secret is read when it's needed and passed on in a request body or on stdin, never in argv.

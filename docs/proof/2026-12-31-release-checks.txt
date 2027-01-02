@@ -1,0 +1,79 @@
+Independent published-release comparisons for #2049, 31 December 2026
+
+These are synthetic consumer checks, not a live fleet deployment, real Mac
+load, a hardware restart, or notification delivery. Each package was installed
+with npm from its published tag into a separate prefix and home on a separate
+standard GitHub-hosted runner. The installed CLI printed its version first.
+
+Release commits:
+v0.6.309 9414fde9b3749824e869d2dba09fcb8a9a2a5296
+v0.6.310 ab5cfefe3f386fbc81fbb91b5ab2f7411468d021
+v0.6.311 3c7494189c82a982c3f6d6ce33803c9d5665d211
+v0.6.312 373d9b2581835ae5557669503cd4409f4a63df11
+
+#2007, slow deploy steps, v0.6.309 versus v0.6.312:
+An 11-minute synthetic git archive failed after 600,407 ms in the old
+release (ETIMEDOUT, build removed); it deployed after 660,635 ms in the new.
+A 21-minute synthetic npm install failed after 1,200,452 ms in the old
+release (ETIMEDOUT, build removed); it deployed after 1,260,645 ms in the new.
+The synthetic commands wrote progress every 30 seconds; the successful
+cases used the unmodified production time budgets.
+Both failure cases left the previous live release unchanged.
+https://github.com/ourostack/housesitter/actions/runs/52934100613
+
+Separate hung-command checks on v0.6.312 shortened the build-step budget to
+1,800 ms. Archive and npm stopped after 2,156 ms and 2,116 ms respectively.
+Each persisted deploy log named the step, said "ran out of time" after
+"0.03 minutes", and recorded removal of the new build. The prior release
+remained live. This is not a four-hour real-time hang experiment.
+https://github.com/ourostack/housesitter/actions/runs/52936203446
+
+#2043, Agency log compression, v0.6.310 versus v0.6.312:
+120 quiet synthetic logs: 240 real lsof scans and 5,096 ms versus 2 scans
+and 292 ms. Opening one log after the 60th compressed copy: 239 scans and
+5,124 ms versus 2 scans and 274 ms. Both deliberately skipped that open log,
+kept it unchanged, accepted
+a later write through its open descriptor, and kept no .gz beside it.
+Every other compressed copy unpacked to exactly the original bytes.
+The run's driver asserts the 60-copy trigger, no adjacent .gz, later write,
+and byte comparisons:
+https://github.com/ourostack/housesitter/blob/2a6c48b9a7c1fe122a478a079a945a6130063f74/scripts/release-proof-2049.mjs
+These are Ubuntu measurements, not timings from a busy Mac.
+https://github.com/ourostack/housesitter/actions/runs/52934100613
+https://github.com/ourostack/housesitter/issues/2043#issuecomment-8249276384
+
+#1969, first-command uninstall, v0.6.311 versus v0.6.312:
+Text, JSON and repeated uninstall in an empty home changed from exit 1
+(ENOENT) to exit 0 (nothing installed), without creating state. An unreadable
+settings directory still failed with EACCES in both; an existing settings
+directory still took the full removal path in both.
+
+#2034, watcher installation, v0.6.311 versus v0.6.312:
+No KVM or a malformed endpoint changed from exit 0, a watcher file and a
+message promise to exit 2, no watcher file and an adopt instruction.
+No usable notification topic changed from a promise to an explicit warning
+and JSON tells=false. Valid notification and outbox-only configurations
+still installed, with tells=true. These describe configuration, not delivery.
+Local uninstall worked with a stand-in SSH stop confirmation; outbox-only
+uninstall still warned that it could not confirm the stop in both releases.
+
+The full CLI comparisons above used Ubuntu, real disposable files, and explicit
+stand-ins for Mac host queries, launchctl, Tailscale and SSH; no real service
+was started. The primary first-uninstall cases were also observed on hosted
+Macs, as was the new release's no-KVM refusal. Earlier Mac harness runs stopped
+at harness assertions; they are not claimed as successful whole jobs.
+https://github.com/ourostack/housesitter/actions/runs/52936203446
+
+#2035, live website setup: works now, old fault not reproduced in this check;
+the previous live page is no longer served. The fetched live page used the
+semver-tag npm install command and included the final status command.
+The existing consumer Install workflow installed 0.6.312, with 0.6.312 the
+newest both before and after, and passed the website/README regression check.
+https://github.com/ourostack/housesitter/actions/runs/52933908831
+https://github.com/ourostack/housesitter/issues/2035#issuecomment-8249276718
+
+Not exercised: real KVMs, live Tailscale, an ntfy account or phone delivery,
+the five-minute live watcher cycle, a full installed check-in lifecycle,
+an Intel Mac, or destructive compression-interruption cases.
+No production code, dependencies, release versions or verified-status claims
+were changed. The one-off workflow and driver are not part of this change.

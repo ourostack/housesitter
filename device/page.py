@@ -20,10 +20,12 @@ import getpass
 import glob
 import hashlib
 import hmac
+import http.client
 import http.server
 import json
 import math
 import os
+import queue
 import re
 import select
 import socket
@@ -118,7 +120,10 @@ def sentences(problems):
 
 def other_macs(now):
     out = []
-    for m in load("macs.json", {}).values():
+    known = {k: m for k, m in load("macs.json", {}).items() if m["at"]}
+    kept, at = load("asked.json", {}), load("asked-at.json", {})
+    owner = load("config.json", {}).get("owner")
+    for m in current_macs(known, kept, at, owner, health=True).values():
         if not m["at"]:  # only the list has checked in
             continue
         quiet = now - m["at"] > QUIET_MS
@@ -171,7 +176,7 @@ def macs(now=None):
     for m in checked:
         problems = m.pop("problems")
         same = [k for k in seen if k["name"] == m["name"]]
-        kvm = same[0] if len(same) == 1 else None
+        kvm = same[0] if len(same) == 1 and sum(c["name"] == m["name"] for c in checked) == 1 else None
         if not kvm:
             out.append(m)
             continue
@@ -243,11 +248,21 @@ def note_control():
         pass  # a full disk must not end anybody's control
 
 
-def save(name, value):
+def save(name, value, sure=False):
+    """`sure`: it is still there after a power cut a moment later."""
     path = os.path.join(HOME, name)
     with open(path + ".new", "w") as f:
         json.dump(value, f)
+        if sure:
+            f.flush()
+            os.fsync(f.fileno())
     os.replace(path + ".new", path)
+    if sure:
+        folder = os.open(HOME, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 def check_in(body, device, now=None, here="", owner=False, asked_only=False):
@@ -259,6 +274,9 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
         return "kind: personal or work"
     if body.get("agent") is not None and not line(body["agent"], 64):
         return "agent: one line up to 64 characters"
+    mac_id = body.get("mac_id")
+    if mac_id is not None and (not isinstance(mac_id, str) or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", mac_id)):
+        return "mac_id: this Mac's stable UUID"
     # The Mac cleans both for older KVMs. The one its own KVM knows it by, so that they stay one row, is `full`.
     full = body.get("full") if isinstance(body.get("full"), dict) else {}
     name, agent = (full[k] if line(full.get(k), 300) else body.get(k) for k in ("name", "agent"))
@@ -267,7 +285,18 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
     if not isinstance(problems, list) or not all(line(p, 300) for p in problems):
         return "problems: a list of sentences, each up to 300 characters"
     with SAVING:
-        known = {k: v for k, v in load("macs.json", {}).items() if now - (v["at"] or v["since"]) < GONE_MS}
+        saved = load("macs.json", {})
+        known = {k: v for k, v in saved.items() if now - (v["at"] or v["since"]) < GONE_MS}
+        previous_id = saved.get(device, {}).get("mac_id")
+        if device not in known or mac_id and previous_id and mac_id != previous_id:
+            known.pop(device, None)
+            kept, at = load("asked.json", {}), load("asked-at.json", {})
+            if device in kept:
+                del kept[device]
+                save("asked.json", kept)
+            clean = {k: v for k, v in at.items() if k.split(" ")[0] != device}
+            if clean != at:
+                save("asked-at.json", clean)
         if asked_only:
             # A list isn't a health reading. Leave health, jobs and the watch alone even on first contact.
             if not known.get(device, {}).get("takes"):
@@ -278,11 +307,21 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
                 current = known.setdefault(device, {"at": 0, "since": now, "name": name, "agent": agent,
                                                      "for": load("config.json", {}).get("owner")})
                 current["takes"] = True
+                if mac_id:
+                    current["mac_id"] = mac_id
+                save("macs.json", known)
+            elif mac_id and known[device].get("mac_id") != mac_id:
+                known[device]["mac_id"] = mac_id
                 save("macs.json", known)
             return None
+        previous = known.get(device, {})
+        if not mac_id and (previous.get("name"), previous.get("agent")) == (name, agent):
+            mac_id = previous.get("mac_id")
         known[device] = {"at": now, "name": name, "kind": body.get("kind"), "agent": agent, "sleeps": body.get("sleeps") is True, "takes": body.get("takes") is True, "owner": owner, "problems": problems,
                          "for": load("config.json", {}).get("owner") if owner else None,  # the KVM can be given a new owner before this Mac is heard again
                          "since": known[device].get("since", 0) if device in known else now}  # 0: here before this was kept
+        if mac_id:
+            known[device]["mac_id"] = mac_id
         names = body.get("display_names")
         if isinstance(names, list):
             valid = [n for n in names[:2] if line(n, 64) and n.strip()]
@@ -290,6 +329,8 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
                 known[device]["display_names"] = valid
         if body.get("gone") is True:
             del known[device]
+            if mac_id:
+                known = {k: m for k, m in known.items() if m.get("mac_id") != mac_id}
         save("macs.json", known)
         if "kvms" in body:
             hear(body["kvms"], here, now)
@@ -297,6 +338,28 @@ def check_in(body, device, now=None, here="", owner=False, asked_only=False):
 
 
 ASKED_MOST = 1 << 20  # a hundred things in the owner's own words, with their parts, are 40 KB
+
+
+def of_other(o):
+    """What a Mac says another of its agent's machines has, or None when it isn't that: one machine's odd word must not cost the Mac its own list."""
+    try:
+        parts = [{"ask": p["ask"], "part": p["part"], "now": p["now"], "next": p["next"]} for p in o["parts"]]
+        good = line(o["id"], 100) and " " not in o["id"] and line(o["name"], 64) and type(o["ago"]) is int and o["ago"] >= 0 and all(
+            line(p["ask"], 100) and type(p["part"]) is int and type(p["now"]) is bool and (p["next"] is None or type(p["next"]) is int) for p in parts)
+        return {"id": o["id"], "name": o["name"], "ago": o["ago"], "parts": parts} if good else None
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def wait_of(v):
+    """What a part waits for, or None when it can't be read: optional, so a bad one must not cost the rest of what a Mac says."""
+    words = lambda s, most: isinstance(s, str) and s.strip() and len(s) <= most and not any("\ud800" <= c <= "\udfff" for c in s)
+    if not isinstance(v, dict) or not words(v.get("state"), 64) or not words(v.get("reason"), 8000):
+        return None
+    since = v.get("since")
+    if since is not None and not (type(since) is int and 0 <= since <= 9007199254740991):
+        return None
+    return {"state": v["state"], "reason": v["reason"], "since": since}
 
 
 def of_asked(body):
@@ -313,15 +376,20 @@ def of_asked(body):
                 who = p.get("who")
                 if not text(p["text"]) or type(p["done"]) is not bool or not when(p.get("at")) or not when(p.get("by")) or who and (type(who["now"]) is not bool or not when(who["next"])):
                     return None
-                parts.append({"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}})
+                part = {"text": p["text"], "done": p["done"], "at": p.get("at"), "by": p.get("by"), "who": who and {"now": who["now"], "next": who["next"]}}
+                if "wait" in p and not p["done"] and (p["wait"] is None or wait_of(p["wait"])):
+                    part["wait"] = wait_of(p["wait"])
+                parts.append(part)
             if not line(a["id"], 100) or not text(a["words"]) or not when(a["asked"]) or not when(a["changed"]) or type(a["waits"]) is not bool:
                 return None
-            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], "parts": parts})
+            asks.append({"id": a["id"], "words": a["words"], "asked": a["asked"], "changed": a["changed"], "waits": a["waits"], **({"working": a["working"]} if a.get("working") in ("this", "several") else {}), "parts": parts})
         for w in body["leave"]:
             if not line(w["id"], 200) or not (w["tool"] is None or line(w["tool"], 200)) or type(w["until"]) is not int:
                 return None
             leave.append({"id": w["id"], "tool": w["tool"], "until": w["until"]})
-        return {"agent": body["agent"], "asks": asks, "leave": leave}
+        others = [o for o in map(of_other, body.get("others") or []) if o]  # an older Mac says nothing of other machines
+        machine = body.get("machine") if line(body.get("machine"), 100) else None
+        return {"agent": body["agent"], "asks": asks, "leave": leave, "machine": machine, "others": others}
     except (KeyError, TypeError, AttributeError):
         return None
 
@@ -337,12 +405,13 @@ def hear_asked(body, device, now=None):
         if device not in macs:
             return "check in first"
         said["for"] = load("config.json", {}).get("owner")  # a KVM can be given a new owner, who must never read the last one's
-        # Mostly the same each minute, so the long part is written only when it changes.
+        # Mostly the same each minute, so the long part is written only when it changes. When each other machine was heard is kept with the rest of the times.
+        heard = dict({device: now}, **{device + " " + o["id"]: now - o.pop("ago") for o in said["others"]})
         kept, at = load("asked.json", {}), load("asked-at.json", {})
         now_kept = dict({k: v for k, v in kept.items() if k in macs and v.get("for") == said["for"]}, **{device: said})
         if now_kept != kept:
             save("asked.json", now_kept)
-        save("asked-at.json", dict({k: v for k, v in at.items() if k in macs}, **{device: now}))
+        save("asked-at.json", dict({k: v for k, v in at.items() if k.split(" ")[0] in macs and k.split(" ")[0] != device}, **heard))
     return None
 
 
@@ -351,19 +420,63 @@ def asked_for(now=None):
     One of the owner's that has an agent and doesn't say has no `at`, so nobody takes its silence for nothing."""
     now = now or int(time.time() * 1000)
     macs, at, owner = load("macs.json", {}), load("asked-at.json", {}), load("config.json", {}).get("owner")
-    kept, out = load("asked.json", {}), []
-    for k, mac in macs.items():
-        # A Mac that joined Tailscale again has a new address, first heard after the old one's last word. Two Macs of one name were both here.
+    kept, out, told = load("asked.json", {}), [], []
+    for k, mac in current_macs(macs, kept, at, owner).items():
         said = kept.get(k)
         heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
-        last = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
-        if any((o["name"], o.get("agent")) == (mac["name"], mac.get("agent")) and o.get("since", 0) > last for o in macs.values()):
-            continue
         if heard:
-            out.append(dict({f: v for f, v in said.items() if f != "for"}, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
+            told.append(dict(said, mac=mac["name"], id=k, at=at[k], quiet=now - at[k] > QUIET_MS))
+            out.append(dict({f: told[-1][f] for f in ("agent", "asks", "leave", "mac", "id", "at", "quiet")}))
         elif mac.get("agent") and mac.get("for", owner) == owner:  # one last heard before `for` was kept may be the owner's
             out.append({"agent": mac["agent"], "asks": [], "leave": [], "mac": mac["name"], "id": k, "at": None, "quiet": True})
-    return {"macs": out}
+    return {"macs": out + on_other_machines(told, at, now)}
+
+
+def current_macs(macs, kept, at, owner, health=False):
+    """Known identities survive a rejoin; older clients use their name, agent and recorded presence."""
+    out, last = {}, {}
+    for k, mac in macs.items():
+        said = kept.get(k)
+        heard = said and k in at and said.get("for") == owner and mac.get("takes") is True
+        last[k] = max(mac["at"] or mac.get("since", 0), at[k] if heard else 0)
+    rank = {k: ((m["at"], last[k]) if health else (last[k], m["at"])) + (m.get("since", 0), k) for k, m in macs.items()}
+    for k, mac in macs.items():
+        def replaces(key, other):
+            if mac.get("mac_id") and other.get("mac_id"):
+                return mac["mac_id"] == other["mac_id"] and rank[key] > rank[k]
+            # A legacy address cannot displace an established identity.
+            if mac.get("mac_id"):
+                return False
+            return (other["name"], other.get("agent")) == (mac["name"], mac.get("agent")) and other.get("since", 0) > last[k]
+        if not any(replaces(key, other) for key, other in macs.items()):
+            out[k] = mac
+    return out
+
+
+def on_other_machines(told, at, now):
+    """The agent's other machines, as its Macs in `told` last heard them, each in the shape of a Mac that says so itself. One outside Tailscale can't
+    tell this KVM. Only the parts it has are its own word. The rest repeats the Mac that keeps the ask, because the app joins Macs by ask and part."""
+    themselves = {(m["agent"], m["machine"]): m for m in told if m.get("machine")}
+    newest = {}
+    for m in told:
+        for o in m.get("others", []):
+            heard, key = at.get(m["id"] + " " + o["id"], 0), (m["agent"], o["id"])
+            if key not in newest or heard > newest[key][0]:  # its last word stands, also when that is that it has nothing
+                newest[key] = heard, o
+    out = []
+    for (agent, machine), (heard, o) in newest.items():
+        own, quiet = themselves.get((agent, machine)), now - heard > QUIET_MS
+        if own and not own["quiet"]:
+            continue
+        has, asks = {(p["ask"], p["part"]): {"now": p["now"], "next": p["next"]} for p in o["parts"]}, []
+        for a in (a for m in told if m["agent"] == agent and m is not own and (quiet or not m["quiet"]) for a in m["asks"]):
+            # What a part waits for, and whether a session has the card, is its keeper's to say. Repeated here, it would outlast the keeper's newer word on another KVM.
+            parts = [dict({k: v for k, v in p.items() if k != "wait"}, who=None if p["done"] else has.get((a["id"], i))) for i, p in enumerate(a["parts"], 1)]
+            if any(p["who"] for p in parts) and all(a["id"] != b["id"] for b in asks):
+                asks.append(dict({k: v for k, v in a.items() if k != "working"}, waits=False, parts=parts))
+        if asks:
+            out.append({"agent": agent, "asks": asks, "leave": [], "mac": own["mac"] if own else o["name"], "id": machine, "at": heard, "quiet": quiet})
+    return out
 
 
 def may_control(login, address, run=subprocess.run):
@@ -438,6 +551,7 @@ DEEDS = {
 # Why, where the sitter's record holds only who asked.
 WHY = {
     ("unlock", "boot-watch"): "It had started and was waiting for its password.",
+    ("unlock", "restart"): "It had restarted and was waiting at its login screen.",
     ("unlock", "rules"): "It was waiting for its password.",
     ("unlock", "want-desktop"): "Its screen was needed for some work.",
     ("power_cycle", "rules"): "It was frozen.",
@@ -574,21 +688,41 @@ def housesitter():
     return None
 
 
-class Agent:
+class Refused(ValueError):
+    """The agent's daemon said no, so it did nothing."""
+
+
+def local_friend():
+    """The owner speaks as the person the agent already knows as this machine's own user, not as a stranger."""
+    me = None
+    for path in glob.glob(os.path.join(AGENTS, "%s.ouro" % housesitter(), "friends", "*.json")):
+        with open(path) as f:
+            if {"provider": "local", "externalId": getpass.getuser()}.items() <= next(iter(json.load(f).get("externalIds") or []), {}).items():
+                me = os.path.basename(path)[:-len(".json")]
+    return me
+
+
+def Agent():
+    """A line to the agent on this KVM, on whichever engine it runs. One with a database lives on ouro-v2, also while that is down."""
+    return AgentV2(state_v2()) if on_v2() else AgentV1()
+
+
+def state_v2():
+    return os.path.join(AGENTS, "%s.ouro" % housesitter(), "state")
+
+
+def on_v2():
+    return os.path.exists(os.path.join(state_v2(), "ouro.db"))
+
+
+class AgentV1:
     """A line to the agent's daemon on this KVM: one JSON object each way."""
     def __init__(self):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(15)
         s.connect(AGENT_SOCKET)
         self.sock, self.lines = s, s.makefile("rwb")
-        name = housesitter()
-        # The owner speaks as the person the agent already knows as this machine's own user, not as a stranger.
-        me = None
-        for path in glob.glob(os.path.join(AGENTS, "%s.ouro" % name, "friends", "*.json")):
-            with open(path) as f:
-                if {"provider": "local", "externalId": getpass.getuser()}.items() <= next(iter(json.load(f).get("externalIds") or []), {}).items():
-                    me = os.path.basename(path)[:-len(".json")]
-        self.who = {"agent": name, "friendId": me or getpass.getuser(), "sessionKey": TALK}
+        self.who = {"agent": housesitter(), "friendId": local_friend() or getpass.getuser(), "sessionKey": TALK}
 
     def __enter__(self):
         return self
@@ -604,15 +738,232 @@ class Agent:
             if got.get("id") == method:
                 if got.get("ok"):
                     return got["result"]
-                raise ValueError((got.get("error") or {}).get("message"))
+                raise Refused((got.get("error") or {}).get("message"))
         raise OSError("the agent's daemon hung up")
 
     def __iter__(self):
         return (json.loads(x) for x in iter(self.lines.readline, b""))
 
 
+TALKED = threading.RLock()
+LISTENING = {}  # a turn under way on ouro-v2: what it did, for the page that started it
+
+
+class AgentV2:
+    """The same line to an agent on ouro-v2. That daemon answers over HTTP, keeps a turn going when its caller leaves, and never runs
+    a message's id twice. It keeps no times or ids of what was said, so those are written down here, in the events the old daemon keeps
+    itself."""
+    def __init__(self, state):
+        with open(os.path.join(state, "daemon.json")) as f:  # not there while it is stopped: an OSError, as when it can't be reached
+            at = json.load(f)
+        self.url, self.key, self.sock = "http://%s/v1/" % at["addr"], at["token"], self
+        self.http("health", wait=15)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def settimeout(self, _seconds):
+        pass
+
+    def http(self, path, body=None, wait=None):
+        ask = urllib.request.Request(self.url + path, data=None if body is None else json.dumps(body).encode("utf-8"),
+                                     headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(ask, timeout=wait) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise (Refused if e.code < 500 else ValueError)("ouro-v2 answered %d" % e.code)
+        except http.client.HTTPException as e:
+            raise OSError(str(e))
+
+    def leave(self):
+        """What the agent asks the owner's leave for in this conversation."""
+        return [a for a in self.http("approvals", wait=15)["approvals"] if a.get("session_id") == TALK]
+
+    def ask(self, method, **p):
+        return getattr(self, method.replace(".", "_"))(**p)
+
+    def session_subscribe(self):
+        pass
+
+    def session_load(self, limit, afterSequence=0):
+        events = [e for e in noted() if e["sequence"] > afterSequence]
+        ended = {e["turnId"] for e in events if e["type"] in ENDS}
+        # It runs one turn at a time here, so what it asks leave for is about the one that has no end yet.
+        turn = next((e["turnId"] for e in reversed(events) if e["type"] == "user_message" and e["turnId"] not in ended), None)
+        return {"events": events[:limit], "lastSequence": events[-1]["sequence"] if events else 0,
+                "pendingPermissions": [] if limit == 1 else [{"requestId": a["id"], "title": a["title"], "turnId": turn} for a in self.leave()]}
+
+    def turn_start(self, turnId, message, channel, boot=None):
+        if not any(e["turnId"] == turnId for e in noted()):
+            note(turnId, "user_message", text=message, **({"boot": boot} if boot else {}))
+        self.turn, LISTENING[turnId] = turnId, queue.Queue()
+        threading.Thread(target=self.run, args=(turnId, message), daemon=True).start()
+
+    def turn_say(self, turnId, messageId, message):
+        self.http("turns/%s/steer" % TALK, {"text": message}, wait=15)
+        note(turnId, "said", asked=messageId, text=message)  # not read yet: `run` finds out once the turn has ended
+        return {"accepted": True}
+
+    def permission_resolve(self, requestId, optionId):
+        asked = next((a for a in self.leave() if a["id"] == requestId), None)
+        if not asked:
+            raise ValueError("nobody asks that any more")
+        if requestId in DECIDED:
+            return  # tapped twice
+        # The answer to this comes when the turn it lets go on has ended.
+        DECIDED[requestId] = queue.Queue()
+        threading.Thread(target=self.decide, args=(asked, optionId == "allow-once"), daemon=True).start()
+
+    def decide(self, asked, yes):
+        try:
+            r = self.http("approvals/%s/decide" % asked["id"], {"digest": asked["digest"], "approved": yes, "session": TALK})
+        except OSError:
+            r = None  # the daemon went down meanwhile: `go` asks it again how the turn went
+        except ValueError:
+            r = {"status": "failed"}
+        DECIDED[asked["id"]].put(r)
+
+    def decided(self, asked, look=5):
+        """How the turn went on after the owner's answer. One nobody answers ends after a quarter of an hour, and one answered
+        elsewhere isn't heard of here: then the turn is over for this page."""
+        while True:
+            open_still = any(a["id"] == asked for a in self.leave())
+            if asked in DECIDED:  # looked at second, since an answer takes it off that list
+                try:
+                    return DECIDED[asked].get()
+                finally:
+                    DECIDED.pop(asked, None)
+            if not open_still:
+                return {"status": "cancelled"}
+            time.sleep(look)
+
+    def run(self, turn, message):
+        """Whatever happens, the turn gets an end: the page holds the next message back until it has one."""
+        end = "turn_failed"
+        try:
+            end = self.go(turn, message)
+        except Exception as e:  # noqa: BLE001 - it ends as failed
+            print("talk: %s: %s" % (type(e).__name__, e), file=sys.stderr, flush=True)
+        note(turn, end)
+
+    def go(self, turn, message):
+        """Give the daemon the message and note how its turn went. After a restart of the daemon or of this page the same id goes on
+        with the same turn, or says it has ended. After a restart of this KVM, the daemon ends a turn that names the earlier boot."""
+        me, boot = local_friend(), for_boot(turn)
+        body = dict({"message": message, "inbound_key": turn, "trust": "family", "claimed_name": "the owner, in the app"}, **({"friend_id": me} if me else {}), **({"boot_id": boot} if boot else {}))
+        while True:
+            try:
+                r = self.http("conversations/%s/messages" % TALK, body)
+                while r and r.get("approval"):
+                    try:
+                        note(turn, "permission_requested")
+                    except OSError:
+                        pass  # no room to write it down; the phone hears of it all the same
+                    r = self.decided(r["approval"]["checkpoint_id"])
+                if r is None:
+                    raise OSError("it went down while it did what it got leave for")
+            except OSError:
+                time.sleep(3)
+                if not on_v2():
+                    return "turn_cancelled"  # way-back.sh put the old engine back
+                try:
+                    self.__init__(state_v2())
+                except (OSError, ValueError, KeyError):
+                    pass  # it is restarting
+                continue
+            except ValueError:
+                return "turn_failed"
+            if r.get("status") != "in_progress":
+                break
+            time.sleep(3)
+        said, answer = [], r.get("text") or ""
+        if r.get("status") == "duplicate" or any(e["turnId"] == turn and e["type"] == "said" for e in noted()):
+            try:
+                said = self.http("conversations/%s" % TALK, wait=15)["messages"]
+            except (OSError, ValueError, KeyError):
+                pass
+        if r.get("status") == "duplicate":  # it ended while nobody here was listening
+            answer = next((m["text"] for m in reversed(said) if m["role"] == "assistant" and m["text"].strip()), "")
+        read = [m["text"] for m in said if m["role"] == "user"]
+        for e in noted():
+            if e["turnId"] == turn and e["type"] == "said" and any(m and e["data"]["text"].startswith(m[:500]) for m in read):
+                note(turn, "user_message", messageId=e["data"]["asked"], text=e["data"]["text"])
+        if answer.strip() and not r.get("rest"):
+            note(turn, "assistant_delivery", text=answer)
+        return {"completed": "turn_completed", "duplicate": "turn_completed", "cancelled": "turn_cancelled"}.get(r.get("status"), "turn_failed")
+
+    def __iter__(self):
+        while True:
+            e = LISTENING[self.turn].get()
+            yield {"event": e["type"], "turnId": e["turnId"], "messageId": e["data"].get("messageId")}
+            if e["type"] in ENDS:
+                LISTENING.pop(self.turn, None)
+                return
+
+
+DECIDED = {}  # what the owner was asked leave for and has answered: how the turn went on
+
+
+def noted():
+    """What was said in the app and how each turn went, on ouro-v2, oldest first. A row cut off by a power cut is passed over."""
+    rows = []
+    try:
+        with open(os.path.join(HOME, "talked.jsonl"), errors="replace") as f:
+            for row in f:
+                try:
+                    e = json.loads(row)
+                    if all(k in e for k in ("sequence", "turnId", "type", "occurredAt", "data")):
+                        rows.append(e)
+                except (ValueError, TypeError):
+                    pass
+    except FileNotFoundError:
+        pass
+    return rows
+
+
+def boot_id():
+    """Names this start of the KVM."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def for_boot(turn):
+    """The start of this KVM that a turn on ouro-v2 is for, where its phone may have sent it to another KVM after a power cut."""
+    return next((e["data"].get("boot") for e in noted() if e["turnId"] == turn and e["type"] == "user_message" and "messageId" not in e["data"]), None)
+
+
+def note(turn, kind, **data):
+    e = {"sequence": 1, "turnId": turn, "type": kind, "occurredAt": stamp(), "data": data}
+    try:
+        with TALKED:
+            kept = noted()
+            if kept:
+                e["sequence"] = kept[-1]["sequence"] + 1
+            path = os.path.join(HOME, "talked.jsonl")
+            if len(kept) >= 1000:
+                with open(path + ".new", "w") as f:
+                    f.writelines(json.dumps(row) + "\n" for row in kept[-500:])
+                os.replace(path + ".new", path)
+            with open(path, "ab+") as f:
+                end = f.seek(0, os.SEEK_END)
+                f.seek(max(0, end - 1))
+                torn = end and f.read(1) != b"\n"
+                f.write((b"\n" if torn else b"") + json.dumps(e).encode("utf-8") + b"\n")
+    finally:
+        if turn in LISTENING:
+            LISTENING[turn].put(e)
+
+
 TALKING = set()  # the turns under way
-TELLING = threading.Lock()
+TELLING = threading.Lock()  # held while the agent is told something, which can take as long as it takes to answer
+BOOKS = threading.RLock()  # held only to change what is written here of each message
 READ = [0.0]  # when the owner's app last read the conversation
 APP = "housesitter-push.mendelow-studio.workers.dev"  # the iPhone app's: push/worker.mjs
 PUSH = re.compile(r"https://(web\.push\.apple\.com|fcm\.googleapis\.com|%s)/[!-~]{1,1000}" % re.escape(APP))
@@ -716,11 +1067,35 @@ def answered(line, message):
 
 def waiting(change=None):
     """What the owner sent while the agent worked and it hasn't read yet, oldest first. Kept on disk, so a restart loses none."""
-    kept = load("waiting.json", [])
-    if change is not None:
-        kept = change(kept)
-        save("waiting.json", kept)
-    return kept
+    with BOOKS:
+        kept = load("waiting.json", [])
+        if change is not None:
+            kept = change(kept)
+            save("waiting.json", kept)
+        return kept
+
+
+def refuse(turn):
+    """This message never starts here, however late it comes."""
+    with BOOKS:
+        save("cancelled.json", ([t for t in load("cancelled.json", []) if t != turn] + [turn])[-200:])
+        waiting(lambda kept: [w for w in kept if w["id"] != turn])
+
+
+def claim(turn):
+    """Note that the agent may have this message from now on. Returns False for one that was given back."""
+    with BOOKS:
+        if turn in load("cancelled.json", []):
+            return False
+        begun = {t: at for t, at in load("begun.json", {}).items() if t != turn}
+        save("begun.json", dict(list(begun.items())[-199:] + [(turn, stamp())]), sure=True)
+        return True
+
+
+def unclaim(turn):
+    """The agent said it didn't take it."""
+    with BOOKS:
+        save("begun.json", {t: at for t, at in load("begun.json", {}).items() if t != turn}, sure=True)
 
 
 def job_for(device, wait=25, look=0.5):
@@ -792,6 +1167,106 @@ def stamp():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+AWAY = 10  # seconds this page can be gone before a phone may have sent its messages to another KVM. The app waits 15 (Fleet.patience).
+
+
+def here_still(wait=3):
+    """While something waits, note that this page runs, so the next one can tell how long none did."""
+    while True:
+        if waiting():
+            os.utime(os.path.join(HOME, "waiting.json"))
+        time.sleep(wait)
+
+
+def held(kept):
+    """No KVM can ask another, so what the phone may have sent elsewhere waits here until a phone says what became of it."""
+    return [dict(w, held=True) if w.get("moves") else w for w in kept]
+
+
+def hold_left():
+    """As the page starts: after a long absence, a phone may have sent what waited here to Housesitter on another KVM. A short
+    restart holds nothing. A clock that went back counts as long."""
+    try:
+        gone = time.time() - os.path.getmtime(os.path.join(HOME, "waiting.json"))
+    except OSError:
+        return
+    if not 0 <= gone < AWAY and any(w.get("moves") for w in waiting()):
+        waiting(held)
+
+
+def wake():
+    """See to what waited when this page last stopped, and go on noting that it runs."""
+    hold_left()
+    for keep in (catch_up, here_still):
+        threading.Thread(target=keep, daemon=True).start()
+
+
+def offline(run=subprocess.run):
+    """Whether Tailscale says this KVM has lost its network, so no phone can reach it. It can take Tailscale two minutes to notice."""
+    try:
+        r = run(["tailscale", "status", "--json", "--peers=false"], capture_output=True, text=True, timeout=2)
+        return (json.loads(r.stdout).get("Self") or {}).get("Online") is False
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+def go(turn):
+    """This message is for this KVM alone to answer: the phone that sent it won't send it elsewhere, or none did. Returns whether
+    it waits here, and then no phone can take it back."""
+    with BOOKS:
+        waiting(lambda kept: [{k: v for k, v in w.items() if k not in ("held", "moves")} if w["id"] == turn else w for w in kept])
+        has = any(w["id"] == turn for w in waiting())
+    next_up()
+    return has
+
+
+def goes_on(turn):
+    """Whether the daemon may still be at a turn this page hasn't picked up again since it started."""
+    kinds = {e["type"] for e in noted() if e["turnId"] == turn} if turn and on_v2() else ()
+    return "user_message" in kinds and not any(kind in ENDS for kind in kinds)
+
+
+def take_back(turn):
+    """The phone wants to send this message to Housesitter on another KVM, so it must not start here. Returns whether this one
+    keeps it, because the agent has it, or may. Raises while it is still finding out. One the agent was never told goes back at
+    once, so an agent that has frozen holds up nothing it doesn't have."""
+    def ours():
+        w = next((w for w in waiting() if w["id"] == turn), None)
+        return w, turn in TALKING or bool(w) and (w.get("given") in TALKING or not w.get("moves") or goes_on(w.get("given")))
+    with BOOKS:
+        if turn in load("cancelled.json", []):
+            return False  # it said so before, to a phone that had stopped listening
+        if ours()[1]:
+            return True
+        if turn not in load("begun.json", {}):
+            refuse(turn)
+            return False
+    if not TELLING.acquire(timeout=3):
+        raise OSError("still sending one")
+    try:
+        w, keep = ours()
+        if keep:
+            return True
+        at = load("begun.json", {}).get(turn)
+        try:
+            with Agent() as line:
+                if (answered if w else told)(line, turn):
+                    return True
+                got = recent(line)
+        except (OSError, ValueError, KeyError):
+            return True
+        seen = got["events"]
+        if at and not w and len(seen) < got["lastSequence"] and seen and seen[0]["occurredAt"] > at:
+            return True  # what was read of the record starts after it, so it may have been answered
+        with BOOKS:
+            if ours()[1]:
+                return True  # its phone left it to this KVM meanwhile
+            refuse(turn)
+        return False
+    finally:
+        TELLING.release()
+
+
 def cancel(turn):
     """The phone never heard whether this message arrived. Returns whether it did; if not, it never will."""
     with TELLING:
@@ -800,25 +1275,73 @@ def cancel(turn):
         with Agent() as line:
             if told(line, turn):
                 return True
-        save("cancelled.json", (load("cancelled.json", []) + [turn])[-200:])
+        refuse(turn)
         return False
 
 
 ASKED = re.compile(r"\A\[Asked in the app(?:, about “([^”\n]{1,64})”)?[.,][^\n]*\]\n\n")
 
 
-def asked(text, about):
+BEFORE = re.compile(r"\A\[Said with your owner through another of your KVMs[^\n]*\]\n(?:\{[^\n]*\}\n)+\n")
+
+
+def key(row):
+    return hashlib.sha256(json.dumps([row["from"], row.get("id"), row["text"]]).encode("utf-8")).hexdigest()[:20]
+
+
+def unheard():
+    """What was said on another KVM that the agent here hasn't been told yet, and how many rows before that are missing."""
+    kept = load("before.json", {})
+    return kept.get("rows") or [], kept.get("more") or 0
+
+
+def note_heard(keys):
+    if keys:
+        rows, more = unheard()
+        rows = [row for row in rows if key(row) not in keys]
+        save("heard.json", (load("heard.json", []) + list(keys))[-1000:])
+        save("before.json", {"rows": rows, "more": more if rows else 0})
+
+
+def keep_before(new, more=0):
+    """The phone brings what was said on another KVM. It goes to the agent with the next message."""
+    with TELLING:
+        rows, had = unheard()
+        known = set(load("heard.json", [])) | {key(row) for row in rows}
+        new = [row for row in new if key(row) not in known]
+        if new:
+            rows += new
+            save("before.json", {"rows": rows[-60:], "more": max(had, more) + max(0, len(rows) - 60)})
+
+
+def of_before(rows):
+    """What the phone says was said on another KVM, or None if it isn't that."""
+    if not isinstance(rows, list) or len(rows) > 60:
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("from") not in ("me", "agent") or not isinstance(row.get("text"), str) or len(row["text"]) > 8000 \
+                or any(row.get(k) is not None and not line(row[k], 64) for k in ("id", "at", "about")):
+            return None
+    return [dict({k: row[k] for k in ("from", "id", "at", "about", "text") if row.get(k) is not None}, **({"unanswered": True} if row.get("unanswered") else {})) for row in rows]
+
+
+def asked(text, about, before=(), more=0):
     """The owner's words as the agent hears them, after a line that says which Mac they are about and what its hands reach. On
-    2026-12-24 it was asked to tidy another Mac's desktop, and tidied its own."""
+    2026-12-24 it was asked to tidy another Mac's desktop, and tidied its own. `before` goes ahead of both, a row to a line."""
     own = own_mac(0)["name"]
     only = "You look after every Mac of the owner's, and this is for you alone to answer. The screen, keyboard and power your tools reach are %s's." % own
     if about not in (None, own):
         only = "That is another Mac than the one on your cables. macs says how it is. Work on that one with mac_run, and do nothing to yours for this. " + only
-    return "[Asked in the app%s. %s]\n\n%s" % (", about “%s”" % about if about else "", only, text)
+    earlier = "".join(json.dumps(dict({k: row[k] for k in ("at", "about", "unanswered") if k in row}, said_by="owner" if row["from"] == "me" else "you", text=row["text"])) + "\n" for row in before)
+    if earlier:
+        some = " What says unanswered may not have been done there: don't do it, and don't say it was done." if any(row.get("unanswered") for row in before) else ""
+        earlier = "[Said with your owner through another of your KVMs, in this same conversation. It has been dealt with there: know it, and answer only what comes after.%s%s]\n%s\n" % (some, " %d earlier messages are left out." % more if more else "", earlier)
+    return "%s[Asked in the app%s. %s]\n\n%s" % (earlier, ", about “%s”" % about if about else "", only, text)
 
 
 def about_and_words(text, names=None):
     """Which Mac a message is about, or None, and the owner's own words. The app's builds up to 6 wrote the Mac's name into the words."""
+    text = BEFORE.sub("", text)
     head = ASKED.match(text)
     if head:
         return head[1], text[head.end():]
@@ -826,60 +1349,105 @@ def about_and_words(text, names=None):
     return name, text[len("About %s: " % name):] if name else text
 
 
-def tell(text, turn, about=None):
+class Untaken(OSError):
+    """Nothing was done with this request, and nothing will be."""
+
+
+def tell(text, turn, about=None, moves=False, left=lambda: False):
     """Send the owner's words to the agent, once for each `turn`: a phone that lost the answer may send it again. Returns
     False for one the phone has cancelled. While it works on something else they go into that turn, which reads them before
-    its next action. Where it can't take them, they start the next turn."""
+    its next action. Where it can't take them, they start the next turn. One that `moves` may go
+    to another KVM instead, so it never starts once its phone has `left`."""
+    came = time.monotonic()
     with TELLING:  # one at a time, so a repeat or a cancel waits to hear how the first went
         if turn in TALKING or any(w["id"] == turn for w in waiting()):
             return True
         if turn in load("cancelled.json", []):
             return False
-        if not TALKING and not waiting():
-            begin(text, turn, about)
-            return True
+        if moves and (left() or time.monotonic() - came > AWAY):
+            raise Untaken("the phone has stopped waiting, and may have sent it elsewhere")
+        if not TALKING and all(w.get("held") for w in waiting()):
+            return begin(text, turn, about, moves=moves) is not False
         with Agent() as line:
             if not told(line, turn):
-                waiting(lambda kept: kept + [{"id": turn, "text": text, "about": about, "at": stamp()}])
-                add(line, turn, text, about)
+                w = dict({"id": turn, "text": text, "about": about, "at": stamp()}, **({"moves": True} if moves else {}))
+                with BOOKS:
+                    if turn in load("cancelled.json", []):
+                        return False  # the phone took it back meanwhile
+                    waiting(lambda kept: kept + [w])
+                add(line, w)
     next_up()
     return True
 
 
-def add(line, message, text, about):
+def add(line, w):
+    with_others = {k for other in waiting() if other.get("given") in TALKING for k in other["told"]}
+    rows, more = unheard()
+    rows = [row for row in rows if key(row) not in with_others]
+    turn = next(iter(TALKING), None)
+    if not turn or w.get("moves") and on_v2() and not for_boot(turn):
+        return  # a turn that goes on after a power cut must not take along what the other KVM may have done
+    if not claim(w["id"]):
+        return
+    # Before it is told: if its reply is lost, it may have it all the same.
+    waiting(lambda kept: [dict(k, given=turn, told=[key(row) for row in rows]) if k["id"] == w["id"] else k for k in kept])
     try:
-        line.ask("turn.say", turnId=next(iter(TALKING)), messageId=message, message=asked(text, about))
-    except (OSError, ValueError, StopIteration):
-        pass  # an older agent, or the turn just ended: it waits for `next_up`
+        took = line.ask("turn.say", turnId=turn, messageId=w["id"], message=asked(w["text"], w["about"], rows, more)).get("accepted")
+    except Refused:
+        took = False
+    except (OSError, ValueError, AttributeError):
+        return
+    if not took:  # an older agent, or the turn just ended: it waits for `next_up`
+        waiting(lambda kept: [{f: v for f, v in k.items() if f not in ("given", "told")} if k["id"] == w["id"] else k for k in kept])
+        unclaim(w["id"])
 
 
 def next_up():
     """Start on what the last turn ended without reading."""
     with TELLING:
-        if TALKING or not waiting():
+        ready = [] if TALKING else [w for w in waiting() if not w.get("held")]
+        if any(w.get("moves") for w in ready) and offline():
+            waiting(held)
+            ready = [w for w in ready if not w.get("moves")]
+        if not ready:
             return
-        first, *rest = waiting()
+        first, *rest = ready
         try:
-            begin(first["text"], first["id"], first["about"], answered)
-            waiting(lambda kept: kept[1:])
+            while begin(first["text"], first["id"], first["about"], answered, moves=first.get("moves")) is False and rest:  # given back just now
+                first, *rest = rest
+            waiting(lambda kept: [w for w in kept if w["id"] != first["id"]])
             if rest and TALKING:
                 with Agent() as line:
                     for w in rest:
-                        add(line, w["id"], w["text"], w["about"])
+                        add(line, w)
         except (OSError, ValueError, KeyError):
             pass  # it is restarting; the next look at the conversation tries again
 
 
 def catch_up(wait=5):
-    """Start on what was waiting when this page last stopped, even if nobody opens the conversation."""
+    """Start on what was waiting when this page last stopped, even if nobody opens the conversation. On ouro-v2 a turn goes on
+    while this page is away, so first listen for the end of one that was under way."""
+    seen = noted() if on_v2() else []
+    ended = {e["turnId"] for e in seen if e["type"] in ENDS}
+    for e in seen:
+        if e["type"] == "user_message" and e["turnId"] not in ended and "messageId" not in e["data"]:
+            about, text = about_and_words(e["data"]["text"])
+            while on_v2():
+                try:
+                    with TELLING:
+                        begin(text, e["turnId"], about, lambda *_: False, e["data"]["text"])
+                    break
+                except (OSError, ValueError, KeyError):
+                    time.sleep(wait)
     while waiting():
         next_up()
         time.sleep(wait)
 
 
-def begin(text, turn, about, had=told):
+def begin(text, turn, about, had=told, whole=None, moves=False):
     """Start a turn. The daemon drops it when the line that started it closes, so this holds the line until the turn ends,
-    whoever is still looking."""
+    whoever is still looking. Returns False for a message that was given back. `whole` is what the agent was told, for a turn that goes on.
+    One that `moves` is one its phone may send to another KVM when this one falls silent, so it ends with this start of the KVM."""
     line = Agent()
     try:
         if had(line, turn):
@@ -887,7 +1455,17 @@ def begin(text, turn, about, had=told):
             return
         line.ask("session.subscribe")
         began = int(time.time() * 1000)
-        line.ask("turn.start", turnId=turn, channel="cli", message=asked(text, about))
+        rows, more = unheard() if whole is None else ([], 0)
+        if not claim(turn):
+            line.__exit__()
+            return False
+        try:
+            line.ask("turn.start", turnId=turn, channel="cli", message=whole or asked(text, about, rows, more),
+                     **({"boot": boot_id()} if moves and isinstance(line, AgentV2) else {}))
+        except Refused:
+            unclaim(turn)
+            raise
+        note_heard([key(row) for row in rows])
     except (OSError, ValueError, KeyError):
         line.__exit__()
         raise
@@ -903,6 +1481,7 @@ def begin(text, turn, about, had=told):
                         threading.Thread(target=tell_phones, args=("leave", turn), daemon=True).start()
                     elif kind == "user_message" and e.get("messageId"):  # it has read this one
                         with TELLING:
+                            note_heard([k for w in waiting() if w["id"] == e["messageId"] for k in w.get("told") or []])
                             waiting(lambda kept: [w for w in kept if w["id"] != e["messageId"]])
                     elif kind in ENDS:
                         break
@@ -917,11 +1496,11 @@ def begin(text, turn, about, had=told):
     threading.Thread(target=hold, daemon=True).start()
 
 
-def say(body):
+def say(body, left=lambda: False):
     """The owner's message, or their answer to something the agent asked leave for. Returns the HTTP status and body."""
     # The app calls the words `message` when they are about one Mac.
     text, turn = body.get("message", body.get("words", body.get("text"))), body.get("cancel", body.get("id", uuid.uuid4().hex))
-    phone, about = body.get("phone"), body.get("about")
+    phone, about, before = body.get("phone"), body.get("about"), of_before(body.get("before") or [])
     if about is None and isinstance(text, str):
         about, text = about_and_words(text)
     if phone is not None:
@@ -934,24 +1513,37 @@ def say(body):
             with Agent() as agent:
                 agent.ask("permission.resolve", requestId=body["ask"], optionId="allow-once" if body.get("allow") is True else "reject-once")
             return 200, {"ok": True}
+        elif before is None or type(body.get("more", 0)) is not int:
+            return 400, {"error": "What was said before must be rows of the conversation."}
+        elif before:
+            keep_before(before, body.get("more", 0))
+            return 200, {"ok": True}
+        elif isinstance(body.get("go"), str):
+            return 200, {"ok": True, "has": go(body["go"])}
         elif not isinstance(turn, str) or not UUID.fullmatch(turn):
             return 400, {"error": "The message's id must be a UUID."}
         elif "cancel" in body:
-            return 200, {"sent": cancel(turn)}
+            return 200, {"sent": (take_back if body.get("moved") is True else cancel)(turn)}
         elif not isinstance(text, str) or not text.strip() or len(text) > 8000 or "\0" in text:
             return 400, {"error": "Write something first, up to 8,000 characters."}
         elif about is not None and not line(about, 64):
             return 400, {"error": "That isn't the name of a Mac."}
-        if not tell(text, turn, about):
+        if not tell(text, turn, about, body.get("moves") is True, left):
             return 410, {"error": "You cancelled this message."}
         return 200, {"ok": True}
-    except (OSError, ValueError, KeyError):
-        return 503, {"error": "It didn't get that. It may be restarting, or still answering."}
+    except (OSError, ValueError, KeyError) as e:
+        return 503, {"error": "It didn't get that. It may be restarting, or still answering.", **({"untaken": True} if isinstance(e, Untaken) else {})}
 
 
 def recent(line, most=400):
     last = line.ask("session.load", limit=1)["lastSequence"]
-    return line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+    got = line.ask("session.load", afterSequence=max(0, last - most), limit=most)
+    if isinstance(line, AgentV1):  # what was said while he was on ouro-v2, when way-back.sh has put him back
+        has = {e.get("turnId") for e in got["events"]}
+        more = [e for e in noted() if e["turnId"] not in has]
+        if more:
+            got = dict(got, events=sorted(got["events"] + more, key=lambda e: str(e.get("occurredAt"))))
+    return got
 
 
 def conversation():
@@ -982,8 +1574,8 @@ def conversation():
     still, last = {w["id"] for w in waiting() if read_by.get(w["id"]) not in talking}, {row["id"]: i for i, row in enumerate(said) if row["from"] == "me"}
     said = [row for i, row in enumerate(said) if row["from"] != "me" or last[row["id"]] == i and not (row.get("state") == "read" and row["id"] in still)]
     heard = {row["id"] for row in said}
-    said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
-    return {"said": said, "working": bool(talking), "asks": [{"id": p["requestId"], "text": p["title"]} for p in got.get("pendingPermissions") or []]}
+    said += [{"from": "me", "text": w["text"], "at": w["at"], "id": w["id"], "state": "waiting", **({"held": True} if w.get("held") else {}), **({"about": w["about"]} if w["about"] else {})} for w in waiting() if w["id"] not in heard]
+    return {"said": said, "working": bool(talking), "moves": True, "asks": [{"id": p["requestId"], "text": p["title"], "turn": p.get("turnId")} for p in got.get("pendingPermissions") or []]}
 
 
 def page_files(root=FILES):
@@ -1144,6 +1736,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open(file, "rb") as f:
             self.answer(200, f.read(), TYPES[os.path.splitext(file)[1]])
 
+    def left(self):
+        """Whether whoever asked has hung up. A KVM that stood still finds such requests waiting."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
     def do_POST(self):
         self.close_connection = True
         if not self.person():
@@ -1154,7 +1753,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(403, {"error": OWNER_ONLY})
             owner = self.owner()
             if owner is None:
-                return self.answer(503, {"error": IDENTITY_UNKNOWN})
+                return self.answer(503, {"error": IDENTITY_UNKNOWN, "untaken": True})
             if not owner:
                 return self.answer(403, {"error": OWNER_ONLY})
         elif self.path not in ("/api/check-in", "/api/asked", "/api/jobs"):
@@ -1174,7 +1773,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if asking:
                     if not self.owners():
                         return self.answer(200, {"ok": True, "asked": False})
-                    body = {"name": body["asked_from"], "agent": body.get("agent"), "full": body.get("full"), "kind": body.get("kind"), "takes": True}
+                    body = {"name": body["asked_from"], "agent": body.get("agent"), "full": body.get("full"), "kind": body.get("kind"), "takes": True, "mac_id": body.get("mac_id")}
                 wrong = check_in(body, device, here=self.here(), owner=self.owners(), asked_only=asking)
                 if not wrong:
                     said = {"ok": True}
@@ -1202,7 +1801,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif self.path == "/api/do":
                 return self.answer(200, do(body.get("op")))
             else:
-                return self.answer(*say(body))
+                return self.answer(*say(body, self.left))
         except (ValueError, RecursionError):
             wrong = "the body must be JSON"
         self.answer(400 if wrong else 200, {"error": wrong} if wrong else {"ok": True})
@@ -1251,7 +1850,7 @@ def main():
             time.sleep(5)
         os._exit(0)  # the sitter that started it is gone; the next one starts its own
     threading.Thread(target=with_sitter, daemon=True).start()
-    threading.Thread(target=catch_up, daemon=True).start()
+    wake()
     s.serve_forever()
 
 

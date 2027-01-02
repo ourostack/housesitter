@@ -1,0 +1,27 @@
+name: Synthetic prompt delivery
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: &paths [src/prompt-delivery.mjs, src/prompt-job.mjs, src/prompts.mjs, src/recovery.mjs, src/calendar-jobs.mjs, bin/housesitter.mjs, test/prompt-delivery.test.mjs, test/prompts.test.mjs, test/recovery.test.mjs, test/house-agent.test.mjs, .github/workflows/prompt-delivery.yml]
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: prompt-delivery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install --omit=dev --no-audit --no-fund
+      - name: Synthetic episodes and authorized-recipient fakes only
+        run: node --test --test-reporter=spec test/prompt-delivery.test.mjs test/prompts.test.mjs test/recovery.test.mjs
+      - name: Synthetic check-in compatibility and transaction isolation
+        run: node --test --test-reporter=spec --test-name-pattern='check-in preserves guarded orphan|check-in retains snapshot|delivery transactions|delayed post-press read|held prompt ledger|warning that cannot be saved|pending login lookup' test/house-agent.test.mjs

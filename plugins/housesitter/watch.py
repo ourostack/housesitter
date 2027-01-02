@@ -5,14 +5,16 @@ Every HOUSESITTER_WATCH_SEC (default 30) it looks at four things and wakes the a
 `ouro msg --to <agent> <message>` (the daemon queues it and wakes an ordinary turn with all of the agent's tools;
 `ouro event submit` turns are scoped to the Sanctuary Butler's capability profiles, so they aren't used here):
   peer    a new message from Ouroboros in the in gist (ETag: an unchanged gist costs nothing); one over an hour old is
-          only logged
+          only logged. Housesitter lives on every KVM and they all read this gist, so a message goes to the strand on the
+          KVM of the Mac it came from, while that one is up, and otherwise to one of the others (mine_to_answer)
   sitter  the sitter's state changed, or what the screen of a Mac in trouble reads as (a healthy one locks and unlocks all
           day), or its heartbeat (status.json, rewritten every
           interval) is older than 3 intervals, or back
   mini    the Mac's own fleet heartbeat (<mac>.json in the fleet gist) is older than 15 minutes, or back
   drill   $HOUSESITTER_STATE_DIR/simulate-incident exists: one stale-heartbeat incident, marked simulated; the file is
           then renamed to simulate-incident.consumed-<time>
-A wake starts two Node processes, about 120 MB on a KVM with under 1 GB. So one that fails is tried again after a growing
+On ouro-v2 the watcher asks the agent's own daemon for the turn, under the event's id, so one asked for twice runs once.
+On the old engine a wake starts two Node processes, about 120 MB on a KVM with under 1 GB. So one that fails is tried again after a growing
 wait (30 s to 10 min), and one that `ouro` refuses (it would refuse it every time) is tried once per run of this program;
 Ouroboros is told once, and watch-refused.json keeps the reason until a wake gets through.
 Each tick it also flushes whatever peer messages are still queued (peer.flush_if_due): sends go out at once, so the
@@ -30,7 +32,10 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import peer  # noqa: E402
@@ -39,12 +44,23 @@ MINI_STALE_MIN = 15
 WOKEN_MAX = 500
 PEER_STALE_SEC = 3600  # an older message is logged, not delivered: by then it describes a past that has moved on
 WAKE_WAIT_MAX_SEC = 600
+LEFT_SEC = 600  # how long a message left to another strand is looked at again: a KVM still up by then has long had it
 # The `code:` lines of an `ouro` refusal that trying again cannot change.
 REFUSED = re.compile(r"^code: (needs-\S+|\S*invalid\S*)$", re.M)
 
 
 def env(name, default):
     return peer.env(name, default)
+
+
+def strands(run=subprocess.run):
+    """The KVMs Housesitter lives on and is up on, by the notes its copies on ouro-v2 leave each other: {name: is this one}. None when
+    it can't be told, as on the old engine, which runs on one KVM only."""
+    try:
+        r = run(["ouro-v2", "doctor", "--bundle", os.path.dirname(agent_state().rstrip("/")), "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+        return {c["name"]: c["here"] for c in json.loads(r.stdout)["data"]["copies"] if c.get("alive") and not c.get("stopped")}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
 
 
 def one_line(text, limit=240):
@@ -56,9 +72,18 @@ def safe_id(s):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(s)).strip("-")[:150] or "event"
 
 
+def agent_state():
+    return env("HOUSESITTER_AGENT_STATE", "/userdata/ouro/home/AgentBundles/Housesitter.ouro/state")
+
+
+def on_v2():
+    """Whether the agent lives on ouro-v2, also while that is down: the old engine must never start beside it."""
+    return os.path.exists(os.path.join(agent_state(), "ouro.db"))
+
+
 def last_turn_ms(previous):
     """Keep the last observed settled turn. A wake only queues work, and a reply can be sent mid-turn."""
-    root = env("HOUSESITTER_AGENT_STATE", "/userdata/ouro/home/AgentBundles/Housesitter.ouro/state")
+    root = agent_state()
     paths = glob.glob(os.path.join(root, "daemon", "logs", "*.ndjson")) + glob.glob(os.path.join(root, "logs", "*", "*.ndjson"))
     for path in paths:
         try:
@@ -95,6 +120,7 @@ class Watcher:
         self.last_wake = None
         self.refused = set()
         self.wake_fails, self.wake_after = 0, 0
+        self.turn_ended = None
 
     # ---------- memory ----------
 
@@ -125,14 +151,17 @@ class Watcher:
         drill = peer.drill_label(self.clock()) or (m and m.group(1))
         if drill:
             message += " " + peer.drill_note(drill)
-        cmd = shlex.split(env("HOUSESITTER_OURO_BIN", "ouro")) + ["msg", "--to", env("HOUSESITTER_AGENT", "housesitter"), message,
-                                                                    "--why", "Ari set this watcher up to tell you when something it watches changes. It saw: %s" % one_line(summary)]
+        because = "Ari set this watcher up to tell you when something it watches changes. It saw: %s" % one_line(summary)
+        cmd = shlex.split(env("HOUSESITTER_OURO_BIN", "ouro")) + ["msg", "--to", env("HOUSESITTER_AGENT", "housesitter"), message, "--why", because]
         try:
-            r = self.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-            ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
+            if on_v2():
+                ok, why = self.turn(eid, message, because)
+            else:
+                r = self.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                ok, why = r.returncode == 0, (r.stderr or b"").decode("utf-8", "replace").strip()[-400:]
         except subprocess.TimeoutExpired:
             ok, why = self.queued(eid), "it took over a minute, and the message isn't in the agent's inbox"
-        except (OSError, subprocess.SubprocessError) as e:
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             ok, why = False, str(e)[:200]
         if ok:
             self.last_wake = int(self.clock() * 1000)
@@ -147,6 +176,33 @@ class Watcher:
             self.wake_after = self.clock() + min(WAKE_WAIT_MAX_SEC, 30 * 2 ** min(self.wake_fails - 1, 10))
         self.say(event="wake", source=source, type=etype, id=eid, summary=one_line(summary), ok=ok, **({} if ok else {"error": why}))
         return ok
+
+    def turn(self, eid, message, because, settle=5):
+        """Ask ouro-v2 for the turn, with all of his tools, as `ouro msg` gives him: with less trust ouro-v2 runs commands only in a
+        sandbox, which this KVM's kernel doesn't have. Its answer comes when the turn has ended, so one that says nothing for a few seconds has begun,
+        and the daemon goes on with it by itself, also through a restart."""
+        with open(os.path.join(agent_state(), "daemon.json")) as f:
+            at = json.load(f)
+        ask = urllib.request.Request("http://%s/v1/conversations/housesitter-watch/messages" % at["addr"],
+                                     data=json.dumps({"message": message, "inbound_key": eid, "trust": "family", "claimed_name": "housesitter watch", "caller_why": because}).encode("utf-8"),
+                                     headers={"Authorization": "Bearer " + at["token"], "Content-Type": "application/json"})
+        said = []
+
+        def wait():
+            try:
+                with urllib.request.urlopen(ask) as r:
+                    status = json.load(r).get("status")
+                if status == "completed":
+                    self.turn_ended = int(self.clock() * 1000)
+                said.append("" if status in ("completed", "duplicate", "in_progress") else "its turn ended as %s" % status)
+            except urllib.error.HTTPError as e:
+                said.append("ouro-v2 answered %d: %s" % (e.code, e.read(300).decode("utf-8", "replace")))
+            except Exception as e:  # noqa: BLE001 - the daemon isn't there; the next look tries again
+                said.append(str(e) or type(e).__name__)
+        t = threading.Thread(target=wait, daemon=True)
+        t.start()
+        t.join(settle)
+        return (not said or not said[0]), said[0] if said else ""
 
     def queued(self, eid):
         """`ouro msg` queues the message first, then waits for the agent to start, which can take minutes on a KVM. Sending
@@ -171,7 +227,42 @@ class Watcher:
 
     # ---------- the four things it watches ----------
 
+    def whose(self, m):
+        """Which strand answers a message: "mine", "another's", "answered", or "unknown" when who else is up can't be told now. The one whose cables reach the Mac it came from comes
+        first; with that KVM down, the first of those that are up."""
+        host = str(m.get("from") or "").rpartition("@")[2].lower()
+        host = host[:-len(".local")] if host.endswith(".local") else host
+        if not on_v2():
+            return "mine"
+        if m["id"] in peer.answers(peer.messages(peer.get_gist(env("HOUSESITTER_PEER_OUT", peer.H_TO_O))[2])):
+            return "answered"  # also for its own Mac: another had it while this KVM was away
+        if host == env("HOUSESITTER_MAC", "aris-mac-mini").lower():
+            return "mine"
+        up = strands(self.run)
+        if not up:
+            return "unknown"
+        first = next((name for name in up if name.lower() == host + "-kvm"), min(up, default=None))
+        return "mine" if up.get(first) else "another's"
+
     def watch_peer(self, st):
+        self.take_messages(st)
+        if on_v2():
+            self.answered_elsewhere(st)
+
+    def answered_elsewhere(self, st):
+        """A message that waits here may have had another strand's answer, which only the out gist shows."""
+        owed = sorted(mid for mid, at in st["peer_requests"].items() if at is not None)
+        known = st.get("peer_answers") or {}
+        if not owed:
+            return
+        status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_OUT", peer.H_TO_O), known.get("etag") if known.get("owed") == owed else None)
+        if status == 304:
+            return
+        given = peer.answers(peer.messages(gist))
+        st["peer_requests"].update({mid: None for mid in owed if mid in given})
+        st["peer_answers"] = {"owed": owed, "etag": etag}
+
+    def take_messages(self, st):
         checked = int(self.clock() * 1000)
         status, etag, gist = peer.get_gist(env("HOUSESITTER_PEER_IN", peer.O_TO_H), st.get("peer_etag") if "agent" in st else None)
         requests = st.setdefault("peer_requests", {})
@@ -189,8 +280,9 @@ class Watcher:
         woken = peer.read_json(self.woken_path, [])
         woken = woken if isinstance(woken, list) else []
         missed = False
+        left = {}
         for m in messages:
-            if m["id"] in woken or m["id"] in read:
+            if m["id"] in woken or m["id"] in read and not on_v2():
                 continue
             sent = peer.parse_iso(m.get("at"))
             if sent is not None and self.clock() - sent > PEER_STALE_SEC:
@@ -199,13 +291,32 @@ class Watcher:
                 if m["id"] in st["peer_requests"]:
                     st["peer_requests"][m["id"]] = None  # never delivered, so no answer is owed
                 continue
+            looked = (st.get("peer_left") or {}).get(m["id"], 0)
+            fresh = self.clock() - looked < 60
+            whose = "looked at just now" if fresh else self.whose(m)
+            if whose != "mine":
+                st["peer_requests"].pop(m["id"], None)  # no answer is owed from here
+                if whose == "answered" or whose == "another's" and sent is not None and self.clock() - sent > LEFT_SEC:
+                    woken.append(m["id"])
+                    if m["id"] in current:
+                        st["peer_requests"][m["id"]] = None  # kept, or the next look at the inbox would count it as waiting here
+                else:
+                    left[m["id"]] = looked if fresh else self.clock()
+                continue
+            if m["id"] in read and not looked:  # he read it himself; one left to another strand he may have read long ago
+                woken.append(m["id"])
+                continue
             if self.wake("peer", "message", "peer-%s" % m["id"], "Ouroboros: %s" % m["text"],
                          {"kind": "peer-message", "message": m, "read_with": "peer_inbox", "reply_with": "peer_send with re=%s" % m["id"]}):
                 woken.append(m["id"])
             else:
                 missed = True
+                if looked:
+                    left[m["id"]] = 1  # still one he took over, and due for another look at once
         peer.write_json(self.woken_path, woken[-WOKEN_MAX:])
-        st["peer_etag"] = None if missed else etag  # a wake that failed is tried again next time
+        # A wake that failed is tried again next time, and so is a message left to another strand, until it has been answered.
+        st["peer_left"] = left
+        st["peer_etag"] = None if missed or left else etag
 
     def reply_sample(self, st):
         sample = dict(st.get("agent") or {})
@@ -244,7 +355,7 @@ class Watcher:
         waiting = [at for at in requests.values() if at is not None]
         sample.update(checked_at=st["peer_checked_at"], pending=len(waiting), oldest_at=min(waiting, default=None),
                       last_wake_at=self.last_wake or sample.get("last_wake_at"),
-                      last_turn_at=last_turn_ms(sample.get("last_turn_at")))
+                      last_turn_at=self.turn_ended or last_turn_ms(sample.get("last_turn_at")))
         st["agent"] = sample
 
     def watch_outbox(self, st):
@@ -293,6 +404,8 @@ class Watcher:
 
     def watch_mini(self, st):
         mac = env("HOUSESITTER_MAC", "aris-mac-mini")
+        if os.environ.get("HOUSESITTER_FLEET_GIST") == "none":
+            return  # this Mac keeps no heartbeat there; the sitter and the app's own check-in watch it
         status, etag, gist = peer.get_gist(env("HOUSESITTER_FLEET_GIST", "ded3f1d37c2a756becc3333b0e4276b4"), st.get("fleet_etag"))
         if status != 304:
             f = ((gist or {}).get("files") or {}).get("%s.json" % mac)

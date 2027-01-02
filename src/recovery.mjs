@@ -10,6 +10,7 @@ import path from 'node:path';
 import { localV2, which } from './peer-watch.mjs';
 import { loadConfig } from './config.mjs';
 import { hasIt, receiptOrder } from './check-in.mjs';
+import { authorizedPromptTell, promptDelivery } from './prompt-delivery.mjs';
 
 export const incidentsDir = (home = os.homedir()) => path.join(home, 'Library', 'Logs', 'housesitter', 'incidents');
 
@@ -21,7 +22,8 @@ export const readJson = (f, d = null) => { try { return JSON.parse(fs.readFileSy
 export const writeJson = (f, o) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o, null, 2)); };
 
 export const run = (file, argv, { timeoutMs = 30000, env } = {}) => new Promise((res) => {
-  execFile(file, argv, { timeout: timeoutMs, env, maxBuffer: 64 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, timedOut: Boolean(err?.killed), stdout: String(stdout || ''), stderr: String(stderr || '') }));
+  execFile(file, argv, { timeout: timeoutMs, env, maxBuffer: 64 << 20 }, (err, stdout, stderr) => res({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, timedOut: Boolean(err?.killed), stdout: String(stdout || ''), stderr: String(stderr || ''),
+    ...(['ENOENT', 'EACCES', 'ENOEXEC'].includes(err?.code) ? { notSent: true } : {}) }));
 });
 
 // ---------- the incident record: one JSON line each, in the state folder ----------
@@ -59,26 +61,27 @@ export const WHY = 'Housesitter is the operator\'s standing Mac-keeping job; it 
 export const NOTICE = 'This is a notice: reply in one line, take no action.';
 
 export function startTurn({ agent, text, state, notice = NOTICE, home = os.homedir(), bin = path.join(home, '.local', 'bin', 'ouro-v2'), waitMs = 60000,
-  session = 'housesitter', program = null, accepted = null, inboundKey, why, quiet = false, spawn = spawnChild }) {
+  session = 'housesitter', program = null, accepted = null, inboundKey, why, quiet = false, replyFile = null, spawn = spawnChild }) {
   return new Promise((res) => {
     const log = path.join(state, 'told-replies.log');
     fs.mkdirSync(state, { recursive: true });
-    const fd = quiet ? null : fs.openSync(log, 'a');
-    const from = quiet ? 0 : fs.fstatSync(fd).size;
+    const fd = replyFile ? fs.openSync(replyFile, 'wx', 0o600) : quiet ? null : fs.openSync(log, 'a');
+    const from = quiet || replyFile ? 0 : fs.fstatSync(fd).size;
     const [cmd, ...args] = program ?? [bin, 'run-turn', '--bundle', path.join(home, 'AgentBundles', `${agent}.ouro`), '--session', session, '--message', notice ? `${text}\n\n${notice}` : text];
     if (inboundKey) args.push('--inbound-key', inboundKey);
     if (why) args.push('--why', why);
+    if (replyFile) args.push('--json');
     let child;
-    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd ?? 'ignore', fd ?? 'ignore'] }); }
+    try { child = spawn(cmd, args, { cwd: home, detached: true, stdio: ['ignore', fd ?? 'ignore', replyFile ? 'ignore' : fd ?? 'ignore'] }); }
     finally { if (fd !== null) fs.closeSync(fd); }
-    const said = () => (quiet ? '' : fs.readFileSync(log).subarray(from).toString().trim());
+    const said = () => (quiet || replyFile ? '' : fs.readFileSync(log).subarray(from).toString().trim());
     let over = false;
-    function done(code, stderr = '', timedOut = false) {
+    function done(code, stderr = '', timedOut = false, notSent = false) {
       over = true;
       clearTimeout(timer);
       clearInterval(look);
       child.unref();
-      res({ code, stderr, ...(timedOut ? { timedOut } : {}) });
+      res({ code, stderr, ...(timedOut ? { timedOut } : {}), ...(notSent ? { notSent } : {}) });
     }
     const look = accepted ? setInterval(() => { if (accepted()) done(0); }, 500) : null;
     const timer = setTimeout(() => {
@@ -86,7 +89,7 @@ export function startTurn({ agent, text, state, notice = NOTICE, home = os.homed
       else if (accepted()) done(0);
       else done(1, inboundKey ? 'no receipt from ouro-v2' : 'ouro-v2 has not taken it yet', true);
     }, waitMs);
-    child.on('error', (e) => done(1, e.message));
+    child.on('error', (e) => done(1, e.message, false, child.pid === undefined));
     child.on('exit', (code) => (over ? null : accepted?.() ? done(0) : done(code ?? 1, code === 0 ? '' : said() || `ouro-v2 run-turn exited ${code}`)));
   });
 }
@@ -131,7 +134,7 @@ function pendingNotice(state, scope, identity) {
 
 export function realTell(options = {}) {
   const { state, home = os.homedir(), agent = process.env.HOUSESITTER_AGENT || configuredAgent() || 'ouroboros', notice,
-    messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = options;
+    recipient, promptExecute, messageRun = run, turn = startTurn, has = (key) => hasIt(agent, key, { home }), order = (keys) => receiptOrder(agent, keys, { home }) } = options;
   const log = (row) => {
     try { fs.mkdirSync(state, { recursive: true }); fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ...row })}\n`); } catch { /* the log is a courtesy */ }
   };
@@ -139,9 +142,29 @@ export function realTell(options = {}) {
   // that came with it, can repeat it, so neither is kept in any log: only whether it was sent, and the exit code. Its turn is
   // a conversation of its own, or the reply to a later, ordinary message could repeat it too.
   const scopeOf = (scope, quiet) => [agent, scope, quiet, notice === undefined ? NOTICE : notice];
-  const tell = async (text, { logged = text, quiet = logged !== text, inboundKey, noticeId = text, noticeScope = noticeId } = {}) => {
+  const tell = async (text, { logged = text, quiet = logged !== text, inboundKey, noticeId = text, noticeScope = noticeId,
+    actionable = false, informational = false, promptGuard } = {}) => {
+    if (actionable) {
+      let route = recipient;
+      if (route === undefined) {
+        try { route = loadConfig().prompt_delivery; } catch { return { ok: false, blocked: true, error: 'Prompt delivery held: configuration could not be read; no trust was changed' }; }
+      }
+      const r = await authorizedPromptTell({ recipient: route, agent, execute: promptExecute,
+        reserve: (program, refused) => promptDelivery({ state, causes: [] }).commitRoute(inboundKey, createHash('sha256').update(JSON.stringify([agent, program])).digest('hex'), promptGuard, refused),
+      })(text, { inboundKey });
+      try {
+        fs.mkdirSync(state, { recursive: true, mode: 0o700 });
+        fs.appendFileSync(path.join(state, 'told.log'), `${JSON.stringify({ at: new Date().toISOString(), ok: r.ok, text: logged === text ? 'Prompt episode notice (content not kept)' : logged, error: r.error, inboundKey })}\n`, { mode: 0o600 });
+      } catch { /* the log is a courtesy: failing here would lose the result, and with it the ordinary notice */ }
+      if (!r.ok) console.error(r.error);
+      return r;
+    }
+    if (informational) { // sent without NOTICE: this one asks to be passed on
+      // Under the prompt's own key, this would make the agent drop a later request to act on it as a repeat.
+      inboundKey = inboundKey && `housesitter-prompt-information:${noticeHash(inboundKey)}`;
+    }
     const ouro = findOuro(home);
-    let r = { code: 1, stderr: 'the ouro CLI was not found' };
+    let r = { code: 1, stderr: 'the ouro CLI was not found', notSent: true };
     let deliveryKey;
     // The CLI starts `node` by name, and a launchd job's PATH may not have it: this program's own node will do.
     const v2 = localV2(agent, home);
@@ -158,11 +181,11 @@ export function realTell(options = {}) {
           try { taken ||= has(key) === true; } catch { unreadable = true; }
           return taken;
         };
-        r = accepted() ? { code: 0 } : await turn({ agent, text, state, notice, home, quiet, inboundKey: key, accepted, why: WHY, ...(quiet ? { session: 'housesitter-private' } : {}) });
+        r = accepted() ? { code: 0 } : await turn({ agent, text, state, notice: informational ? null : notice, home, quiet, inboundKey: key, accepted, why: WHY, ...(quiet ? { session: 'housesitter-private' } : {}) });
         if (accepted()) {
           r = { code: 0 };
           pending?.received();
-        } else r = { ...r, code: r.code || 1, stderr: unreadable ? 'could not read the notice receipt' : r.stderr || 'no receipt from ouro-v2' };
+        } else r = { ...r, code: r.code || 1, stderr: unreadable ? 'could not read the notice receipt' : r.stderr || 'no receipt from ouro-v2', ...(unreadable ? { notSent: false } : {}) };
       } catch {
         // Receipt and filesystem failures can contain private paths or message text.
         r = { code: 1, stderr: 'could not confirm the notice receipt; check ouro-v2 status --agent <agent> --json' };
@@ -173,7 +196,8 @@ export function realTell(options = {}) {
     const detail = String(r.stderr || '').trim().slice(0, 200) || (usingV2 ? 'no receipt from ouro-v2' : `ouro msg exited ${r.code}`);
     const error = r.code === 0 ? null : detail;
     log({ ok: r.code === 0, text: logged, ...(deliveryKey ? { inboundKey: deliveryKey } : {}), note: r.code === 0 && r.stderr ? detail : undefined, error: error ?? undefined });
-    return { ok: r.code === 0, error };
+    return { ok: r.code === 0, error, ...(informational && r.code !== 0 && r.timedOut ? { timedOut: true } : {}),
+      ...(informational && r.code !== 0 && r.notSent === true ? { notSent: true } : {}) }; // Any other failure may have arrived.
   };
   // A retired failure can be accepted late. Observe it without sending obsolete news again.
   tell.received = (inboundKey) => {
@@ -245,6 +269,10 @@ export const agentPath = (label, home = os.homedir()) => path.join(home, 'Librar
 
 export const agentLoaded = async (label, launchctl = (a) => run('/bin/launchctl', a)) => (await launchctl(['list', label])).code === 0;
 
+/** 'loaded', 'none', or 'unknown' when launchd didn't say. It answers 113 for no such job, and 112 when nobody is logged in at
+ *  the screen, as over SSH: then no job of theirs is loaded at all. */
+export const agentState = async (label, { launchctl = (a) => run('/bin/launchctl', a), uid = process.getuid() } = {}) => ({ 0: 'loaded', 112: 'none', 113: 'none' })[(await launchctl(['print', `gui/${uid}/${label}`])).code] ?? 'unknown';
+
 // Is a job switched off on purpose? In the config's launchd_disabled list, or with launchctl.
 export async function jobOff(label, { launchctl, uid, held = loadConfig().launchd_disabled }) {
   if (Array.isArray(held) && held.includes(label)) return 'config';
@@ -282,13 +310,16 @@ export const AGENTS = {
   heartbeat: { label: 'bot.ouro.housesitter.heartbeat', args: ['restart-copilot', '--heartbeat', '--quiet'], every: 30, logName: 'housesitter-heartbeat.launchd.log' },
   os: { label: 'bot.ouro.housesitter.os-updates', args: ['restart-copilot', '--os-updates', '--quiet'], every: 300, logName: 'housesitter-os-updates.launchd.log' },
   steer: { label: 'bot.ouro.housesitter.steer', args: ['steer', '--repair', '--no-sessions', '--quiet'], every: 120, logName: 'housesitter-steer.launchd.log' },
-  disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, logName: 'housesitter-disk-prune.launchd.log' },
+  disk: { label: 'bot.ouro.housesitter.disk-prune', args: ['restart-copilot', '--disk-prune', '--quiet'], every: 600, interactive: true, logName: 'housesitter-disk-prune.launchd.log' },
   fleet: { label: 'bot.ouro.housesitter.fleet-run', args: ['fleet', 'run', '--serve', '--quiet'], every: 60, logName: 'housesitter-fleet-run.launchd.log' },
   hold: { label: 'bot.ouro.housesitter.hold', args: ['hold', '--quiet'], every: 3600, logName: 'housesitter-hold.launchd.log' },
   // By the clock, not every so often: launchd holds interval jobs until a login finishes, and this one checks for that (after-boot.mjs).
   calendar: { label: 'bot.ouro.housesitter.calendar-jobs', args: ['restart-copilot', '--calendar-jobs', '--quiet'], minutes: [2, 7, 12, 17, 22, 27, 32, 37, 42, 47, 52, 57], logName: 'housesitter-calendar-jobs.launchd.log' },
 };
 export const SWEEP = 'bot.ouro.housesitter.build-sweep';
+export const PLUGIN_UPDATES = 'bot.ouro.housesitter.plugin-update-restart';
+/** Timed jobs that got hardly any time on a busy Mac until they were Interactive. An update gives an older install the class too. */
+export const BUSY_MAC_JOBS = [AGENTS.disk.label, SWEEP, PLUGIN_UPDATES];
 /** Jobs that delete files. Somebody may have unloaded one to keep them, so only whoever looks after that Mac loads it again. */
 export const CLEANERS = [AGENTS.disk.label, SWEEP];
 
@@ -311,9 +342,11 @@ export function verificationFailure(dir, restartedAt) {
   if (!restartedAt) return null;
   const state = readJson(path.join(dir, 'restart-verified.json'));
   if (state?.lastRestartAt !== Date.parse(restartedAt) || state.verified?.ok !== false) return null;
-  const problem = state.verified.problems?.[0];
-  return problem ? { stage: 'verify', why: problem.why } : null;
+  return state.verified.problems?.length ? { stage: 'verify', why: problemsText(state.verified.problems) } : null;
 }
+
+/** Every problem a check found, in one line. */
+export const problemsText = (problems) => (problems.length > 1 ? `${problems.length} problems: ` : '') + problems.map((p) => p.why).join('; ');
 
 // What --status shows of the recovery jobs: the heartbeat's last run and the last incidents. The six-hour health watch is Shepherd's.
 export function readRecovery(dir, now = Date.now()) {

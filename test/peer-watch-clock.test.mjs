@@ -25,7 +25,7 @@ test('peer watch records acceptance before a three-minute turn ends, even if its
   const spawn = (file, argv) => {
     assert.equal(file, path.join(dir, '.local', 'bin', 'ouro-v2'));
     assert.deepEqual(argv.slice(0, 3), ['run-turn', '--bundle', path.join(dir, 'AgentBundles', 'ada.ouro')]);
-    assert.equal(argv[argv.indexOf('--session') + 1], 'cli');
+    assert.match(argv[argv.indexOf('--session') + 1], /^peer-[0-9a-f]{64}$/);
     const key = argv[argv.indexOf('--inbound-key') + 1];
     assert.ok(argv.includes('--inbound-key') && key);
     assert.match(argv[argv.indexOf('--why') + 1], /relays what Housesitter/);

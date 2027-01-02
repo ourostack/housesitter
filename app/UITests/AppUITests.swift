@@ -13,7 +13,17 @@ private extension XCUIElementQuery {
     private let sample = "http://127.0.0.1:4173"
     private let app = XCUIApplication()
 
-    override func setUp() async throws { continueAfterFailure = false }
+    override func setUp() async throws {
+        continueAfterFailure = false
+        // A late permission prompt must not be accepted by XCTest's default interruption handler.
+        addUIInterruptionMonitor(withDescription: "Decline the sample app's notifications") { alert in
+            let no = alert.buttons["Don’t Allow"].firstMatch
+            guard alert.label.contains("Housesitter"), alert.label.contains("Would Like to Send You Notifications"), no.exists else { return false }
+            self.picture("declining a late notification prompt")
+            no.tap()
+            return true
+        }
+    }
 
     private func launch(adding: Bool = true, _ more: [String] = []) {
         app.launchArguments = ["-fresh", "YES"] + more + (adding ? ["-kvms", "(\"\(sample)\")"] : [])
@@ -33,10 +43,35 @@ private extension XCUIElementQuery {
         add(shot)
     }
 
+    private struct Message: Decodable {
+        let from: String, text: String
+        let id: String?, about: String?
+    }
+
+    private func conversation() async throws -> [Message] {
+        struct Record: Decodable { let said: [Message] }
+        let (data, response) = try await URLSession.shared.data(from: URL(string: "\(sample)/api/talk")!)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(Record.self, from: data).said
+    }
+
+    /// Read the real sample agent's record, not just an older answer with the same words on screen.
+    private func delivered(_ text: String, about: String, after before: [Message], answer: String) async throws {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines) // Talk.send trims only surrounding whitespace.
+        let said = try await conversation(), earlier = Set(before.compactMap(\.id))
+        let sent = said.filter { $0.from == "me" && $0.text == text && $0.id.map { !earlier.contains($0) } == true }
+        XCTAssertEqual(sent.count, 1, "your new message reaches Housesitter exactly once")
+        let message = try XCTUnwrap(sent.first)
+        XCTAssertEqual(message.about, about, "Housesitter receives the Mac separately from your words")
+        XCTAssertTrue(said.contains { $0.from == "agent" && $0.id == message.id && $0.text.contains(answer) }, "Housesitter answers this message, not an earlier one")
+    }
+
     /// A new phone finds every Mac with nothing typed, and says what is wrong when Tailscale is off.
     func testANewPhoneFindsYourMacs() {
         launch(adding: false, ["-tailnet", "()"])
-        _ = see("Tailscale is off on this phone")
+        _ = see("Tailscale isn’t on this phone")
+        _ = see("same network as your Mac’s KVM")
+        _ = see("Housesitter must be running on that KVM")
         XCTAssertTrue(app.buttons["Open Tailscale"].firstMatch.exists)
         XCTAssertFalse(app.textFields.firstMatch.exists, "nothing to type")
         picture("tailscale off")
@@ -57,7 +92,7 @@ private extension XCUIElementQuery {
 
     func testAFrozenMacAsksBeforeItRestarts() {
         launch()
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         let restart = app.buttons["Restart Garage mini"].firstMatch
         XCTAssertTrue(restart.waitForExistence(timeout: 20))
         picture("mac")
@@ -108,6 +143,22 @@ private extension XCUIElementQuery {
     private func timesTouched() async throws -> Int {
         let (data, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/hands")!)
         return try XCTUnwrap((JSONSerialization.jsonObject(with: data) as? [String: Int])?["took"])
+    }
+
+    /// UIKit can leave XCTest counting an animation that nothing will stop, as on the open Duo (#2123). Every tap then waited a minute for
+    /// the app to settle, and "Close full screen", there for 4 s after the tap that shows it, was gone before the next tap came.
+    func testTapsDontWaitOnAnAnimationUIKitLeftCounted() {
+        launch(["-strandAnimation", "YES"])
+        let studio = see("Studio")
+        _ = see("Stranded one animation", 60)
+        sleep(8) // the guard tells XCTest after 5 s
+        let began = Date.now
+        tapAboveTheBox(studio, in: app)
+        XCTAssertLessThan(Date.now.timeIntervalSince(began), 30, "the first touch after doesn't wait a minute")
+        let open = app.buttons["Full screen"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        open.tap()
+        XCTAssertTrue(app.leavesFullScreen(of: see("The screen of Studio"), to: open))
     }
 
     func testWatchesOnTheWholePhoneAndTouchesNothing() async throws {
@@ -340,7 +391,9 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/chat/brief")!)
         defer { _ = try? Data(contentsOf: URL(string: sample + "/sample/chat/new")!) }
         launch(["-looked", "YES", "-hour", "13"])
-        app.buttons["Ask Housesitter"].firstMatch.tap()
+        let ask = app.buttons["Ask Housesitter"].firstMatch
+        XCTAssertTrue(ask.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        ask.tap()
         XCTAssertTrue(app.staticTexts["Word 39"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 30))
         XCTAssertFalse(app.staticTexts["Word 27"].exists)
         let more = app.buttons["Show earlier messages"].firstMatch
@@ -544,13 +597,26 @@ private extension XCUIElementQuery {
         _ = try Data(contentsOf: URL(string: sample + "/sample/macs/unsure")!)
         _ = see("Can’t check who you are", 60)
         picture("no KVM can check who you are")
-        see("Garage mini").tap()
+        tapAboveTheBox(see("Garage mini"), in: app)
         _ = see("Its KVM answers, but can’t check who you are")
         _ = see("Last known: frozen")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Can’t reach")).firstMatch.exists)
         picture("its KVM can’t check who you are")
         _ = try Data(contentsOf: sure)
         XCTAssertTrue(app.buttons["Restart Garage mini"].firstMatch.waitForExistence(timeout: 60))
+    }
+
+    /// What may have been done is never called unsent, or you would have it done twice.
+    func testSaysWhenHousesitterMayHaveDoneIt() throws {
+        let left: [String: Any] = [sample: [["text": "Restart Garage mini", "id": "10570000-0000-4000-8000-000000000000", "triedAt": Date.now.timeIntervalSinceReferenceDate - 600, "state": "unsure"]]]
+        let data = try JSONSerialization.data(withJSONObject: left, options: .withoutEscapingSlashes)
+        launch(["-theirs", "<\(data.map { String(format: "%02x", $0) }.joined())>"])
+        _ = see("Studio")
+        see("Ask Housesitter").tap()
+        _ = see("Housesitter may have done this", 60)
+        XCTAssertTrue(app.buttons["Send again"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "Not sent", "didn’t go")).firstMatch.exists)
+        picture("it may have been done")
     }
 
     /// Trouble is never dressed up: at midnight on New Year's Eve, with a Mac frozen, the sky is as on any other night.
@@ -609,7 +675,7 @@ private extension XCUIElementQuery {
         launch(adding: true, ["-looked", "YES"])
         let note = see("Housesitter is working on")
         XCTAssertTrue(note.label.contains("Making room") && note.label.contains("on hold"))
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+        scrollAboveTheBox(note, in: app)
         sleep(1)
         picture("the note on the house")
         note.tap()
@@ -626,16 +692,17 @@ private extension XCUIElementQuery {
     }
 
     /// What you asked for comes with what needs you first, and a part opens the chat with Housesitter, with that part in the draft.
-    func testShowsWhatYouAskedForAndAsksHousesitterAboutAPart() {
+    func testShowsWhatYouAskedForAndAsksHousesitterAboutAPart() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch(adding: true, ["-looked", "YES"])
         let note = see("What you asked for", 40)
         XCTAssertTrue(note.label.contains("2 things need you"), note.label)
         picture("what you asked for, on the house")
-        note.tap()
+        tapAboveTheBox(note, in: app)
         _ = see("Pick a colour for the garden shed")
         _ = see("Build agent needs your OK to use shell")
         picture("what needs you")
-        for (group, name) in [("Being worked on now", "being worked on"), ("No one listed", "no one listed"), ("Find a train to the coast", "not heard from")] {
+        for (group, name) in [("Being worked on now", "being worked on"), ("An agent is working on it", "an agent has the whole of it"), ("No one listed", "no one listed"), ("An agent may be on this", "an agent may be on it"), ("Find a train to the coast", "not heard from")] {
             let it = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", group)).firstMatch
             for _ in 0..<8 where !(it.exists && it.isHittable) { app.swipeUp() }
             XCTAssertTrue(it.exists && it.isHittable, "no \(group)")
@@ -655,28 +722,87 @@ private extension XCUIElementQuery {
         let draft = words.value as? String ?? ""
         XCTAssertTrue(draft.hasPrefix("About “Make the album”, part of “Put last summer’s photos"), draft)
         XCTAssertTrue(app.buttons["Don’t ask about Studio"].firstMatch.exists, "it says which Mac")
-        words.tap()
+        // words.tap() touches the first letter's edge, which rightly puts the caret before it.
+        words.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -5, dy: -5)).tap()
         words.typeText("How far is it, in full?")
+        let sent = try XCTUnwrap(words.value as? String)
+        XCTAssertEqual(sent, draft + "How far is it, in full?", "your question comes after the part it is about")
+        let before = try await conversation()
         picture("asking about a part")
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
         if no.waitForExistence(timeout: 5) { no.tap() }
         XCTAssertTrue(app.newAnswer.waitForExistence(timeout: 30), "Housesitter answers")
+        try await delivered(sent, about: "Studio", after: before, answer: "That is all of it.")
         picture("Housesitter answers about a part")
+    }
+
+    /// Actual feed records keep wait reasons distinct from missing ownership and completed work.
+    func testRecordedWaitsStaySeparateFromWhoHasThePart() {
+        launch(adding: true, ["-looked", "YES"])
+        tapAboveTheBox(see("What you asked for", 40), in: app)
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Prepare a garden open day'")).firstMatch
+        for _ in 0..<8 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.exists && row.isHittable)
+        row.tap()
+        let review = see("Waiting: a review of the invitation")
+        XCTAssertTrue(review.label.contains("Since") && !review.label.contains("Start time not recorded"), review.label)
+        _ = see("No one is listed for this")
+        _ = see("Waiting: a person to confirm the date. Start time not recorded")
+        let ready = see("Wait ended: the sample review finished")
+        for _ in 0..<4 where !ready.isHittable { app.swipeUp() }
+        XCTAssertTrue(ready.isHittable)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting: the sample review'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'obsolete wait'")).firstMatch.exists)
+        picture("recorded waits and a completed dependency, full phone")
     }
 
     /// The same after dark and with the largest letters.
     func testWhatYouAskedForAfterDarkInLargeType() {
         launch(adding: true, ["-looked", "YES", "-hour", "23", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
         let note = see("What you asked for", 40)
-        for _ in 0..<4 where !note.isHittable { app.swipeUp() }
-        note.tap()
+        tapAboveTheBox(note, in: app)
         _ = see("Needs you")
         picture("what needs you, after dark in large type")
     }
 
-    /// Which Mac you ask about goes with the message and stays out of your words. iOS asks about notifications once you wait for an answer.
+    func testNotificationsWaitForAVisibleAnswerAndExplainTheirPurpose() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
+        launch(adding: true, ["-looked", "NO"])
+        tapAboveTheBox(see("Studio"), in: app)
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
+
+        see("Ask Housesitter").tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        words.tap()
+        words.typeText("How is it?")
+        app.buttons["Send"].firstMatch.tap()
+
+        let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
+        XCTAssertFalse(no.waitForExistence(timeout: 5), "sending a question does not interrupt the answer")
+        let answer = see("Studio froze at 9:16")
+        XCTAssertTrue(answer.isHittable, "the answer is on screen before the opt-in appears")
+        app.buttons["Close"].firstMatch.tap()
+
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        let settings = app.buttons["Open Settings"].firstMatch
+        if offer.waitForExistence(timeout: 20) {
+            for _ in 0..<8 where !offer.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(offer.isHittable, "the notification offer can be reached from the house")
+            _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+            offer.tap()
+            if no.waitForExistence(timeout: 10) { no.tap() }
+        } else {
+            XCTAssertTrue(settings.waitForExistence(timeout: 20), "a visible answer leaves either the notification offer or the existing Settings route")
+            for _ in 0..<8 where !settings.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(settings.isHittable, "a previous no leaves the existing Settings route")
+        }
+    }
+
+    /// Which Mac you ask about goes with the message and stays out of your words. Notifications are offered after an answer, from the house.
     func testHousesitterAnswers() async throws {
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/new")!)
         launch()
         tapAboveTheBox(see("Studio"), in: app)
         see("Ask about it").tap()
@@ -686,35 +812,42 @@ private extension XCUIElementQuery {
         XCTAssertFalse((words.value as? String ?? "").contains("Studio"), "and your words are only yours")
         words.tap()
         words.typeText("How is it?")
+        let beforeStudio = try await conversation()
         picture("asking about one")
         let were = about.count // a second try finds the first one's message
         app.buttons["Send"].firstMatch.tap()
         let no = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Don’t Allow"].firstMatch
-        if no.waitForExistence(timeout: 10) { // once in a simulator's life
-            picture("may it tell you")
-            no.tap() // so a simulator never signs up for real notifications
-        }
+        XCTAssertFalse(no.waitForExistence(timeout: 5), "permission waits until the person chooses it")
         _ = see("Studio froze at 9:16")
+        try await delivered("How is it?", about: "Studio", after: beforeStudio, answer: "Studio froze at 9:16")
         XCTAssertTrue(app.staticTexts["How is it?"].firstMatch.exists, "what you sent is only your words")
         XCTAssertEqual(about.count, were + 1, "beside the message, and still in the box")
         picture("answered")
         off.tap()
         XCTAssertFalse(off.exists, "it can be taken off")
         app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        let offer = app.buttons["Get told when a Mac needs you"].firstMatch
+        if offer.exists {
+            _ = see("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+            offer.tap()
+            if no.waitForExistence(timeout: 10) { no.tap() }
+        }
 
         // About another Mac it is Housesitter all the same, whoever else lives there.
-        app.navigationBars.buttons.firstMatch.tap()
         // It is further down the house, and a swipe while the Mac you left is still closing can be lost.
         let mini = app.buttons.firstLabel(containing: "Kitchen iMac")
-        for _ in 0..<4 where !(mini.exists && mini.isHittable) { app.swipeUp() }
-        mini.tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 20))
+        tapAboveTheBox(mini, in: app)
         see("Ask about it").tap()
         XCTAssertTrue(words.waitForExistence(timeout: 20))
         words.tap()
         XCTAssertEqual(words.placeholderValue, "Message Housesitter", "you see who gets it")
         words.typeText("Tidy it up")
+        let beforeKitchen = try await conversation()
         app.buttons["Send"].firstMatch.tap()
         _ = see("7 windows", 20)
+        try await delivered("Tidy it up", about: "Kitchen iMac with a rather long name", after: beforeKitchen, answer: "7 windows")
         let chat = app.scrollViews.containing(NSPredicate(format: "label CONTAINS '7 windows'")).firstMatch // the Mac's page behind it says "Build agent’s Mac"
         XCTAssertTrue(chat.exists, "the conversation")
         XCTAssertFalse(chat.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Build agent'")).firstMatch.exists, "nobody else answers here")
@@ -732,7 +865,8 @@ private extension XCUIElementQuery {
         picture("slow")
         app.buttons["Close"].firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["Open Settings"].firstMatch.waitForExistence(timeout: 20), "a no can be changed in Settings")
+        let settings = app.buttons["Open Settings"].firstMatch
+        XCTAssertTrue(settings.exists || !app.buttons["Get told when a Mac needs you"].exists, "notifications are either enabled or have a Settings route")
         XCTAssertFalse(app.buttons["Get told when a Mac needs you"].exists)
         app.swipeUp()
         picture("said no")
@@ -745,6 +879,39 @@ private extension XCUIElementQuery {
         see("Ask Housesitter").tap()
         let waiting = see("Waiting for your conversation to load", 12)
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 30))
+    }
+
+    func testAFirstLateFailedReadKeepsConnecting() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/late-read")!)
+        defer { _ = try? Data(contentsOf: URL(string: "\(sample)/sample/chat/read-again")!) }
+        see("Ask Housesitter").tap()
+        _ = see("Getting your conversation", 5)
+        picture("chat first frame connecting")
+        _ = see("Waiting for your conversation to load", 12)
+        sleep(17)
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/reads")!)
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Int]])
+        let reads = try XCTUnwrap(state["reads"])
+        XCTAssertFalse(reads.isEmpty)
+        XCTAssertTrue(reads.values.allSatisfy { $0 == 2 }, "each KVM failed its first read after 16 seconds and the real chat is trying again")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting for your conversation to load'")).firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'reach Housesitter'")).firstMatch.exists)
+        picture("chat after one late failed read")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/read-again")!)
+        _ = see("Housesitter looks after your Macs", 15)
+        picture("chat connected after retry")
+    }
+
+    func testALateRefusalKeepsItsExplanation() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/refused")!)
+        defer { _ = try? Data(contentsOf: URL(string: "\(sample)/sample/chat/read-again")!) }
+        see("Ask Housesitter").tap()
+        _ = see("The KVM refused this read", 35)
+        picture("chat explicit refusal after first late read")
     }
 }
 
