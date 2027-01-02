@@ -33,7 +33,15 @@ test('a card has a session from when another Mac says so until that one ends or 
   sit(3, seat('home/garden/pond', MIN, { unfinished: true }));
   sit(4, seat('example/garden#7', MIN));
   sit(5, 'not a record');
+  git(desk, 'commit', '-q', '--allow-empty', '-m', 'a card');
+  const trace = path.join(dir, 'trace');
+  process.env.GIT_TRACE_PACKET = trace;
+  t.after(() => { delete process.env.GIT_TRACE_PACKET; });
   assert.deepEqual(await look(), ['example/garden#7', 'garden/shed'], 'not one that fell silent, was cut off or says nothing');
+  delete process.env.GIT_TRACE_PACKET;
+  const sent = fs.readFileSync(trace, 'utf8');
+  assert.match(sent, /want [0-9a-f]{40}/);
+  assert.doesNotMatch(sent, /have [0-9a-f]{40}/, 'a busy Mac has no time to go through the whole desk for it');
   git(other, 'push', '-q', 'origin', `:${ref(4)}`);
   sit(2, seat('home/garden/fence', 0, { host: 'cabin.local' }));
   assert.deepEqual(await look(), ['garden/fence', 'garden/shed'], 'it showed itself again');
