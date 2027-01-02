@@ -105,19 +105,20 @@ export async function askedOf(agent, file, { home = os.homedir(), host = os.host
   const kept = Object.values(readJson(path.join(bundle, 'agent.json'))?.desks ?? {}).filter((d) => typeof d === 'string').map((d) => d.replace(/^~(?=\/|$)/, home));
   if (!allowed()) return null;
   const desks = [path.join(bundle, 'desk'), ...kept];
-  const cards = liveCards(desks), issues = cards.flatMap((c) => asksOn(c).asks.flatMap((a) => a.parts.flatMap((p) => p.on ?? [])));
   const beside = (what) => file.replace(/(\.json)?$/, `-${what}.json`);
   const sessions = cardSessions(desks, beside('sessions'), { now }).catch((e) => {
     console.error(`Could not tell which cards have a session: ${e.message}`); // the list is worth more than this
     return new Map();
   });
-  const boxes = boxesOn(issues, beside('claims'), { now }).catch((e) => {
+  // From its own look at the cards, so that it needn't wait for the records, and the list still gets the cards as they are after them.
+  const issues = async () => liveCards(desks).flatMap((c) => asksOn(c).asks.flatMap((a) => a.parts.flatMap((p) => p.on ?? [])));
+  const boxes = issues().then((on) => boxesOn(on, beside('claims'), { now })).catch((e) => {
     console.error(`Could not tell which issues a Dev Box has: ${e.message}`);
     return new Map();
   });
   const [read, working, claims] = await Promise.all([records(agent, { home, run }), sessions, boxes]);
   for (const [issue, has] of claims) working.set(issue, [...working.get(issue) ?? [], ...has]);
-  const { report, memory } = asked({ ...read, cards, host }, { was: readJson(file), now, working });
+  const { report, memory } = asked({ ...read, cards: liveCards(desks), host }, { was: readJson(file), now, working });
   if (memory) fs.writeFileSync(file, JSON.stringify(memory), { mode: 0o600 });
   return report;
 }
