@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { moveStale, sharedCargoTarget, trimSharedCargoTarget } from '../src/shared-cargo-target.mjs';
+import { clearReplaced, moveStale, sharedCargoTarget, trimSharedCargoTarget } from '../src/shared-cargo-target.mjs';
 
 const H = 3600000, mac = { skip: process.platform !== 'darwin' && 'lockf and lsof are a Mac\'s' };
 const opts = { quiet: 2 * H, publishedQuiet: 168 * H, commands: '/sbin/launchd\n' };
@@ -107,4 +107,46 @@ test('a read-only folder a build script left goes too, and what a run that was c
   const { dir, debug } = home(t), old = unit(debug, 'app', 'a1', 3), ro = path.join(old, 'out', 'assets'); fs.mkdirSync(ro); fs.writeFileSync(path.join(ro, 'f'), ''); age(old, 3); fs.chmodSync(ro, 0o555);
   fs.mkdirSync(path.join(dir, '.housesitter-removing-1', '0'), { recursive: true });
   assert.equal(trimSharedCargoTarget(dir, opts).removed, 1); assert.deepEqual(fs.readdirSync(dir).sort(), ['CACHEDIR.TAG', 'debug']);
+});
+
+// The objects of one run of the compiler, as rustc names them.
+function objects(unit, run, hours, n = 3) {
+  return Array.from({ length: n }, (_, i) => { const f = path.join(unit, 'out', `app-a1.0part${i}.${run}.rcgu.o`), at = new Date(Date.now() - hours * H); fs.writeFileSync(f, 'o'.repeat(9000)); fs.utimesSync(f, at, at); return f; });
+}
+
+test('objects of builds a later one replaced go, even from a fresh build while a test runs; the newest and everything else stay', mac, (t) => {
+  const { dir, debug } = home(t), u = unit(debug, 'app', 'a1', 0), first = objects(u, '0aaa', 1.5), second = objects(u, '1bbb', 1), last = objects(u, '2ccc', 0.5);
+  const alone = unit(debug, 'lib', 'b1', 1), only = objects(alone, '0aaa', 1), others = ['app-a1', 'app-a1.app.123-cgu.0.rcgu.o', 'libapp.rlib', 'notes.0aaa.o'].map((n) => path.join(u, 'out', n)); for (const f of others) fs.writeFileSync(f, 'x');
+  const running = { ...opts, commands: '/x/bin/cargo test\n' };
+  const dry = trimSharedCargoTarget(dir, { ...running, dry: true }); assert.deepEqual([dry.removed, dry.objects], [0, 6]); assert.ok(there(...first, ...second).every(Boolean));
+  const r = trimSharedCargoTarget(dir, running); assert.deepEqual([r.removed, r.objects, r.busy], [0, 6, 0]); assert.equal(r.bytes, dry.bytes); assert.ok(r.bytes >= 54000);
+  assert.ok(there(...first, ...second).every((x) => !x)); assert.ok(there(...last, ...only, ...others).every(Boolean));
+  assert.equal(trimSharedCargoTarget(dir, running).objects, 0);
+});
+
+test('a build made unchanged from `incremental` keeps its objects, though a run that was cut off looks newer; each crate has its own newest', (t) => {
+  const { debug } = home(t), u = unit(debug, 'app', 'a1', 1), first = objects(u, '0aaa', 3), cut = objects(u, '1bbb', 2, 1), now = first.map((f) => { const l = f.replace('0aaa', '2ccc'); fs.linkSync(f, l); return l; });
+  const other = path.join(u, 'out', 'tool-b1.0part.3ddd.rcgu.o'), at = new Date(Date.now() - 5 * H); fs.writeFileSync(other, 'x'); fs.utimesSync(other, at, at);
+  assert.equal(clearReplaced(debug, {}, on()).objects, 0); assert.ok(there(...first, ...cut, ...now, other).every(Boolean));
+});
+
+test('removing objects doesn\'t start a build\'s quiet time again', mac, (t) => {
+  const { dir, debug } = home(t), u = unit(debug, 'app', 'a1', 1.5); objects(u, '0aaa', 1.8); objects(u, '1bbb', 1.5); age(path.join(u, 'fingerprint'), 1.5); fs.utimesSync(path.join(u, 'out'), new Date(Date.now() - 1.5 * H), new Date(Date.now() - 1.5 * H));
+  assert.deepEqual([trimSharedCargoTarget(dir, opts).objects, fs.existsSync(u)], [3, true]);
+  assert.equal(trimSharedCargoTarget(dir, { ...opts, now: Date.now() + 0.6 * H }).removed, 1);
+});
+
+test('a replaced object stays while it is open, when open files can\'t be listed, and after the end', (t) => {
+  const { debug } = home(t), u = unit(debug, 'app', 'a1', 1), old = objects(u, '0aaa', 1, 2); objects(u, '1bbb', 0.5, 2);
+  assert.deepEqual(clearReplaced(debug, {}, on({ openFiles: () => null })), { objects: 0, objectBytes: 0, objectsKept: 2 });
+  assert.equal(clearReplaced(debug, { end: 5 }, on({ clock: () => 5 })).objects, 0);
+  assert.equal(clearReplaced(debug, {}, on({ openFiles: () => `p1\nf3\nn${old[0]}\n` })).objects, 1); assert.deepEqual(there(...old), [true, false]);
+});
+
+test('while a build holds cargo\'s lock no object goes', mac, async (t) => {
+  const { dir, debug } = home(t), u = unit(debug, 'app', 'a1', 0), old = objects(u, '0aaa', 1); objects(u, '1bbb', 0.5);
+  const build = spawn('/usr/bin/lockf', ['-k', path.join(debug, '.cargo-lock'), '/bin/sh', '-c', 'echo on; read x'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  await once(build.stdout, 'data');
+  const r = trimSharedCargoTarget(dir, { ...opts, lockWait: 1 }); build.stdin.end('\n'); await once(build, 'exit');
+  assert.deepEqual([r.objects, r.busy], [0, 1]); assert.ok(there(...old).every(Boolean));
 });

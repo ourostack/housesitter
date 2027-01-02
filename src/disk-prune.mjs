@@ -836,10 +836,10 @@ export async function pass(opts, deps, say = () => {}) {
       if (!x) return;
       if (x.kept) (keeps['shared builds'] ||= {})['in use, or whether it is could not be checked'] = x.kept;
       if (x.busy) keep('shared builds', 'a build held its lock the whole time');
-      if (!x.removed) return;
+      if (!x.removed && !x.objects) return;
       retained.sharedBuilds = x.bytes;
       retainedTotal += x.bytes;
-      out(`${opts.dry_run ? 'would remove' : 'removed'} ${x.removed} build(s) nobody used lately from the shared Rust build folder ${x.dir}: ${gib(x.bytes)}`);
+      out(`${opts.dry_run ? 'would remove' : 'removed'} ${x.removed} build(s) nobody used lately${x.objects ? ` and ${x.objects} object file(s) of replaced builds` : ''} from the shared Rust build folder ${x.dir}: ${gib(x.bytes)}`);
     });
   }
   // Worktree hygiene, every pass whatever the free space and in safe mode too: each step is proven recoverable first.
