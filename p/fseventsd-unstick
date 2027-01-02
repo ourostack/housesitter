@@ -16,6 +16,7 @@ read -r old was 2>/dev/null < "$SEEN" || { old=0 was=0; }
 # The clean-up only runs when files change.
 d=$(mktemp -d /private/tmp/fseventsd-unstick.XXXXXX)
 ( while [ -d "$d" ]; do : > "$d/tick"; rm -f "$d/tick"; sleep 0.05; done ) 2>/dev/null & tick=$!
+disown
 trap 'kill $tick 2>/dev/null; rm -rf "$d"' EXIT
 lldb=/Library/Developer/CommandLineTools/usr/bin/lldb
 [ -x "$lldb" ] || lldb=/usr/bin/lldb
