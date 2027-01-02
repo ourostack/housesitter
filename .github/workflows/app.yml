@@ -269,7 +269,7 @@ jobs:
           - { name: "a Mac open by day", tests: HousesitterUITests/FeelTests/testAMacOpenByDay HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageOpenUpright }
           - { name: "a Mac open after dark", tests: HousesitterUITests/FeelTests/testAMacOpenAfterDark HousesitterUITests/FeelTests/testTheChatKeepsItsLastMessageBesideAMac }
           - { name: "a Mac half open", tests: HousesitterUITests/FeelTests/testAMacHalfOpenByDay HousesitterUITests/FeelTests/testAMacHalfOpenAfterDark }
-    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/duo-tour.yml@main
     with:
       name: Housesitter, ${{ matrix.name }}
       project: app/Housesitter.xcodeproj
@@ -283,7 +283,7 @@ jobs:
   feel-day:
     needs: build-feel
     permissions: { contents: read, issues: write } # a phone that stalls goes on an issue here (ouro-ui-apple#558)
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter, by day
       project: app/Housesitter.xcodeproj
@@ -296,7 +296,7 @@ jobs:
   feel-dark:
     needs: build-feel
     permissions: { contents: read, issues: write }
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter, after dark
       project: app/Housesitter.xcodeproj
@@ -309,7 +309,7 @@ jobs:
   feel-clock-day:
     needs: build-feel
     permissions: { contents: read, issues: write }
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter, the clock by day
       project: app/Housesitter.xcodeproj
@@ -322,7 +322,7 @@ jobs:
   feel-clock-dark:
     needs: build-feel
     permissions: { contents: read, issues: write }
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter, the clock after dark
       project: app/Housesitter.xcodeproj
@@ -335,7 +335,7 @@ jobs:
   feel-chat:
     needs: build-feel
     permissions: { contents: read, issues: write }
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter, a long chat and the house
       project: app/Housesitter.xcodeproj
@@ -348,7 +348,7 @@ jobs:
   feel-notification:
     needs: build-feel
     permissions: { contents: read, issues: write }
-    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@card-cf437a3d79eb
+    uses: ourostack/ouro-ui-apple/.github/workflows/feel-phones.yml@main
     with:
       name: Housesitter, a notification and what you asked for
       project: app/Housesitter.xcodeproj
