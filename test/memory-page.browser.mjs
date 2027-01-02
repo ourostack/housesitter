@@ -49,8 +49,9 @@ test('phone-first real Mac page agrees with the synthetic notice, including unav
               assert.match(text, /Fseventsd \(PID 42\) held 8\.2 GB \(6\.3 GB of it compressed\)/);
               assert.match(fixture.notice, /fseventsd \(PID 42\) held 8\.2 GB \(6\.3 GB of it compressed\)/);
               assert.match(text, /earlier size and onset unknown/);
-              assert.match(text, /restart safety is untested and this report takes no action/);
-              if (mode === 'system-history') assert.match(text, /3 samples from .* to /);
+              assert.match(text, /Restart safety is untested; this report takes no action/);
+              if (mode === 'system-history') assert.match(text, /3 samples at or above 1\.0 GB since /);
+              assert.doesNotMatch(text, /unknown\.\./);
               assert.doesNotMatch(text + fixture.notice, /14\.5 GB|fseventsd caused|memory box/);
             } else {
               assert.doesNotMatch(text, /Most memory now|is open|could not be read/);
@@ -99,6 +100,7 @@ test('phone-first real Mac page agrees with the synthetic notice, including unav
                 const node = document.getElementById('about');
                 return node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
               });
+              if (mode.startsWith('system') && zoom === 200) await page.screenshot({ path: path.join(evidence, `${stem}-${zoom}-bottom.png`), fullPage: true });
               await page.keyboard.press('Home');
               await page.waitForFunction(() => document.getElementById('about').scrollTop === 0);
               assert.ok(await about.evaluate((node) => node === document.activeElement && node.matches(':focus-visible')));

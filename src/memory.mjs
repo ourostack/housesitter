@@ -346,7 +346,8 @@ export async function lookAtTable({ state, deps = realDeps(), now = Date.now(), 
   return end();
 }
 
-const processLine = (p, at) => `${p.name} (PID ${p.pid}) held ${p.gb.toFixed(1)} GB${Number.isFinite(p.compressedGb) ? ` (${p.compressedGb.toFixed(1)} GB of it compressed)` : ''} at ${at}. ${p.samples > 1 ? `Seen at or above ${SYSTEM_LARGE.toFixed(1)} GB in ${p.samples} samples from ${p.since} to ${at}` : `First observed at or above ${SYSTEM_LARGE.toFixed(1)} GB at ${at}`}; earlier size and onset unknown.`;
+const sampleTime = (at) => `${at.slice(0, 10)} ${at.slice(11, 16)} UTC`;
+const processLine = (p, at) => `${p.name} (PID ${p.pid}) held ${p.gb.toFixed(1)} GB${Number.isFinite(p.compressedGb) ? ` (${p.compressedGb.toFixed(1)} GB of it compressed)` : ''} at ${sampleTime(at)}. ${p.samples > 1 ? `${p.samples} samples at or above ${SYSTEM_LARGE.toFixed(1)} GB since ${p.since.slice(0, 10) === at.slice(0, 10) ? `${p.since.slice(11, 16)} UTC` : sampleTime(p.since)}` : 'First recorded sample'}; earlier size and onset unknown.`;
 
 /** A read-only look in the existing minute watcher, independent of memory pressure and the login window. */
 export async function lookAtProcesses({ state, deps = realDeps(), now = Date.now(), log = () => {}, st = load(state) }) {
@@ -419,7 +420,7 @@ export async function tellAgent({ state, name, tell, users = realDeps().users, n
     // A press through the KVM can land where the box no longer is, so after one that is more than Housesitter knows.
     ...(kvmPressed(st, now) ? [] : ['Housesitter quit no app.']),
     `Most memory now: ${most.length ? most.map((u) => `${u.name} ${u.gb.toFixed(1)} GB`).join(', ') : 'unavailable; per-program usage could not be read'}.`,
-    ...(due.some((e) => processEvent(e)) ? ['The 1.0 GB reporting floor is provisional, not a measured usual size. This does not identify what caused swap growth. Restart safety is untested; this report takes no action.'] : []),
+    ...(due.some((e) => processEvent(e)) ? ['The 1.0 GB reporting floor is provisional; usual size and the cause of swap growth are unknown. Restart safety is untested; this report takes no action.'] : []),
     ...(due.some((e) => e.key !== 'table' && !processEvent(e)) ? ["The numbers in macOS's memory box count everything started from the same place, not just the named app. The same group total can appear beside several apps, and a named app may use very little itself. Go by \"Most memory now\" for per-program usage, not the box's figures."] : []),
     'Please find out what fills the memory and put that right. Keep every app and chat that has work in it open.'].join('\n'));
   if (ok) writeJson(toldOf(state), { ...told, ...Object.fromEntries(due.map((e) => [e.key, { at: iso(now), upto: e.at }])) });
@@ -433,10 +434,10 @@ export async function memoryProblems(state, now = Date.now(), users = realDeps()
   const processes = () => {
     const p = st.processMemory;
     if (!recent(p?.at)) return;
-    for (const x of p.current) { out.push(processLine(x, p.at)); shown.push([`process memory ${x.pid}`, x.since]); }
+    for (const x of p.current) { out.push(processLine(x, p.at).replace(/\.$/, '')); shown.push([`process memory ${x.pid}`, x.since]); }
     if (p.current.length) {
       if (p.unreadAt) out.push(`per-program memory could not be read at ${p.unreadAt}; the sizes above are the last reading`);
-      out.push('the 1.0 GB reporting floor is provisional, not a measured usual size; swap growth is not attributed; restart safety is untested and this report takes no action');
+      out.push('the 1.0 GB reporting floor is provisional; usual size and the cause of swap growth are unknown. Restart safety is untested; this report takes no action');
     }
   };
   const button = () => { if (st.held) { out.push(`its KVM's left mouse button may be down, or go down late: ${st.held.why}`); shown.push(['held', st.held.at]); } };
