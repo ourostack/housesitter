@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { readJson } from './recovery.mjs';
 
 const SILENT_MS = 10 * 60000; // Desk's own limit: after this another Mac may take the card, so its session counts as gone
-const TRY_MS = 10000;
+const TRY_MS = 25000; // an overloaded Mac can need this long for one step, and after ten minutes without an answer every session would count as gone
 const run = promisify(execFile);
 
 // Not a look at the clone's own refs: those are only as new as its last fetch, and a seat is never among them.
@@ -19,7 +19,8 @@ async function seatsOf(desk, known) {
   const shown = (await git('ls-remote', 'origin', 'refs/seats/*')).split('\n').map((l) => l.split('\t')[0]).filter((sha) => /^[0-9a-f]{40,64}$/.test(sha));
   const fresh = [...new Set(shown.filter((sha) => !known[sha]))];
   if (fresh.length) {
-    await git('fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', ...fresh);
+    // A record has no history and no files, so Git needn't work out which of the desk's it shares, nor look for submodules.
+    await git('-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', '--no-recurse-submodules', 'origin', ...fresh);
     for (const line of (await git('log', '--no-walk', '--format=%H %s', ...fresh)).split('\n').filter(Boolean)) {
       let said = null;
       try { said = JSON.parse(line.slice(line.indexOf(' ') + 1)); } catch { /* not a session's record */ }
