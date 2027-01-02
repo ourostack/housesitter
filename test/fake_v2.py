@@ -10,6 +10,7 @@ class FakeV2:
     def __init__(self, state):
         self.state, self.turns, self.said, self.approvals, self.decided, self.refuse = state, {}, [], [], [], None
         self.lock, self.asked, self.boot = threading.RLock(), [], "boot-1"
+        self.apps = {}  # what each app last said; None for an ouro-v2 from before that
         os.makedirs(state, exist_ok=True)
         open(os.path.join(state, "ouro.db"), "w").close()
         self.start()
@@ -45,6 +46,11 @@ class FakeV2:
                 me.asked.append((self.path, body))
                 if me.refuse:
                     return self.reply(me.refuse, {"error": "no"})
+                if self.path.startswith("/v1/apps/"):
+                    if me.apps is None:
+                        return self.reply(404, {"error": {"code": "not_found"}})
+                    me.apps[self.path.split("/")[3]] = body
+                    return self.reply(200, {"ok": True})
                 if self.path.endswith("/steer"):
                     with me.lock:
                         if not any(not t["over"].is_set() for t in me.turns.values()):
