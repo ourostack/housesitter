@@ -140,6 +140,11 @@ import XCTest
     func testTroubleOnAMacWithoutAWindowIsStillTold() {
         house(4185, ["-hour", "13"], looked: false)
         says("3 Macs need a look")
+        let ask = button("Ask Housesitter"), frozen = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Frozen since")).firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 20))
+        XCTAssertTrue(frozen.waitForExistence(timeout: 20), "the frozen Mac's state is present")
+        XCTAssertTrue(frozen.isHittable)
+        XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY, "the state stays above Ask Housesitter")
         let hint = app.staticTexts["Tap a Mac to see its details. Looking won’t disturb it."].firstMatch
         XCTAssertTrue(hint.waitForExistence(timeout: 20))
         XCTAssertTrue(button("Studio").waitForExistence(timeout: 20), "a window is shown too")
@@ -151,6 +156,27 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Disk 3 GB free, below 20 GB."].firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(hint.exists)
         picture("a Mac without a window")
+    }
+
+    func testAMacsStateStaysAboveAskWithTheLargestText() {
+        house(4185, ["-hour", "13", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"], looked: false)
+        says("3 Macs need a look")
+        let ask = button("Ask Housesitter"), frozen = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Frozen since")).firstMatch
+        XCTAssertTrue(ask.waitForExistence(timeout: 20))
+        XCTAssertTrue(frozen.waitForExistence(timeout: 20))
+        for _ in 0..<8 where !frozen.isHittable || frozen.frame.maxY > ask.frame.minY { app.swipeUp() }
+        XCTAssertTrue(frozen.isHittable, "the Mac's state can be read with the largest text")
+        XCTAssertLessThanOrEqual(frozen.frame.maxY, ask.frame.minY, "the state is not hidden behind Ask Housesitter")
+        picture("the Mac's state above Ask with the largest text")
+    }
+
+    func testAnEmptyHousesitterIsNamedButNotCountedAsAMacNeedingALook() {
+        house(4193, ["-hour", "13"], looked: false)
+        says("3 Macs need a look")
+        let empty = button("New Housesitter")
+        for _ in 0..<8 where !empty.isHittable { app.swipeUp() }
+        XCTAssertTrue(empty.waitForExistence(timeout: 20))
+        XCTAssertTrue(empty.label.localizedCaseInsensitiveContains("no Mac yet"), empty.label)
     }
 
     /// What you would see at midnight on New Year's Eve with every Mac well: the show over the house, and it goes on.

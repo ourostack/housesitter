@@ -452,6 +452,7 @@ test('the launchd agent runs one quiet pass every five minutes and is written wh
   assert.match(text, new RegExp(`<string>${PLUGIN_LABEL}</string>`));
   assert.match(text, /<string>restart-copilot<\/string>\s*<string>--plugin-updates<\/string>\s*<string>--quiet<\/string>/);
   assert.match(text, /<key>StartInterval<\/key><integer>300<\/integer>/);
+  assert.match(text, /<key>ProcessType<\/key><string>Interactive</);
   assert.equal(fs.existsSync(path.join(home, 'Library', 'LaunchAgents', `${PLUGIN_LABEL}.plist`)), true);
   assert.deepEqual(calls.map((c) => c.split(' ')[0]), ['print-disabled', 'bootout', 'bootstrap']);
   assert.equal((await installPluginAgent({ node: 'n', bin: 'b', env: {}, home: path.join(home, 'x'), dry: true })).dry_run, true);

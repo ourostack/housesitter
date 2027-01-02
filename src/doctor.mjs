@@ -170,7 +170,7 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
   if (st) {
     const [dot, words] = STATE[st.state] || ['off', st.state];
     mItems.push({ dot, text: `${words}${st.since ? ` for at least ${age(now - st.since)} (since ${clock(st.since, now)})` : ''}` });
-  } else mItems.push({ dot: 'off', text: `${sit?.reading?.state === 'unconfigured' ? 'sitter not configured' : 'no word from its sitter'}${sit?.errors?.length ? ` (${sit.errors.join('; ')})` : ''}${sit?.reading?.next ? `. Next: ${sit.reading.next}` : ''}` });
+  } else mItems.push({ dot: 'off', text: `${sit?.reading?.state === 'unconfigured' ? 'sitter not configured' : 'no word from its sitter'}${sit?.errors?.length ? ` (${sit.errors.join('; ')})` : ''}${!kvm?.error && sit?.reading?.next ? `. Next: ${sit.reading.next}` : ''}` });
   sec.push({ label: 'THE MAC', items: mItems });
 
   // the KVM
@@ -272,7 +272,13 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     if ('lock_policy' in st) {
       const lp = st.lock_policy;
       pItems.push({ dot: lp ? 'ok' : 'off', text: lp === true ? 'lock screen: unlocks any lock screen it sees (unlock_lock_screen: true)' : lp === 'on_request' ? `lock screen: unlocks it when an agent asks (want-desktop)${st.desktop_wanted ? '; a request stands now' : ''}` : 'lock screen: stays locked unless you ask over SSH' });
+      if ('restart_login' in st && lp !== true) pItems.push({ dot: st.restart_login ? 'ok' : 'off', text: st.restart_login ? 'login window after a restart: logs in once, by itself, after a minute' : 'login window after a restart: waits for you (it logs in only at a login screen it was taught, on a Mac that runs watch-kvm)' });
     }
+  }
+  if (st?.second_login) {
+    const { state, text, fix } = st.second_login;
+    pItems.push({ dot: ['open', 'ready', 'away'].includes(state) ? 'ok' : state === 'failed' ? 'warn' : 'off', text: `second login: ${text}` });
+    if (fix && fix !== `housesitter doctor ${name}`) todo.push({ cmd: fix, why: 'so the second login opens after a restart' });
   }
   if (pItems.length) sec.push({ label: 'PASSWORD', items: pItems });
 
@@ -360,6 +366,12 @@ export function buildDoctor({ name, mac = {}, kvm = null, sit = null, now = Date
     const probeless = st.probes && !st.probes.health && !st.probes.watched_by && !st.probes.heartbeat;
     const beat = st.obs?.heartbeat_age_min;
     scr.push(['answers', st.obs?.answers === true ? (beat != null ? `yes: its heartbeat is ${beat} min old` : 'yes, on the network') : st.obs?.answers === false ? (beat != null ? `NO: its heartbeat is ${beat} min old` : 'NO') : probeless ? 'no probe set: "up" is a desktop whose clock moves' : 'the probe can\'t tell right now']);
+  }
+  if (kvm?.error) {
+    todo.splice(0, todo.length, {
+      cmd: `housesitter adopt ${name} --address <kvm ip>`,
+      why: 'find its IP in your router’s client list, then check its Ethernet and power lights',
+    });
   }
   return { name, glimpse: st?.glimpse || null, screen: scr, sections: sec, todo, sitter: st?.sitter, via: sit?.via, signing, adminBlocked, agentBlocked: replies?.dot === 'bad' };
 }

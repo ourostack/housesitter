@@ -15,7 +15,7 @@ const session = (n, age = '00:23') => `${2000 + n} 1031 01:00 /Users/a/.config/a
 
 function mac({ ps = '', windows = [], log = '', crashes = [], compliance = null, told = true } = {}) {
   const m = { ps, windows, log, crashes, compliance, told, sent: [], logReads: 0, state: fs.mkdtempSync(path.join(os.tmpdir(), 'hs-prompts-')) };
-  const deps = { host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
+  const deps = { loginSession: () => 'synthetic-login', host: 'mini', uid: 501, ps: async () => m.ps, jobs: async () => new Map([[700, 'com.microsoft.agency.session-manager'], [1031, 'application.com.github.githubapp.1']]), windows: async () => { if (m.windows instanceof Error) throw m.windows; return m.windows; }, log: async () => { m.logReads += 1; return m.log; }, crashes: async () => m.crashes, compliance: () => m.compliance };
   m.pass = (min, o = {}) => pass({ state: m.state, now: T0 + min * MIN, deps, tell: async (t, o2) => { assert.equal(o2?.quiet, true, 'the reply is not kept'); m.sent.push(t); return { ok: m.told }; }, ...o });
   return m;
 }
@@ -27,7 +27,7 @@ test('the check-in tells of a prompt that waits, not of one that comes and goes'
   assert.deepEqual([first.up.map((w) => w.key), first.say], [['SecurityAgent 1', 'SecurityAgent 2'], []], 'a person may be typing in it');
   assert.deepEqual((await look(first.up, win(1, 'SecurityAgent'), win(2, 'SecurityAgent'))).say, ['a password or keychain prompt is waiting on its screen']);
   assert.deepEqual((await look(first.up, win(5, 'SecurityAgent'))).say, [], 'another one, just opened');
-  assert.deepEqual(await look(first.up), { up: [], say: [] });
+  assert.deepEqual(await look(first.up), { up: [], say: [], observedAt: T0 });
 });
 
 test('the agent hears once about each prompt that stays up, with where, how long, what asked and what to do', async () => {
@@ -45,7 +45,8 @@ test('the agent hears once about each prompt that stays up, with where, how long
   assert.equal(sent.length, 1);
   assert.match(sent[0], /^Ada's Mac mini: a prompt is waiting on this Mac's screen/);
   assert.match(sent[0], /a password or keychain prompt \(SecurityAgent\), up for 5 minutes, since \d\d:\d\d on .*2026\. Asked for by Foo\./);
-  assert.match(sent[0], /cancel it, then fix that program so it stops asking/);
+  assert.match(sent[0], /identify the program and saved item, and check why it is asking/);
+  assert.match(sent[0], /Age and prompt type are not reasons to close it/);
   assert.match(sent[0], /never copy them into GitHub/);
   assert.match(sent[0], /1\. This Mac's config has no KVM for it/);
   assert.doesNotMatch(sent[0], /housesitter (?:look|screenshot|click)/, 'no command that cannot work here');
@@ -118,7 +119,7 @@ function crashFixture() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-crashes-'));
   const dir = path.join(home, 'Library', 'Logs', 'DiagnosticReports');
   fs.mkdirSync(dir, { recursive: true });
-  const deps = { appCrashes: realDeps({ home }).appCrashes, words: async () => null };
+  const deps = { appCrashes: realDeps({ home, uid: 501 }).appCrashes, words: async () => null };
   const report = (name, seconds, platform, { header, body, written = seconds } = {}) => {
     const file = path.join(dir, `private-filename-${fs.readdirSync(dir).length}.ips`);
     const procPath = platform === 7 ? `/Users/private-user/Library/Developer/CoreSimulator/Devices/private-id/data/${name}.app/${name}` : `/Applications/${name}.app/Contents/MacOS/${name}`;
@@ -357,27 +358,25 @@ test('a report that did not reach the agent is kept and sent again, not on every
   assert.equal(m.sent[0], m.sent[1]);
 });
 
-test('three different prompts standing together are one report, each with what asked; two are none', async () => {
+test('standing prompts are reported independently without inventing a shared cause from their types', async () => {
   const m = mac({ windows: [win(1, 'Single Sign-On', 809), win(2, 'universalAccessAuthWarn'), win(9, 'Microsoft Edge', 2000), win(8, 'SecurityAgent', 40)], crashes: ['agency', 'agency'], ps: '60118 1 03:00 /usr/libexec/replayd', log: 'x event=intake v=1 req=3a origin=tccd svc=screenCapture display=forceShow src=60118 dst=-' });
   await m.pass(0); await m.pass(2); await m.pass(4);
   assert.equal(m.sent.length, 0);
   m.windows.push(win(3, 'Problem Reporter'));
   await m.pass(6);
-  assert.equal(m.sent.length, 0);
-  assert.equal(m.logReads, 0); // the slow log is read only for a report
-  for (let i = 4; i < 10; i += 1) await m.pass(i * 2);
   assert.equal(m.sent.length, 1);
-  assert.match(m.sent[0], /\n3 prompts are open:\n/);
-  assert.match(m.sent[0], /universalAccessAuthWarn\), first seen \d\d:\d\d: asked for in the last hour by replayd, for screenCapture/);
-  assert.match(m.sent[0], /Problem Reporter\), first seen \d\d:\d\d: crashed in the last day: agency\n/);
-  assert.match(m.sent[0], /Single Sign-On\), first seen \d\d:\d\d: macOS does not record who asked/);
+  await m.pass(6.5);
+  assert.equal(m.sent.length, 2);
+  for (let i = 4; i < 10; i += 1) await m.pass(i * 2);
+  assert.equal(m.sent.length, 2);
+  assert.match(m.sent[1], /Asked for by replayd, for screenCapture/);
+  assert.doesNotMatch(m.sent.join('\n'), /Problem Reporter|prompts are piling up/);
 });
 
-test('one prompt that keeps coming back is told once, by who asks', async () => {
+test('short-lived replacement prompts do not create a second pile delivery path', async () => {
   const m = mac({ log: 'securityd[1] displaying keychain prompt for /Applications/Azure VPN Client.app/Contents/PlugIns/MacTunnelExtension.appex(43844)' });
   for (let i = 0; i < 8; i += 1) { m.windows = i % 2 ? [] : [win(100 + i, 'SecurityAgent')]; await m.pass(i * 3); }
-  assert.equal(m.sent.length, 1);
-  assert.match(m.sent[0], /SecurityAgent\) x3, first seen \d\d:\d\d: asked for in the last hour by Azure VPN Client/);
+  assert.equal(m.sent.length, 0, 'none stood long enough to need the recipient');
 });
 
 test('when the windows cannot be read, sign-ins are still counted', async () => {
@@ -431,18 +430,24 @@ test('while the app may be freezing, sign-ins are counted but nothing slow runs;
   assert.equal(m.sent.length, 1);
 });
 
-test('one message a beat, and none on the beat that reads the log', async () => {
+test('a pile does not schedule a duplicate aggregate report', async () => {
   const m = mac({ windows: [win(1, 'SecurityAgent'), win(2, 'Single Sign-On'), win(3, 'Problem Reporter')] });
   await m.pass(0); await m.pass(2);
-  assert.deepEqual([m.logReads, m.sent.length], [1, 0]);
+  assert.deepEqual([m.logReads, m.sent.length], [0, 0]);
   await m.pass(2.5);
-  assert.deepEqual([m.logReads, m.sent.length], [1, 1]);
+  assert.deepEqual([m.logReads, m.sent.length], [0, 0]);
+  await m.pass(6);
+  assert.equal(m.sent.length, 1);
+  await m.pass(6.5);
+  assert.equal(m.sent.length, 2);
+  await m.pass(12);
+  assert.equal(m.sent.length, 2);
 });
 
 test('the status shows the prompts on the screen now: closed ones are gone, a new one is named with what it asks for', async () => {
   const m = mac({ windows: [{ id: 1, owner: 'UserNotificationCenter', width: 410 }] });
   await m.pass(0);
-  const now = async (windows, words = async () => ({})) => renderPrompts(await readPromptsNow(m.state, { windows, words }));
+  const now = async (windows, words = async () => ({})) => renderPrompts(await readPromptsNow(m.state, { windows, boxes: async (owners) => Object.fromEntries(Object.entries(await words(owners)).map(([id, said]) => [id, { words: said, buttons: ['Allow', 'Deny'], others: 0 }])) }));
   assert.match(await now(async () => [{ id: 1, owner: 'UserNotificationCenter', width: 410 }]), /1 on the screen \(a system prompt, UserNotificationCenter, since \d\d:\d\d\)/);
   const later = await now(async () => [{ id: 2, owner: 'universalAccessAuthWarn', title: 'Screen Recording', width: 461 }]);
   assert.match(later, /1 on the screen \(a privacy permission prompt for Screen Recording, universalAccessAuthWarn, new\)/);

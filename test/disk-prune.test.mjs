@@ -1,18 +1,22 @@
 // housesitter restart-copilot --disk-prune: below 80% nothing happens; above it only safe classes are pruned, and a
 // worktree that a session uses, a process has open, or that changed in the last day is never removed, whatever its name.
 import './setup.mjs';
+import { sandbox } from './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { sessionIndex } from '../src/session-index.mjs';
 import { whyKeepTip } from '../src/worktree-hygiene.mjs';
-import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
+import { diskPruneSettings, gitActivity, isOffLimits, realDiskDeps, realOpenAmong, realOpenFresh, realOpenSnapshot, standaloneCargoTargetsIn, tandemCacheTempsIn, CACHES, DP, LSOF, USER_TEMP_SKIP, floorOf, marginOf, mayThinSession, pass, whyKeep, whyKeepCache, whyKeepSession } from '../src/disk-prune.mjs';
 
 const DAY = 24 * 3600000, GIB = 1073741824;
 const NOW = Date.parse('2026-11-16T12:00:00Z');
@@ -51,6 +55,7 @@ function fake(over = {}) {
     archivedScratch: (id) => (over.scratchOf || {})[id] || null,
     ghCacheOld: () => over.ghOld || [],
     size: (p) => over.sizes?.[p] ?? 2 * GIB,
+    browserSpace: () => ({ device: 1, free }),
     clonesIn: (dirs) => over.clones?.[dirs[0]] || [],
     scratch: () => over.scratchList || [],
     leakedClones: () => over.leaked || [],
@@ -63,7 +68,9 @@ function fake(over = {}) {
     thin: (x) => { log.thinned = (log.thinned || []); log.thinned.push(x); free += 10 * GIB; return true; },
     ledger: (r) => { log.ledger = (log.ledger || []); log.ledger.push(r); },
     breakdown: () => over.breakdown || null,
-    sessionRows: async () => ({ archived: over.archived || [], live: new Set(over.live || []), known: new Set([...(over.live || []), ...(over.archived || []), ...(over.listed || [])]) }),
+    sessionRows: async () => ({ archived: over.archived || [], filesArchived: new Set((over.archived || []).filter((id) => !(over.live || []).includes(id))), live: new Set(over.live || []), known: new Set([...(over.live || []), ...(over.archived || []), ...(over.listed || [])]), running: new Set(), auto: new Set() }),
+    scratchHeld: () => null,
+    openFresh: (p) => d.open(p),
     // Shepherd's compressHistory, as a fake: 5:1 on the history it is given, and a refusal for the ids in over.compressFails.
     compress: async (id, { dryRun }) => {
       if (over.compressFails?.includes(id)) return { id, ok: false, before: null, after: null, why: 'refused' };
@@ -271,6 +278,23 @@ test('reclaimed bytes are before minus after; a history Shepherd refuses is not 
   const r = await pass({}, d);
   assert.deepEqual(log.gz, ['arch-1']);
   assert.equal(r.reclaimed.histories, 4 * GIB - Math.round(4 * GIB / 5));
+});
+
+test('an archived session with no uncompressed history is not handed to Shepherd', async () => {
+  const hist = [{ id: 'arch-1', file: '/s/arch-1/events.jsonl', size: 4 * GIB, mtime: NOW }];
+  const { d } = fake({ freeGib: 600, hist, archived: ['arch-1', 'arch-gone', 'arch-gz'] });
+  const asked = [], { compress } = d;
+  d.historyToCompress = (id) => id === 'arch-1';
+  d.compress = async (id, o) => { asked.push(id); return compress(id, o); };
+  await pass({}, d);
+  assert.deepEqual(asked, ['arch-1']);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-')), ss = path.join(home, '.copilot', 'session-state');
+  for (const [id, files] of [['plain', ['events.jsonl']], ['done', ['events.jsonl.gz']], ['both', ['events.jsonl', 'events.jsonl.gz']], ['empty', []]]) {
+    fs.mkdirSync(path.join(ss, id), { recursive: true });
+    for (const f of files) fs.writeFileSync(path.join(ss, id, f), 'x');
+  }
+  const real = realDiskDeps({ home });
+  assert.deepEqual(['plain', 'done', 'both', 'empty', 'absent'].filter(real.historyToCompress), ['plain']);
 });
 
 test('what it reclaimed is said once; when nothing is safe it says so at most once a day', async () => {
@@ -496,6 +520,51 @@ test('leaked browser code-sign clones go on every pass, even above the floor, un
   const dry = fake({ freeGib: 900, leaked: [leaked[0]] });
   await pass({ dry_run: true }, dry.d);
   assert.deepEqual(dry.log.cache, []);
+});
+
+test('ordinary passes include observed browser-copy gains in returned and logged totals above the floor and while resting', async () => {
+  for (const resting of [false, true]) {
+    const dir = '/X/browser.code_sign_clone/code_sign_clone.last', gain = 64 * 1048576;
+    const f = fake({ leaked: [dir] }), rows = [];
+    let free = (resting ? 100 : 600) * GIB;
+    f.d.usage = () => ({ free });
+    f.d.browserSpace = () => ({ device: 1, free });
+    f.d.remove = (p) => { f.log.cache.push(p); free += gain; };
+    f.d.passLog = (r) => rows.push(r);
+    if (resting) Object.assign(f.log.state, { restUntil: NOW + 600000, restFree: free });
+    const r = await pass({}, f.d);
+    assert.equal(r.action, resting ? 'resting' : 'ok');
+    assert.equal(r.reclaimed.browserClones, gain);
+    assert.equal(r.reclaimedBytes, gain);
+    assert.equal(rows[0].reclaimedBytes, gain);
+    assert.equal(rows[0].after - rows[0].free, gain);
+    assert.equal(r.free, free);
+  }
+});
+
+test('near-floor lane output is reclaimed before a zero-return browser copy can consume the deadline', async () => {
+  const dir = '/X/browser.code_sign_clone/code_sign_clone.shared', target = '/lane/run/engine/target';
+  const f = fake({ freeGib: 45, leaked: [dir] }), order = [];
+  f.d.laneBuildOutputs = () => [{ dir: target, runDir: '/lane/run', alive: false }];
+  f.d.size = () => GIB;
+  f.d.browserSpace = () => ({ device: 1, free: 45 * GIB });
+  let clock = 0;
+  f.d.remove = (p) => { order.push(p); if (p === dir) clock += 150; };
+  const original = Date.now;
+  Date.now = () => clock;
+  try {
+    const r = await pass({ t: { floor: 40 * GIB, margin: 10 * GIB, passDeadline: 100 } }, f.d);
+    assert.deepEqual(order, [target, dir]);
+    assert.equal(r.reclaimed.laneBytes, GIB);
+    assert.equal(r.reclaimed.browserClones, 0);
+  } finally { Date.now = original; }
+});
+
+test('near the floor, old session files go before landed worktrees, which stay when that frees enough', async () => {
+  const f = fake({ freeGib: 45, archived: ['old'], scratchOf: { old: { id: 'old', dir: '/s/old', files: '/s/old/files' } }, landed: { '/w/landed': {} } });
+  await pass({ t: { floor: 40 * GIB, margin: 10 * GIB } }, f.d);
+  assert.deepEqual(f.log.cache, ['/s/old/files']);
+  assert.equal(f.log.landed, undefined);
 });
 
 test('Spotlight journals older than 3 days go every pass, safe mode included, each one logged, hard links counted once', async () => {
@@ -1027,6 +1096,332 @@ test('retention: a dry run removes nothing and a session without files/ is skipp
   assert.equal(r.reclaimedBytes, 2 * GIB);
 });
 
+function archivedFilesFixture(t) {
+  const home = path.join(sandbox, `archive-files-2091-${createHash('sha256').update(t.name).digest('hex').slice(0, 8)}`);
+  const copilot = path.join(home, '.copilot');
+  fs.mkdirSync(copilot, { recursive: true });
+  const dbFile = path.join(copilot, 'data.db'), db = new DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE sessions (id TEXT, archived_at TEXT, is_running INT);
+    CREATE TABLE workspaces (session_id TEXT, archived_at TEXT, worktree_id TEXT);
+    CREATE TABLE session_automations (session_id TEXT, owner_session_id TEXT);
+    CREATE TABLE worktrees (id TEXT, path TEXT);
+    CREATE TABLE reusable_worktree_pool (path TEXT);`);
+  t.after(() => db.close());
+  t.mock.method(childProcess, 'spawn', (cmd, args) => {
+    assert.equal(cmd, '/usr/bin/sqlite3');
+    assert.equal(args.at(-2), dbFile);
+    const child = new EventEmitter();
+    child.stdout = new PassThrough(); child.stderr = new PassThrough();
+    queueMicrotask(() => {
+      try { child.stdout.end(JSON.stringify(db.prepare(args.at(-1)).all())); child.emit('close', 0, null); }
+      catch (e) { child.stderr.end(e.message); child.emit('close', 1, null); }
+    });
+    return child;
+  });
+  let findFailure = false;
+  t.mock.method(childProcess, 'spawnSync', (cmd, args) => {
+    if (cmd === '/usr/bin/du') return { status: 0, stdout: '65536\tfixture\n' };
+    if (cmd !== '/usr/bin/find') return { status: 1, stdout: '', error: new Error('fixture refuses host commands') };
+    if (findFailure) return { status: 1, stdout: '' };
+    const cutoff = Date.now() - Number(args[2].slice(1)) * (args[1] === '-mtime' ? DAY : 60000);
+    const todo = [args[0]];
+    while (todo.length) {
+      const p = todo.pop(), st = fs.lstatSync(p);
+      if (st.mtimeMs > cutoff) return { status: 0, stdout: `${p}\n` };
+      if (st.isDirectory()) todo.push(...fs.readdirSync(p).map((n) => path.join(p, n)));
+    }
+    return { status: 0, stdout: '' };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const real = realDiskDeps({ home, state: path.join(home, 'state'), openFresh: () => false });
+  let next = 0;
+  const age = (dir, at = new Date(Date.now() - 10 * DAY)) => {
+    for (const n of fs.readdirSync(dir)) {
+      const p = path.join(dir, n);
+      if (fs.lstatSync(p).isDirectory()) age(p, at);
+      else fs.utimesSync(p, at, at);
+    }
+    fs.utimesSync(dir, at, at);
+  };
+  const make = ({ sessionArchive = null, workspaceArchive = undefined, running = 0 } = {}) => {
+    const id = `00000000-0000-0000-0000-${String(++next).padStart(12, '0')}`;
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(id, sessionArchive, running);
+    if (workspaceArchive !== undefined) db.prepare('INSERT INTO workspaces VALUES (?, ?, NULL)').run(id, workspaceArchive);
+    const dir = path.join(copilot, 'session-state', id), files = path.join(dir, 'files');
+    fs.mkdirSync(files, { recursive: true });
+    for (const name of ['files/note.txt', 'events.jsonl', 'images/one.png', 'checkpoints/one.json']) {
+      const p = path.join(dir, ...name.split('/'));
+      fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, `synthetic ${name}`);
+    }
+    fs.writeFileSync(path.join(dir, 'events.jsonl'), `${JSON.stringify({ type: 'session.start', data: { sessionId: id } })}\n`);
+    fs.writeFileSync(path.join(dir, 'checkpoints', 'one.json'), JSON.stringify({ content: 'synthetic checkpoint' }));
+    const sessionDb = new DatabaseSync(path.join(dir, 'session.db'));
+    sessionDb.exec("CREATE TABLE retained_checkpoint (content TEXT); INSERT INTO retained_checkpoint VALUES ('synthetic checkpoint')");
+    sessionDb.close();
+    age(dir);
+    const restoreFiles = new Map(['events.jsonl', 'session.db', 'images/one.png', 'checkpoints/one.json'].map((name) => [name, fs.readFileSync(path.join(dir, ...name.split('/')))]));
+    return { id, dir, files, restoreFiles };
+  };
+  // `idle` runs the stage that takes these in safe mode, where the archived one is off.
+  const run = async ({ dry = false, idle = false, low = false, safe = false, change, overrides = {} } = {}) => {
+    const f = fake({ freeGib: low ? 1 : 600 });
+    Object.assign(f.d, {
+      now: Date.now, load: real.load, sessionRows: real.sessionRows, archivedScratch: real.archivedScratch,
+      idleSessionScratch: real.idleSessionScratch, oldSessions: real.oldSessions, deadSessions: real.deadSessions,
+      liveSessions: real.liveSessions, scratchHeld: real.scratchHeld, quietFor: real.quietFor,
+      openFresh: real.openFresh,
+      remove: (p) => {
+        f.log.cache.push(p);
+        if (path.basename(p) === 'files') fs.renameSync(p, path.join(home, `removed-${path.basename(path.dirname(p))}`));
+      },
+      size: (p) => { change?.(p); return GIB; },
+    }, overrides);
+    await real.load();
+    const transcript = [];
+    const result = await pass({ force: true, dry_run: dry, ...(safe || idle ? { t: { safeMode: true } } : {}) }, f.d, (line) => transcript.push(line));
+    return { ...f, result, transcript };
+  };
+  return { home, db, real, make, age, run, failFind: (value = true) => { findFailure = value; } };
+}
+
+test('archive files 2091: both archive sources, mixed workspaces and unarchive transitions retain restore data', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const project = q.make({ workspaceArchive: archived }), standalone = q.make({ sessionArchive: archived });
+  const both = q.make({ sessionArchive: archived, workspaceArchive: archived });
+  const live = q.make(), mixed = q.make({ workspaceArchive: archived }), activeWorkspace = q.make({ sessionArchive: archived, workspaceArchive: null });
+  q.db.prepare('INSERT INTO workspaces VALUES (?, NULL, NULL)').run(mixed.id);
+  let r = await q.run({ dry: true });
+  assert.equal(r.result.reclaimedBytes, 4 * GIB, 'a session with one workspace still open counts as listed');
+  assert.deepEqual(r.log.cache, []);
+  assert.ok(r.transcript.some((s) => s.includes(`would remove files/ of archived session ${project.id.slice(0, 8)}`)));
+  q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(project.id);
+  q.db.prepare('UPDATE sessions SET archived_at = NULL WHERE id = ?').run(standalone.id);
+  r = await q.run({ dry: true });
+  assert.equal(r.result.reclaimedBytes, 2 * GIB, 'unarchiving either sole archive source cancels files eligibility');
+  q.db.prepare('UPDATE workspaces SET archived_at = ? WHERE session_id = ?').run(archived, project.id);
+  q.db.prepare('UPDATE sessions SET archived_at = ? WHERE id = ?').run(archived, standalone.id);
+  r = await q.run();
+  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, both.files, activeWorkspace.files].sort());
+  const dead = q.real.deadSessions().map((s) => s.id);
+  for (const s of [project, mixed, live]) assert.ok(!dead.includes(s.id), 'a session archived only on its workspace keeps its images');
+  for (const s of [project, standalone, both, live, mixed, activeWorkspace]) {
+    for (const [name, content] of s.restoreFiles) {
+      assert.deepEqual(fs.readFileSync(path.join(s.dir, ...name.split('/'))), content);
+    }
+    const retained = new DatabaseSync(path.join(s.dir, 'session.db'), { readOnly: true });
+    assert.equal(retained.prepare('SELECT content FROM retained_checkpoint').get().content, 'synthetic checkpoint');
+    retained.close();
+  }
+  assert.ok(fs.existsSync(mixed.files));
+  assert.ok(fs.existsSync(live.files));
+  q.db.exec('UPDATE sessions SET archived_at = NULL; UPDATE workspaces SET archived_at = NULL');
+  const restoredRows = await q.real.sessionRows();
+  for (const s of [project, standalone, both, mixed, activeWorkspace]) {
+    assert.ok(restoredRows.live.has(s.id));
+    assert.ok(!restoredRows.filesArchived.has(s.id));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'checkpoints', 'one.json'))).content, 'synthetic checkpoint');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.dir, 'events.jsonl'))).data.sessionId, s.id);
+  }
+});
+
+test('archive files 2091: safe mode takes files/ of a session archived on its workspace too, and nothing else of it', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const project = q.make({ workspaceArchive: archived }), standalone = q.make({ sessionArchive: archived });
+  const live = q.make({ workspaceArchive: null }), running = q.make({ workspaceArchive: archived, running: 1 });
+  const automated = q.make({ workspaceArchive: archived });
+  q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(automated.id);
+  const bare = q.make({ workspaceArchive: archived });
+  for (const n of ['objects', 'refs']) fs.mkdirSync(path.join(bare.files, 'saved', n), { recursive: true });
+  fs.writeFileSync(path.join(bare.files, 'saved', 'HEAD'), 'ref: refs/heads/main');
+  q.age(bare.dir);
+  const linked = q.make({ workspaceArchive: archived }), target = path.join(q.home, 'outside');
+  fs.mkdirSync(target); fs.writeFileSync(path.join(target, 'kept.txt'), 'kept');
+  fs.symlinkSync(target, path.join(linked.files, 'link'));
+  q.age(linked.files); // leaves the link's own new date out of it
+  const sized = [];
+  const quietFor = (dir, ms) => (dir === linked.dir ? Infinity : q.real.quietFor(dir, ms));
+  const only = { oldSessions: () => [], quietFor };
+  const dry = await q.run({ dry: true, safe: true, overrides: only });
+  assert.equal(dry.result.reclaimedBytes, 3 * GIB);
+  assert.ok(dry.transcript.some((s) => s.includes(`would remove files/ of archived session ${project.id.slice(0, 8)}`)));
+  const r = await q.run({ safe: true, low: true, change: (p) => sized.push(p), overrides: only });
+  assert.deepEqual(r.log.cache.sort(), [project.files, standalone.files, linked.files].sort());
+  assert.ok(!sized.includes(live.files) && !sized.includes(running.files), 'what the app lists or runs is never measured');
+  assert.deepEqual(r.result.keeps['idle session scratch'], { 'the app still lists it': 1, 'the session is running': 1, 'the session has an automation': 1, 'it holds a bare git repository': 1 });
+  for (const [name, content] of project.restoreFiles) assert.deepEqual(fs.readFileSync(path.join(project.dir, ...name.split('/'))), content);
+  assert.equal(fs.readFileSync(path.join(target, 'kept.txt'), 'utf8'), 'kept');
+  const behind = q.make({ workspaceArchive: archived }), real = path.join(q.home, 'moved-session');
+  fs.renameSync(behind.dir, real); fs.symlinkSync(real, behind.dir);
+  fs.utimesSync(path.join(real, 'files', 'note.txt'), new Date(), new Date());
+  fs.utimesSync(path.join(real, 'files'), new Date(NOW - 10 * DAY), new Date(NOW - 10 * DAY));
+  assert.deepEqual((await q.run({ safe: true, overrides: { ...only, quietFor: () => Infinity } })).log.cache, [], 'a linked session folder hides what changed behind it, so it stays');
+});
+
+test('archive files 2091: a spent budget stops a files/ stage, and the next pass goes on from there', async () => {
+  for (const safeMode of [true, false]) {
+    const ids = ['a', 'b', 'c'], at = (id) => ({ id, dir: `/s/${id}`, files: `/s/${id}/files` });
+    const { d, log } = fake({ freeGib: 600 });
+    const archived = { archived: ids, filesArchived: new Set(ids), live: new Set(), known: new Set(ids), running: new Set(), auto: new Set() };
+    const looked = [];
+    Object.assign(d, { sessionRows: async () => archived, archivedScratch: at, idleSessionScratch: () => ids.map(at), scratchHeld: (s) => { looked.push(s.id); return s.id === 'a' ? 'it holds a git checkout' : null; }, quietFor: () => Infinity, openFresh: () => false });
+    const go = (ms) => pass({ force: true, t: { safeMode, scratchFilesBudget: ms } }, d);
+    await go(-1);
+    assert.deepEqual([looked, log.cache], [[], []], 'no time, nothing touched');
+    const real = Date.now; let clock = real();
+    try {
+      Date.now = () => clock;
+      const held = d.scratchHeld; d.scratchHeld = (s) => { clock += 10; return held(s); };
+      await go(5);
+      assert.deepEqual(log.cache, [], 'the one that has to stay used the whole turn');
+      d.scratchHeld = held;
+      looked.length = 0;
+      await go(1000);
+      assert.equal(looked[0], 'b', 'the next pass starts behind it');
+      assert.deepEqual(log.cache, ['/s/b/files', '/s/c/files']);
+      log.cache.length = 0;
+      d.quietFor = () => { clock += 5000; return Infinity; };
+      await go(1000);
+      assert.deepEqual(log.cache.length, 1, 'a folder whose own checks outlast the turn still goes');
+    } finally { Date.now = real; }
+  }
+});
+
+test('archive files 2091: both stages keep running, automated, open, recent, locked and embedded unpushed work', async (t) => {
+  const q = archivedFilesFixture(t), archived = '2026-12-01T00:00:00Z';
+  const openFiles = new Set();
+  for (const idle of [false, true]) {
+    const running = q.make({ workspaceArchive: archived, running: 1 });
+    const automated = q.make({ workspaceArchive: archived }), owner = q.make({ workspaceArchive: archived });
+    q.db.prepare('INSERT INTO session_automations VALUES (?, ?)').run(automated.id, owner.id);
+    const open = q.make({ workspaceArchive: archived }), recent = q.make({ workspaceArchive: archived });
+    openFiles.add(open.files);
+    fs.utimesSync(path.join(recent.files, 'note.txt'), new Date(), new Date());
+    const locked = q.make({ workspaceArchive: archived });
+    fs.writeFileSync(path.join(locked.dir, `inuse.${process.pid}.lock`), '');
+    q.age(locked.dir);
+    const checkout = q.make({ workspaceArchive: archived });
+    const repo = path.join(checkout.files, 'a', 'b', 'c', 'd', 'e', 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args], { cwd: repo, encoding: 'utf8', timeout: 120000, stdio: 'pipe' });
+    git('init', '-q');
+    fs.writeFileSync(path.join(repo, 'unpublished.txt'), 'synthetic work');
+    git('add', 'unpublished.txt'); git('commit', '-qm', 'Synthetic unpublished work');
+    assert.match(git('rev-list', '--all', '--not', '--remotes'), /[a-f0-9]{40}/);
+    q.age(checkout.dir);
+    const linked = q.make({ sessionArchive: archived });
+    fs.writeFileSync(path.join(linked.files, '.git'), 'gitdir: synthetic-absent-checkout');
+    q.age(linked.dir);
+    const r = await q.run({ idle, low: true, overrides: { openFresh: (p) => openFiles.has(p) } });
+    assert.deepEqual(r.log.cache, [], `no removal through ${idle ? 'idle' : 'archived'} stage`);
+    for (const s of [running, automated, owner, open, recent, locked, checkout, linked]) assert.ok(fs.existsSync(s.files));
+  }
+});
+
+test('archive files 2091: either unreadable table or safeguard fails closed through every removal path', async (t) => {
+  const q = archivedFilesFixture(t);
+  const s = q.make({ workspaceArchive: '2026-12-01T00:00:00Z' });
+  for (const idle of [false, true]) {
+    for (const overrides of [
+      { openFresh: () => null },
+      { openFresh: () => { throw new Error('unreadable open files'); } },
+      { scratchHeld: () => 'checkout state unreadable' },
+      { scratchHeld: () => undefined },
+      { quietFor: () => NaN },
+    ]) {
+      const r = await q.run({ idle, low: true, overrides });
+      assert.deepEqual(r.log.cache, []);
+    }
+  }
+  q.failFind();
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'nonzero find exit is not quiet');
+  q.failFind(false);
+  for (const table of ['sessions', 'workspaces', 'session_automations']) {
+    q.db.exec(`ALTER TABLE ${table} RENAME TO saved_${table}`);
+    for (const dry of [false, true]) {
+      const r = await q.run({ dry, low: true });
+      assert.deepEqual(r.log.cache, [], `${table} unreadable retains files, images and whole session`);
+      assert.equal(r.result.reclaimedBytes, 0);
+    }
+    q.db.exec(`ALTER TABLE saved_${table} RENAME TO ${table}`);
+  }
+  assert.ok(fs.existsSync(s.files));
+});
+
+test('archive files 2091: unknown archive dates, running state, open files and checkout reads retain data', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z';
+  const malformedWorkspace = q.make({ workspaceArchive: 'not a date' });
+  const malformedSession = q.make({ sessionArchive: '', workspaceArchive: archive });
+  const unknownRunning = q.make({ workspaceArchive: archive, running: null });
+  const unreadable = q.make({ workspaceArchive: archive }), boundary = q.make({ workspaceArchive: archive });
+  const orphan = q.make({ workspaceArchive: archive }), unknownLock = q.make({ workspaceArchive: archive });
+  q.db.prepare('DELETE FROM sessions WHERE id = ?').run(orphan.id);
+  fs.writeFileSync(path.join(unknownLock.dir, 'inuse.unknown.lock'), '');
+  q.age(unknownLock.dir);
+  fs.utimesSync(path.join(boundary.files, 'note.txt'), new Date(Date.now() - 72 * 3600000 + 60000), new Date(Date.now() - 72 * 3600000 + 60000));
+  const read = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (p, ...args) => {
+    if (p === unreadable.files && args[0]?.withFileTypes) throw Object.assign(new Error('synthetic unreadable checkout'), { code: 'EACCES' });
+    return read(p, ...args);
+  });
+  assert.deepEqual((await q.run({ low: true })).log.cache, []);
+  q.age(orphan.dir, new Date(Date.now() - 20 * DAY));
+  for (const safe of [true, false]) assert.deepEqual((await q.run({ low: true, safe })).log.cache, [], 'a workspace whose session row is gone keeps the whole folder too');
+  for (const s of [malformedWorkspace, malformedSession, unknownRunning, unreadable, boundary, orphan, unknownLock]) assert.ok(fs.existsSync(s.files));
+  q.db.exec('ALTER TABLE workspaces RENAME COLUMN archived_at TO unknown_archive');
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'an unreadable archive column is not an empty archive table');
+  q.db.exec('ALTER TABLE workspaces RENAME COLUMN unknown_archive TO archived_at');
+  q.db.exec('ALTER TABLE sessions RENAME COLUMN is_running TO unknown_running');
+  assert.deepEqual((await q.run({ low: true })).log.cache, [], 'the running query must be readable');
+});
+
+test('archive files 2091: both stages recheck archive, running, automation and checkout after sizing', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z';
+  for (const idle of [false, true]) {
+    for (const kind of ['unarchive', 'running', 'automation', 'checkout']) {
+      const s = q.make({ workspaceArchive: archive });
+      const r = await q.run({ idle, change: (p) => {
+        if (p !== s.files) return;
+        if (kind === 'unarchive') q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(s.id);
+        if (kind === 'running') q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+        if (kind === 'automation') q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(s.id);
+        if (kind === 'checkout') { fs.writeFileSync(path.join(s.files, '.git'), 'gitdir: synthetic'); q.age(s.dir); }
+      } });
+      assert.deepEqual(r.log.cache, [], `${kind} changed after enumeration, before ${idle ? 'idle' : 'archived'} removal`);
+      assert.ok(fs.existsSync(s.files));
+    }
+  }
+});
+
+test('archive files 2091: both stages retain transitions and uncertainty during the checkout walk', async (t) => {
+  const q = archivedFilesFixture(t), archive = '2026-12-01T00:00:00Z', openFiles = new Set();
+  for (const idle of [false, true]) {
+    for (const kind of ['unarchive', 'running', 'automation', 'open', 'write', 'unreadable']) {
+      const s = q.make({ workspaceArchive: archive });
+      const r = await q.run({ idle, overrides: {
+        openFresh: (p) => openFiles.has(p),
+        scratchHeld: (candidate) => {
+          const held = q.real.scratchHeld(candidate);
+          if (candidate.files !== s.files || held) return held;
+          if (kind === 'unarchive') q.db.prepare('UPDATE workspaces SET archived_at = NULL WHERE session_id = ?').run(s.id);
+          if (kind === 'running') q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+          if (kind === 'automation') q.db.prepare('INSERT INTO session_automations VALUES (?, NULL)').run(s.id);
+          if (kind === 'open') openFiles.add(s.files);
+          if (kind === 'write') fs.writeFileSync(path.join(s.files, 'note.txt'), 'synthetic new work');
+          if (kind === 'unreadable') q.db.exec('ALTER TABLE workspaces RENAME TO saved_workspaces');
+          return null;
+        },
+      } });
+      if (kind === 'unreadable') {
+        q.db.exec('ALTER TABLE saved_workspaces RENAME TO workspaces');
+        q.db.prepare('UPDATE sessions SET is_running = 1 WHERE id = ?').run(s.id);
+      }
+      assert.deepEqual(r.log.cache, [], `${kind} during the last walk must retain ${idle ? 'idle' : 'archived'} scratch`);
+      assert.ok(fs.existsSync(s.files));
+    }
+  }
+});
+
 test('retention: old gh cache entries go and fresh ones stay (the dep lists only old ones)', async () => {
   const { d, log } = fake({ freeGib: 600, ghOld: [{ path: '/h/.cache/gh/0a/old1', size: GIB }, { path: '/h/.cache/gh/ff/old2', size: GIB }] });
   const r = await pass({}, d);
@@ -1095,13 +1490,15 @@ test('real oldSessions: excludes folders holding a git checkout, AgentBundles/va
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+// Cargo's tag, which its store of downloaded crates has too; only a target also has `.rustc_info.json`.
+const CARGO_TAG = 'Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n';
 test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no .git (24 h in safe mode, 2 h otherwise); .git, no tag, open, launchd or recent stay', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dp-cargo-')));
   try {
     const code = path.join(root, 'code');
     const mk = (name, files, ageMs) => {
       const dir = path.join(code, name);
-      for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); }
+      for (const f of files) { const p = path.join(dir, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); if (f === 'CACHEDIR.TAG') fs.writeFileSync(path.join(path.dirname(p), '.rustc_info.json'), '{}'); }
       const t = new Date(Date.now() - ageMs);
       const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); fs.utimesSync(p, t, t); } fs.utimesSync(d, t, t); };
       walk(dir);
@@ -1142,6 +1539,40 @@ test('standalone Cargo targets under ~/code: reclaimed with CACHEDIR.TAG and no 
     assert.deepEqual(removed, [midTarget]);
     assert.ok(fs.existsSync(freshTarget));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('standalone Cargo targets go wherever agents keep work, and nothing beside them; other tools\' caches, checkouts and personal folders are left alone', async () => {
+  const f = linkedBuilds();
+  try {
+    const at = (...p) => path.join(f.home, ...p);
+    const target = (...p) => { const dir = at(...p); f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(dir, '.rustc_info.json'), '{}'); f.put(path.join(dir, 'debug', 'app')); f.age(dir); return dir; };
+    const idle = [target('home-target'), target('scratch', 'top-target'), target('scratch', 'job', 'target'), target('scratch', 'job', 'target-main'), target('code', 'job', 'target'), target('.local', 'state', 'tool', 'work', 'target')];
+    const beside = ['notes.md', 'run.sh', 'results/out.json'].map((n) => { const p = at('scratch', 'job', n); f.put(p); return p; });
+    const recent = target('scratch', 'recent', 'target'); f.put(path.join(recent, 'debug', 'new'));
+    const open = target('scratch', 'open', 'target'), launchd = target('scratch', 'launchd', 'target'), fromJobs = ['shell', 'quoted', 'dir', 'up/deep', 'cd', 'env'].map((n) => target('scratch', n, 'target'));
+    const job = (name, ...args) => f.put(at('Library', 'LaunchAgents', `${name}.plist`), `<plist><dict><key>ProgramArguments</key><array>${args.map((a) => `<string>${a}</string>`).join('')}</array><key>StartInterval</key><integer>3600</integer></dict></plist>`);
+    // An argument that starts with /tmp/<name> protects all of that folder, and on Linux this whole home is in one.
+    job('home', '/usr/bin/true', '~'); job('direct', '/bin/sh', '-c', `exec ${launchd}/release/daemon`); for (const [name, command] of Object.entries({
+      shell: 'cd / &amp;&amp; exec $HOME/scratch/shell/target/release/daemon', quoted: 'exec &quot;$HOME&quot;/scratch/quoted/target/release/daemon', dir: 'cd ~/scratch/dir; ./run.sh',
+      up: 'cd ~/scratch/up &amp;&amp; ./deep/target/release/daemon', cd: 'cd ~/scratch/cd/target &amp;&amp; ./release/daemon', env: 'CARGO_TARGET_DIR=$HOME/scratch/env/target cargo run',
+    })) job(name, '/bin/sh', '-c', command);
+    const crates = at('scratch', 'job', 'cargo-home', 'registry'); f.put(path.join(crates, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(crates, 'src', 'a.rs')); f.age(crates);
+    const shared = target('scratch', 'shared-target'); f.put(at('.cargo', 'config.toml'), `[build]\ntarget-dir = "${shared}"\n`);
+    const venv = at('scratch', 'job', 'venv'); f.put(path.join(venv, 'CACHEDIR.TAG'), 'Signature: 8a477f597d28d172789f06886806bc55'); f.put(path.join(venv, 'pyvenv.cfg')); f.age(venv);
+    f.put(at('scratch', 'clone', '.git', 'HEAD'));
+    const stay = [recent, open, launchd, ...fromJobs, crates, shared, venv, target('scratch', 'clone', 'target-main'), target('Documents', 'target'), target('scratch', 'AgentBundles', 'target'), ...beside];
+    const linked = target('scratch', 'linked-target'), checkout = at('scratch', 'holder'); f.put(path.join(checkout, '.git', 'HEAD')); f.put(path.join(checkout, 'Cargo.toml')); fs.symlinkSync(linked, path.join(checkout, 'target'));
+    const real = realDiskDeps({ home: f.home, state: at('st'), laneRoots: [], sharedTmp: at('tmp') });
+    const { sweepBuildOutput } = await import('../src/disk-prune.mjs'), kept = new Map();
+    const r = sweepBuildOutput({ t: { ...DP, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null }, dry: false, out: () => {}, keep: (_, why, dir) => kept.set(dir, why), isOpen: (d) => d === open });
+    assert.deepEqual(r.removed.map((x) => x.dir).sort(), idle.sort());
+    for (const p of idle) assert.ok(!fs.existsSync(p), p);
+    for (const p of [...stay, linked]) assert.ok(fs.existsSync(p), p);
+    assert.match(kept.get(recent), /changed within/); assert.match(kept.get(open), /has it open/); assert.match(kept.get(launchd), /launchd/); for (const d of fromJobs) assert.match(kept.get(d) || '', /launchd/, d);
+    assert.equal(kept.get(linked), 'git does not ignore it', 'judged as the build of the checkout that links to it');
+    target('scratch', 'again', 'target'); target('home-target'); target('code', 'again-target'); f.put(at('.git', 'HEAD'));
+    assert.deepEqual(real.buildOutputs().filter((x) => x.standalone), [], 'with home itself a checkout, each of them is inside one');
+  } finally { f.done(); }
 });
 
 test('dead-PID .seeding- and .gone- temp dirs under ~/.cache/tandem-engine-target are reclaimed even in safe mode; live-PID, open and normal wt-* stay', async () => {
@@ -1446,19 +1877,19 @@ test('scheduling: a pass between hourly ones only checks free space; the retenti
   let now = NOW; d.now = () => now;
   let r = await pass({}, d);
   assert.equal(r.action, 'ok');
-  assert.deepEqual(calls, { rows: 1, compress: 1, gh: 1, quiet: 1 }, 'the first pass does the retention');
+  assert.deepEqual(calls, { rows: 2, compress: 1, gh: 1, quiet: 1 }, 'the first pass does the retention, and reads the rows again before a removal');
   assert.equal(log.state.retentionAt, NOW);
   now = NOW + 10 * 60000;
   r = await pass({}, d);
   assert.equal(r.action, 'ok');
-  assert.deepEqual(calls, { rows: 1, compress: 1, gh: 1, quiet: 1 }, 'ten minutes later it walks nothing');
+  assert.deepEqual(calls, { rows: 2, compress: 1, gh: 1, quiet: 1 }, 'ten minutes later it walks nothing');
   assert.deepEqual(Object.keys(r.phases), [], 'and has no slow phase');
   now = NOW + 61 * 60000;
   await pass({}, d);
-  assert.deepEqual(calls, { rows: 2, compress: 2, gh: 2, quiet: 2 }, 'an hour on it does the retention again');
+  assert.deepEqual(calls, { rows: 4, compress: 2, gh: 2, quiet: 2 }, 'an hour on it does the retention again');
   assert.ok(log.state.retentionAt === NOW + 61 * 60000);
   await pass({ force: true }, d);
-  assert.equal(calls.rows, 3, 'a forced pass always does it');
+  assert.equal(calls.rows, 6, 'a forced pass always does it');
 });
 
 test('scheduling: under the floor the reclaiming stages run before the retention, and a pass records its phases', async () => {
@@ -1670,6 +2101,20 @@ const withLane = (f, real, root) => {
   f.d.remove = (p) => { fs.rmSync(p, { recursive: true, force: true }); f.log.cache.push(p); };
   return root;
 };
+
+test('the shared Rust build folder is trimmed in every pass, resting and safe mode included, and a failure stops nothing', async () => {
+  const asked = [], shared = (o) => { asked.push(o); return { dir: '/pool', removed: 3, bytes: 5 * GIB, kept: 2, busy: 1 }; };
+  for (const [over, opts] of [[{ freeGib: 900 }, {}], [{ freeGib: 60 }, { t: { safeMode: true } }], [{ freeGib: 60 }, { dry_run: true }]]) {
+    const { d } = fake(over), said = [];
+    const r = await pass(opts, { ...d, trimSharedBuilds: shared }, (m) => said.push(m));
+    assert.ok(said.some((m) => /3 build\(s\) nobody used lately from the shared Rust build folder \/pool: 5\.0 GiB/.test(m)), said.join('\n'));
+    assert.equal(r.keeps['shared builds']['in use, or whether it is could not be checked'], 2);
+  }
+  assert.deepEqual(asked.map((o) => [o.quiet, o.publishedQuiet, o.dry]), [[2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, false], [2 * 3600000, 168 * 3600000, true]]);
+  const { d } = fake({ freeGib: 900 }), said = [];
+  const r = await pass({}, { ...d, trimSharedBuilds: () => { throw new Error('EIO'); } }, (m) => said.push(m));
+  assert.equal(r.action, 'ok'); assert.ok(said.some((m) => /could not trim the shared Rust build folder: EIO/.test(m)));
+});
 
 test('lane build output: a stopped run\'s nested engine/target goes near the floor, and is kept when space is plentiful', async () => {
   const { home, work, real } = await lanePool();
@@ -2212,7 +2657,7 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
     agency: [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }], openFiles: ['/l/a/open.log'],
   });
   d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }, { path: '/l/a/open.log', size: GIB }];
-  d.gzipLog = (f) => { if (f === '/l/a/open.log') throw new Error('a process has it open'); log.gz.push(f); return GIB; };
+  d.gzipLogs = (files) => new Map(files.map((f) => (f === '/l/a/open.log' ? [f, { error: 'a process has it open' }] : (log.gz.push(f), [f, { saved: GIB }]))));
   d.junk = () => ['/code/junk'];
   d.openFresh = (x) => x === '/l/a/open.log';
   d.laneBuildOutputs = () => [{ dir: '/lane/engine/target', runDir: '/lane', alive: false }];
@@ -2230,24 +2675,187 @@ test('safeMode leaves session files, scratch, loose work, worktrees, clones, lan
 test('the Agency log stage takes the biggest logs first and ends at its own budget', async () => {
   const { d, log } = fake({});
   d.agencyLogs = () => [{ path: '/l/small.log', size: 1 }, { path: '/l/big.log', size: GIB }, { path: '/l/mid.log', size: 5 }];
-  d.gzipLog = (f) => { log.gz.push(f); return 1; };
-  await pass({ force: true, t: { safeMode: true } }, d);
-  assert.deepEqual(log.gz.filter((x) => x.startsWith('/l/')), ['/l/big.log', '/l/mid.log', '/l/small.log']);
-  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLog = (f) => { g.log.gz.push(f); return 1; };
+  const batches = [], gzipLogs = (files) => { batches.push(files); return new Map(files.map((f) => [f, { saved: 1 }])); };
+  d.gzipLogs = gzipLogs;
+  await pass({ force: true, t: { safeMode: true, agencyLogBatch: 2 } }, d);
+  assert.deepEqual(batches, [['/l/big.log', '/l/mid.log'], ['/l/small.log']]);
+  batches.length = 0;
+  const g = fake({}); g.d.agencyLogs = d.agencyLogs; g.d.gzipLogs = gzipLogs;
   await pass({ force: true, t: { safeMode: true, agencyLogBudget: -1 } }, g.d);
-  assert.deepEqual(g.log.gz.filter((x) => x.startsWith('/l/')), [], 'a spent budget leaves the rest for the next pass');
+  assert.deepEqual(batches, [], 'a spent budget leaves the rest for the next pass');
 });
 
-test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
+// Quiet logs in a made-up home, biggest first, and the paths each lsof was asked about.
+function quietLogs(count, { openAmong = realOpenAmong, ...more } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-logs-')), dir = path.join(home, '.local/agency/logs/session_1'), asked = [];
+  fs.mkdirSync(dir, { recursive: true });
+  const old = new Date(NOW - 3 * DAY);
+  const files = Array.from({ length: count }, (_, i) => {
+    const f = path.join(dir, `${String(i).padStart(3, '0')}.log`);
+    fs.writeFileSync(f, `line ${i}\n`.repeat(2000)); fs.utimesSync(f, old, old);
+    return f;
+  });
+  const deps = realDiskDeps({ home, openFresh: () => { throw new Error('one lsof per log'); }, openAmong: (list) => { asked.push(list); return openAmong(list, asked.length); }, ...more });
+  return { dir, files, asked, deps, names: () => fs.readdirSync(dir).sort(), done: () => fs.rmSync(home, { recursive: true }) };
+}
+
+test('Agency logs: a pass over many quiet logs runs lsof a handful of times, and a log opened while its batch is compressed is kept', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, async () => {
+  let fd = null, reads = 0;
+  const q = quietLogs(120);
+  const gzipLogs = (files, o) => q.deps.gzipLogs(files, { ...o, stop: () => { if (++reads === 60) fd = fs.openSync(q.files[7], 'r'); return o.stop(); } });
+  try {
+    const { d } = fake({});
+    Object.assign(d, { agencyLogs: q.deps.agencyLogs, gzipLogs, tidyLogs: q.deps.tidyLogs });
+    await pass({ force: true, t: { safeMode: true } }, d);
+    assert.ok(q.asked.length <= 4, `${q.asked.length} runs of lsof for 120 logs`);
+    assert.deepEqual(q.names(), q.files.map((f, i) => path.basename(f) + (i === 7 ? '' : '.gz')), 'only the opened log is as it was, with no copy beside it');
+  } finally { if (fd !== null) fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: a log that is open at the start is not compressed, and realOpenAmong knows it by another name', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(3), other = path.join(path.dirname(q.dir), 'other-name');
+  fs.linkSync(q.files[1], other);
+  const fd = fs.openSync(other, 'r');
+  try {
+    const r = q.deps.gzipLogs(q.files);
+    assert.match(r.get(q.files[1]).error, /open/);
+    assert.deepEqual(q.names(), ['000.log.gz', '001.log', '002.log.gz']);
+    assert.equal(realOpenAmong([q.files[1], path.join(q.dir, 'gone.log')]), null, 'a list lsof could not read whole gives no answer');
+  } finally { fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: when lsof gives no answer before the swap, every log of the batch stays and no copy is left', () => {
+  const q = quietLogs(3, { openAmong: (list, n) => (n === 1 ? () => false : null) });
+  const r = q.deps.gzipLogs(q.files);
+  assert.ok(q.files.every((f) => r.get(f).waiting && r.get(f).unanswered));
+  assert.deepEqual(q.names(), ['000.log', '001.log', '002.log']);
+  q.done();
+});
+
+test('Agency logs: what was compressed when time ran out is swapped in, and the rest waits', () => {
+  const q = quietLogs(3, { openAmong: () => () => false });
+  let asked = 0;
+  const r = q.deps.gzipLogs(q.files, { stop: () => ++asked > 2 });
+  assert.deepEqual(q.files.map((f) => Boolean(r.get(f).waiting)), [false, false, true]);
+  assert.deepEqual(q.names(), ['000.log.gz', '001.log.gz', '002.log']);
+  q.done();
+});
+
+test('Agency logs: a dry run asks lsof once and changes nothing', () => {
+  const q = quietLogs(3, { openAmong: () => (f) => f.endsWith('001.log') });
+  const r = q.deps.gzipLogs(q.files, { dry: true });
+  assert.deepEqual(q.files.map((f) => Boolean(r.get(f).error)), [false, true, false]);
+  assert.equal(q.asked.length, 1);
+  assert.deepEqual(q.names(), ['000.log', '001.log', '002.log']);
+  q.done();
+});
+
+test('Agency logs: a log opened just before its swap keeps what is written to it afterwards', { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(4), rename = fs.renameSync;
+  let fd = null;
+  fs.renameSync = (from, to) => { if (from === q.files[2]) fd = fs.openSync(from, 'a'); return rename(from, to); };
+  syncBuiltinESMExports();
+  try {
+    assert.match(q.deps.gzipLogs(q.files).get(q.files[2]).error, /open/);
+    fs.writeSync(fd, 'late line\n');
+    assert.match(fs.readFileSync(q.files[2], 'utf8'), /late line/);
+    assert.deepEqual(q.names(), ['000.log.gz', '001.log.gz', '002.log', '003.log.gz']);
+  } finally { fs.renameSync = rename; syncBuiltinESMExports(); if (fd !== null) fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: a log rewritten during the swap by someone who has left again, or replaced by a new one, loses nothing', () => {
+  const q = quietLogs(2, { openAmong: (list, n) => {
+    if (n === 2) { fs.appendFileSync(list[0], 'late line\n'); fs.appendFileSync(list[1], 'late line\n'); fs.writeFileSync(q.files[1], 'new log\n'); }
+    return () => false;
+  } });
+  q.deps.gzipLogs(q.files);
+  assert.match(fs.readFileSync(q.files[0], 'utf8'), /line 0\n[^]*late line/);
+  assert.equal(fs.readFileSync(q.files[1], 'utf8'), 'new log\n');
+  assert.equal(q.names().length, 3);
+  assert.match(fs.readFileSync(path.join(q.dir, q.names()[1]), 'utf8'), /line 1\n[^]*late line/);
+  q.done();
+});
+
+for (const [when, n] of [['read', 1], ['swapped', 2]]) test(`Agency logs: one deleted as lsof starts, before the batch is ${when}, affects only itself`, { skip: !path.isAbsolute(LSOF) && 'needs lsof' }, () => {
+  const q = quietLogs(5, { openAmong: (list, asked) => { if (asked === n) fs.unlinkSync(list[1]); return realOpenAmong(list); } });
+  const fd = fs.openSync(q.files[3], 'r');
+  try {
+    const r = q.deps.gzipLogs(q.files);
+    assert.ok(![...r.values()].some((x) => x.waiting));
+    for (const i of [0, 2, 4]) assert.ok(r.get(q.files[i]).saved > 0 && fs.existsSync(`${q.files[i]}.gz`));
+    assert.ok(fs.existsSync(q.files[3]) && !fs.existsSync(`${q.files[3]}.gz`));
+    assert.equal(q.asked.length, 3);
+  } finally { fs.closeSync(fd); q.done(); }
+});
+
+test('Agency logs: on a nearly full disk the copies never take the last of it, and every log that fits is still compressed', () => {
+  const MIB = 1048576, sizeOf = (f) => fs.statSync(path.join(q.dir, f)).size;
+  let disk = 0, least = Infinity;
+  const q = quietLogs(6, { openAmong: () => () => false, freeBytes: () => { const free = disk - q.names().reduce((n, f) => n + sizeOf(f), 0); least = Math.min(least, free); return free; } });
+  const old = new Date(NOW - 3 * DAY);
+  for (const [i, f] of q.files.entries()) { fs.writeFileSync(f, randomBytes(i === 5 ? 6 * MIB : MIB)); fs.utimesSync(f, old, old); }
+  disk = 11 * MIB + 5 * MIB; // 5 MiB free, for five copies of 1 MiB that must not all wait there together, and one of 6 MiB
+  const r = q.deps.gzipLogs(q.files);
+  assert.match(r.get(q.files[5]).error, /no room/);
+  assert.deepEqual(q.names(), [0, 1, 2, 3, 4].map((i) => `00${i}.log.gz`).concat('005.log'));
+  assert.ok(least >= MIB / 2, `${least} bytes were left at the worst moment`);
+  assert.ok(q.asked.length < 6);
+  q.done();
+});
+
+test('Agency logs: a pass killed at any step, twice, leaves nothing the next one does not put right', () => {
+  const text = (dir) => fs.readdirSync(dir).map((f) => zlib.gunzipSync(fs.readFileSync(path.join(dir, f))).toString());
+  // The logs of `home`, tidied and compressed by a process that is killed as it starts its nth change to a file.
+  const passKilledAt = (home, n) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import { realDiskDeps } from ${JSON.stringify(new URL('../src/disk-prune.mjs', import.meta.url).href)};
+    let left = ${n};
+    for (const op of ['writeFileSync', 'utimesSync', 'renameSync', 'linkSync', 'unlinkSync']) { const real = fs[op]; fs[op] = (...a) => { if (!--left) process.kill(process.pid, 'SIGKILL'); return real(...a); }; }
+    const d = realDiskDeps({ home: ${JSON.stringify(home)}, openAmong: () => () => false });
+    d.tidyLogs(Date.now() - 3600000); d.gzipLogs(d.agencyLogs(Date.now()).map((f) => f.path));
+  `], { encoding: 'utf8' });
+  let steps = 0;
+  for (let first = 1, killed = true; killed; first++) for (const second of [1, 2, 3, 4, 5]) {
+    const q = quietLogs(1), home = path.resolve(q.dir, '../../../..'), was = fs.readFileSync(q.files[0], 'utf8');
+    const r = passKilledAt(home, first);
+    killed = r.signal === 'SIGKILL';
+    if (killed) { steps = first; passKilledAt(home, second); } else assert.equal(r.status, 0, r.stderr);
+    passKilledAt(home, 0);
+    assert.deepEqual(q.names(), ['000.log.gz'], `killed at ${first}, then at ${second}`);
+    assert.deepEqual(text(q.dir), [was]);
+    q.done();
+    if (!killed) break;
+  }
+  assert.ok(steps >= 6, `${steps} steps`);
+});
+
+test('Agency logs: a log left aside goes back while it is still written to, and a .gz with other text stays', () => {
+  const q = quietLogs(2), [a, b] = q.files, dead = spawnSync(process.execPath, ['-e', '']).pid;
+  const mine = `${b}.${Date.now()}-${process.pid}.aside`;
+  fs.renameSync(a, `${a}.${Date.now()}-${dead}.aside`); fs.renameSync(b, mine);
+  fs.writeFileSync(`${a}.gz`, zlib.gzipSync('a newer log'));
+  fs.appendFileSync(`${q.dir}/${q.names()[0]}`, 'late line\n');
+  q.deps.tidyLogs(Date.now() - 3600000);
+  assert.ok(fs.existsSync(mine), 'a running pass keeps its own');
+  assert.equal(zlib.gunzipSync(fs.readFileSync(`${a}.gz`)).toString(), 'a newer log');
+  const back = q.names().filter((f) => /^000\..*\.log$/.test(f));
+  assert.equal(back.length, 1);
+  assert.match(fs.readFileSync(path.join(q.dir, back[0]), 'utf8'), /line 0\n[^]*late line/);
+  q.deps.tidyLogs(Date.now() + 1000);
+  assert.ok(fs.existsSync(b) && !fs.existsSync(mine), 'after an hour its number no longer protects it');
+  q.done();
+});
+
+test('Agency logs, on real files: only closed *.log one level down are gzipped, byte for byte, mode and mtime kept, and nothing else is touched', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-logs-'));
   const sd = path.join(h, '.local/agency/logs/session_1'); fs.mkdirSync(sd, { recursive: true });
   const old = new Date(NOW - 3 * DAY), f = path.join(sd, 'a.log');
   fs.writeFileSync(f, 'line\n'.repeat(5000), { mode: 0o640 }); fs.utimesSync(f, old, old);
   fs.writeFileSync(path.join(sd, 'new.log'), 'x'); fs.writeFileSync(path.join(sd, 'keep.txt'), 'y'); fs.utimesSync(path.join(sd, 'keep.txt'), old, old);
-  const d = realDiskDeps({ home: h, openFresh: () => false });
+  const d = realDiskDeps({ home: h, openAmong: () => () => false });
   const found = d.agencyLogs(NOW - DAY);
   assert.deepEqual(found.map((x) => x.path), [f]);
-  d.gzipLog(f);
+  d.gzipLogs([f]);
   assert.equal(fs.existsSync(f), false);
   assert.equal(fs.statSync(`${f}.gz`).mtimeMs, old.getTime());
   assert.equal(fs.statSync(`${f}.gz`).mode & 0o777, 0o640);
@@ -2255,39 +2863,28 @@ test('real agencyLogs/gzipLog: only closed *.log one level down are gzipped, byt
   fs.rmSync(h, { recursive: true });
 });
 
-test('safeMode fails closed when no fresh lsof is available, and gzipLog never overwrites a .gz or a log that changed', () => {
-  const { d, log } = fake({});
-  d.agencyLogs = () => [{ path: '/l/a/x.log', size: GIB }];
-  d.gzipLog = (f) => { if (!d.openFresh) throw new Error('no fresh scan'); log.gz.push(f); return GIB; };
-  return pass({ force: true, t: { safeMode: true } }, d).then(() => {
-    assert.deepEqual(log.gz, [], 'no openFresh: counted as open');
-    const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-gz-'));
-    const f = path.join(h, 'a.log'); fs.writeFileSync(f, 'data\n'.repeat(100));
-    fs.writeFileSync(`${f}.gz`, 'other');
-    const rd = realDiskDeps({ home: h, openFresh: () => false });
-    assert.throws(() => rd.gzipLog(f), /already exists/);
-    assert.equal(fs.readFileSync(`${f}.gz`, 'utf8'), 'other');
-    assert.ok(fs.existsSync(f));
-    fs.rmSync(h, { recursive: true });
-  });
+test('Agency logs: a .gz that is already there is never overwritten', () => {
+  const q = quietLogs(1, { openAmong: () => () => false }), gz = `${q.files[0]}.gz`;
+  fs.writeFileSync(gz, 'other');
+  assert.match(q.deps.gzipLogs(q.files).get(q.files[0]).error, /already exists/);
+  assert.equal(fs.readFileSync(gz, 'utf8'), 'other');
+  assert.deepEqual(q.names(), ['000.log', '000.log.gz']);
+  assert.equal(q.asked.length, 0, 'and lsof is not asked about it');
+  q.done();
 });
 
-test('safeMode leaves gh cache alone; realOpenFresh fails closed; gzipLog keeps a log that changed during the open scan', async () => {
+test('safeMode leaves gh cache alone; realOpenFresh fails closed; an Agency log is kept when it changed while its batch was compressed', async () => {
   const { d, log } = fake({ ghOld: [{ path: '/h/.cache/gh/00/x', size: GIB }] });
   await pass({ force: true, t: { safeMode: true } }, d);
   assert.ok(!log.cache.includes('/h/.cache/gh/00/x'));
   assert.equal(realOpenFresh('/definitely/not/there'), false, 'a gone path is not open');
-  const h = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-race-'));
-  const f = path.join(h, 'a.log'); fs.writeFileSync(f, 'data\n'.repeat(100));
-  let calls = 0;
-  const rd = realDiskDeps({ home: h, openFresh: () => { if (++calls === 2) fs.appendFileSync(f, 'late write\n'); return false; } });
-  assert.throws(() => rd.gzipLog(f), /changed while compressing/);
-  assert.ok(fs.existsSync(f) && !fs.existsSync(`${f}.gz`) && fs.readdirSync(h).length === 1, 'log kept, no gz, no temp left');
-  assert.match(fs.readFileSync(f, 'utf8'), /late write/);
-  const rd2 = realDiskDeps({ home: h, openFresh: () => true });
-  assert.throws(() => rd2.gzipLog(f), /open/);
-  assert.ok(fs.existsSync(f));
-  fs.rmSync(h, { recursive: true });
+  const q = quietLogs(2, { openAmong: () => () => false });
+  let reads = 0;
+  const r = q.deps.gzipLogs(q.files, { stop: () => { if (++reads === 2) fs.appendFileSync(q.files[0], 'late write\n'); return false; } });
+  assert.match(r.get(q.files[0]).error, /changed while compressing/);
+  assert.deepEqual(q.names(), ['000.log', '001.log.gz'], 'log kept, no gz, no temp left');
+  assert.match(fs.readFileSync(q.files[0], 'utf8'), /line 0\n[^]*late write/);
+  q.done();
 });
 
 test('realOpenFresh counts a path it cannot stat (permission denied) as open', { skip: process.getuid?.() === 0 }, () => {
@@ -2510,6 +3107,7 @@ test('the daily breakdown can measure a previously stalled cache when macOS hold
   const b = breakdown({ stalled: ['Caches/five'] }, DP.breakdownBudget);
   assert.equal(b.roots.caches, 14 * 1048576);
   assert.equal(b.stalled, undefined);
+  assert.equal(b.measurementReasons, undefined);
 });
 
 test('the daily row names missing cache sizes, keeps measured siblings and compares only complete totals', async (t) => {
@@ -2526,6 +3124,7 @@ test('the daily row names missing cache sizes, keeps measured siblings and compa
   await pass({ t: { growRow: 1 } }, f.d);
   assert.equal(rows[0].breakdown.why, 'daily');
   assert.deepEqual(rows[0].breakdown.stalled, ['Caches/five']);
+  assert.deepEqual(rows[0].breakdown.measurementReasons, [{ name: 'Caches/five', reason: 'unreadable' }]);
   assert.deepEqual(rows[0].breakdown.grew, []);
   const partial = f.log.state.breakdown;
   assert.equal(partial.roots.caches, 9 * 1048576);
@@ -2539,11 +3138,15 @@ test('the daily row names missing cache sizes, keeps measured siblings and compa
 test('a cache walk that times out within the remaining budget cannot report an empty cache', (t) => {
   const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (name, timeout) => {
     assert.ok(timeout > 0 && timeout <= 5000);
-    return { status: null, signal: 'SIGKILL', stdout: `0\t${name}\n` };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: `0\t${name}\n` };
   });
   const b = breakdown(undefined, 5000);
   assert.deepEqual(b.stalled, ['Caches/slow']);
   assert.deepEqual(b.unmeasured, ['caches']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
   assert.equal('caches' in b.roots, false);
 });
 
@@ -2554,24 +3157,92 @@ test('a cache the walk never reached keeps its full allowance next time', (t) =>
   });
   const skipped = breakdown(undefined, 0);
   assert.equal(skipped.stalled, undefined);
-  assert.ok(skipped.unmeasured.includes('caches'));
+  assert.deepEqual(skipped.unmeasured, ['Caches/late', 'caches']);
+  assert.deepEqual(skipped.measurementReasons, [
+    { name: 'Caches/late', reason: 'skipped' },
+    { name: 'caches', reason: 'skipped' },
+  ]);
   assert.equal(breakdown(skipped, DP.breakdownBudget).roots.caches, 1048576);
 });
 
-test('a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
-  const folders = ['code', 'Library/Caches/partial', '.copilot/session-state/abc'];
+test('a breakdown preserves each reason when a cache or session total has multiple failures', (t) => {
+  const folders = ['Library/Caches/a', 'Library/Caches/b', '.copilot/session-state/a', '.copilot/session-state/b'];
+  const breakdown = breakdownFixture(t, folders, (name) => {
+    if (name === 'a') return { status: 1, stdout: '' };
+    return { status: null, signal: 'SIGKILL', error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), stdout: '' };
+  });
+  const b = breakdown();
+  for (const name of ['sessions', 'caches']) {
+    assert.deepEqual(b.measurementReasons.filter((entry) => entry.name === name).map((entry) => entry.reason).sort(), ['timed_out', 'unreadable']);
+  }
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'caches']);
+});
+
+test('a du killed for an unknown reason or unable to start is not reported as a timeout or unreadable folder', (t) => {
+  const breakdown = breakdownFixture(t, ['Library/Caches/a', 'Library/Caches/b'], (name) => name === 'a'
+    ? { status: null, signal: 'SIGKILL', stdout: '' }
+    : { status: null, error: Object.assign(new Error('cannot start'), { code: 'ENOENT' }), stdout: null });
+  const b = breakdown();
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/a', reason: 'unknown' },
+    { name: 'Caches/b', reason: 'unknown' },
+    { name: 'caches', reason: 'unknown' },
+  ]);
+  assert.deepEqual(b.stalled, ['Caches/a', 'Caches/b']);
+  assert.deepEqual(b.unmeasured, ['caches']);
+});
+
+test('a real breakdown distinguishes a locked cache, a skipped walk and a fully read cache', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dp-locked-'));
+  const caches = path.join(home, 'Library', 'Caches'), locked = path.join(caches, 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.mkdirSync(path.join(caches, 'readable'));
+  fs.writeFileSync(path.join(locked, 'file'), 'x');
+  fs.writeFileSync(path.join(caches, 'readable', 'file'), 'x');
+  fs.chmodSync(locked, 0);
+  try {
+    const breakdown = realDiskDeps({ home, state: path.join(home, '.state') }).breakdown;
+    const skipped = breakdown(undefined, 0);
+    assert.deepEqual(skipped.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')).map((entry) => entry.reason), ['skipped', 'skipped']);
+    const measured = breakdown(undefined, DP.breakdownBudget);
+    assert.deepEqual(measured.measurementReasons.filter((entry) => entry.name.startsWith('Caches/')), [{ name: 'Caches/locked', reason: 'unreadable' }]);
+    assert.ok(measured.unmeasured.includes('Caches/locked'));
+    assert.ok(measured.roots.caches > 0);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('a subprocess actually cut off by the walk deadline is attributed to timeout', { skip: !fs.existsSync('/bin/sleep') }, (t) => {
+  const run = childProcess.spawnSync;
+  const breakdown = breakdownFixture(t, ['Library/Caches/slow'], (_name, timeout) =>
+    run('/bin/sleep', ['10'], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' }));
+  const b = breakdown(undefined, 3000);
+  assert.deepEqual(b.stalled, ['Caches/slow']);
+  assert.deepEqual(b.measurementReasons, [
+    { name: 'Caches/slow', reason: 'timed_out' },
+    { name: 'caches', reason: 'timed_out' },
+  ]);
+});
+
+test('a locked cache with a partial du total cannot shrink a folder, become a growth baseline or stick in the session index', (t) => {
+  const folders = ['code', 'Library/Caches/locked', '.copilot/session-state/abc'];
   let partial = true;
   const breakdown = breakdownFixture(t, folders, (name) => ({
     status: partial ? 1 : 0, stdout: `${partial ? 1024 : 5120}\t${name}\n`,
   }));
   const b = breakdown({ roots: { code: 5 * 1048576, caches: 5 * 1048576, sessions: 5 * 1048576 }, sessionSizes: { abc: 5 * 1048576 } });
-  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/partial']);
+  assert.deepEqual(b.unmeasured, ['sessions', 'code', 'Caches/locked']);
+  assert.ok(b.measurementReasons.some((entry) => entry.name === 'Caches/locked' && entry.reason === 'unreadable'));
   assert.equal(b.stalled, undefined);
   assert.equal(b.roots.caches, 1048576);
   assert.ok(b.top.every((x) => x.grew === 0));
   partial = false;
   const next = breakdown(b);
   assert.equal(next.sessionSizes.abc, 5 * 1048576);
+  assert.equal(next.measurementReasons, undefined);
   assert.ok(next.top.every((x) => x.grew === 0));
 });
 
@@ -2902,7 +3573,7 @@ test('build-sweep reports allocated Colima data without counting it as freed, ev
   assert.equal(action, 'swept');
   assert.deepEqual(preview, { ...row, action: 'preview' });
   assert.deepEqual(rows, [row]);
-  assert.deepEqual(writes.map((w) => w.at), [NOW]);
+  assert.deepEqual(writes.map((w) => w.at).filter(Boolean), [NOW]); assert.equal(writes.at(-1).at, NOW);
   assert.deepEqual(probes, [`${dir}/datadisk`, `${dir}/datadisk`]);
   assert.doesNotMatch(JSON.stringify([rows, lines]), /private-test|fixture/);
 });
@@ -2964,7 +3635,7 @@ test('build-sweep records retained space with its own installed job and no clean
   assert.deepEqual(probes, [`${dir}/datadisk`]);
   assert.equal(rows[0].freed, 0);
   assert.deepEqual(rows[0].removed, []);
-  assert.deepEqual(writes.map((w) => w.at), [NOW]);
+  assert.deepEqual(writes.map((w) => w.at).filter(Boolean), [NOW]); assert.equal(writes.at(-1).at, NOW);
   assert.doesNotMatch(JSON.stringify(rows), /private-test|plist|fixture/);
 });
 
@@ -2996,7 +3667,7 @@ test('build-sweep keeps previous cleanup and its log when a Colima probe is deni
   };
   const r = await buildSweep({ if_due: true }, d, (s) => lines.push(s));
   assert.deepEqual(removed, [cache]);
-  assert.deepEqual(writes.map((w) => w.at), [NOW]);
+  assert.deepEqual(writes.map((w) => w.at).filter(Boolean), [NOW]); assert.equal(writes.at(-1).at, NOW);
   assert.equal(rows[0].freed, GIB);
   assert.deepEqual(rows[0].colima, { retained_disks: 0, allocated_bytes: 0, incomplete: true });
   assert.doesNotMatch(JSON.stringify([r, lines, rows]), /private-test/);
@@ -3200,7 +3871,7 @@ test('a linked build stays while a command names the link, and one directly unde
   try {
     const { sweepBuildOutput } = await import('../src/disk-prune.mjs');
     const polled = f.linked('polled'), loose = f.checkout('loose'), dir = path.join(f.home, 'code', 'loose-target');
-    f.put(path.join(dir, 'CACHEDIR.TAG')); f.age(dir); f.link(loose, dir);
+    f.put(path.join(dir, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(dir, '.rustc_info.json'), '{}'); f.age(dir); f.link(loose, dir);
     f.newest();
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const taken = (safeMode) => sweepBuildOutput({ t: { ...DP, safeMode, folderOnly: true }, deps: { ...real, buildCommands: () => [], sessionScratch: null, size: () => GIB }, dry: true, out: () => {}, keep: () => {}, isOpen: () => false }).removed.map((x) => x.dir).sort();
@@ -3241,7 +3912,7 @@ test('when the search for links is cut short, every linked build stays; a checko
     assert.deepEqual(keeps({}), [['wt-gone', undefined], ['wt-idle', undefined]]);
     const why = 'the search for other links to it ran out of time';
     assert.deepEqual(keeps({ partial: true }), [['wt-gone', why], ['wt-idle', why]]);
-    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'));
+    const loose = path.join(f.home, 'code', 'loose-target'); f.put(path.join(loose, 'CACHEDIR.TAG'), CARGO_TAG); f.put(path.join(loose, '.rustc_info.json'), '{}');
     for (const n of ['sharer-a', 'sharer-b']) f.link(f.checkout(n), loose);
     const real = realDiskDeps({ home: f.home, state: path.join(f.home, 'st'), repoRoots: [path.join(f.home, 'Projects')], laneRoots: [], sharedTmp: path.join(f.home, 'tmp') });
     const keepOf = (o) => real.buildOutputs(o).find((x) => x.dir === loose).keep;
