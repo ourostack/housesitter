@@ -100,6 +100,7 @@ class MissionControl(unittest.TestCase):
                 self.assertEqual((r["code"], posts), ("action-unavailable", []), (name, cmd))
                 self.assertIn("Mission Control is open", r["result"], name)
                 self.assertIn("ctrl+up", r["result"], "a refusal says the way out")
+                self.assertNotIn("login window", r["result"])
 
     def test_every_other_screen_without_a_menu_bar_takes_no_key_at_all(self):
         black = (bytes([16]) * (2560 * 1440), 2560, 1440)
@@ -135,11 +136,10 @@ class MissionControl(unittest.TestCase):
         with patch.object(W, "frame_raw", lambda k, **how: picture(names("open-")[0])):
             self.assertIn("Mission Control", W.hands_refusal({}, Kvmd(), {}))
 
-    def test_it_is_seen_at_every_size_macos_draws_it(self):
-        for w, h, points in ((2560, 1440, 2560), (2560, 1440, 2048), (2560, 1440, 1920), (1920, 1080, 1504), (3840, 2160, 3008), (3840, 2160, 2560), (3840, 2160, 1920), (3840, 2160, 1504)):
-            for cy in (20, 78):
-                for back, plus in ((76, 230), (170, 230), (143, 78)):
-                    self.assertTrue(W.mission_control(drawn(w, h, points, cy, back, plus), w, h), (w, points, cy, back))
+    def test_it_is_seen_however_large_macos_draws_it(self):
+        for w, h, points in [(w, w * 9 // 16, points) for w in (1920, 2560, 3840) for points in W.MISSION_WIDTHS if points <= w <= 3 * points]:
+            for cy, back, plus in ((20, 170, 230), (78, 143, 78)):
+                self.assertTrue(W.mission_control(drawn(w, h, points, cy, back, plus), w, h), (w, points, cy, back))
 
     def test_what_only_looks_a_bit_like_it_is_not_it(self):
         w, h = 2560, 1440

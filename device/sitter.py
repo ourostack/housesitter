@@ -2965,13 +2965,13 @@ MISSION_PLUS_X, MISSION_PLUS_Y = 26, (20, 78)
 MISSION_APART = 16  # grey levels between the plus and what is around it: 37 or more where it shows, even in a poor picture
 MISSION_KEYS = ["ControlLeft", "ArrowUp"]
 # How many points wide macOS may take the screen to be, whatever its pixels (System Settings > Displays).
-MISSION_WIDTHS = (1024, 1280, 1344, 1440, 1504, 1600, 1680, 1920, 2048, 2304, 2560, 3008, 3200, 3360, 3840)
+MISSION_WIDTHS = (960, 1024, 1152, 1280, 1344, 1440, 1504, 1536, 1600, 1680, 1728, 1800, 1920, 2048, 2304, 2400, 2560, 2880, 3008, 3200, 3360, 3840)
 
 
 def mission_control(y, w, h):
     """Is Mission Control open on this picture? Only by that plus, in its place: every pixel looked at on its arms is brighter
     than every one around it, or every one is darker, and what is around it is plain. Where the KVM's video has lost it
-    (grey on grey, over a black wallpaper in light mode), the answer is no."""
+    (grey on grey, over a black wallpaper in light mode), the answer is no. An app that draws the same plus there passes too."""
     if len(y) < w * h:
         return False
     for s in [w / points for points in MISSION_WIDTHS if points <= w <= 3 * points]:
@@ -4166,17 +4166,27 @@ GUARD = {"reads": 3, "gap_sec": 65}
 
 
 def screen_read(cfg, kvmd):
-    """(what the screen reads as, a fingerprint of the menu-bar clock) from one fresh look, with OCR or without."""
+    """(what the screen reads as, a fingerprint of the menu-bar clock) from one fresh look, with OCR or without. Mission
+    Control is told by its picture either way."""
     try:
         kind = classify_screen(ocr_text(kvmd), cfg.get("user_names") or ())
         box = cfg.get("clock_box", [1500, 0, 1920, 32])
-        return kind, re.sub(r"\s+", " ", str(ocr_text(kvmd, box))).strip() if kind == "desktop" else None
+        clock = re.sub(r"\s+", " ", str(ocr_text(kvmd, box))).strip() if kind == "desktop" else None
     except Exception:  # noqa: BLE001
-        pass
+        kind = None
+    if kind == "unknown":
+        try:
+            return "Mission Control" if mission_control(*frame_raw(kvmd, nudge=False)) else kind, None
+        except Exception:  # noqa: BLE001
+            return kind, None
+    if kind:
+        return kind, clock
     raw = frame_raw(kvmd)
     if not raw:
         return "unknown", None
     k = classify_frame(frame_features(*raw))
+    if k == "prompt_like" and mission_control(*raw):
+        return "Mission Control", None
     return {"desktop": "desktop", "black": "blank"}.get(k, "unknown"), clock_sig(*raw) if k == "desktop" else None
 
 
@@ -4635,12 +4645,9 @@ def hands_refusal(cfg, kvmd, st, via="ssh", escape=False, keys=()):
         kind = screen_read(cfg, kvmd)[0]
     except Exception:  # noqa: BLE001
         kind = "unknown"
+    if kind == "Mission Control":
+        return None if list(keys) == MISSION_KEYS else "Mission Control is open; the only key an agent can press there is ctrl+up, which closes it. Then try again"
     if kind != "desktop":
-        try:
-            if mission_control(*frame_raw(kvmd, nudge=False)):
-                return None if list(keys) == MISSION_KEYS else "Mission Control is open; the only key an agent can press there is ctrl+up, which closes it. Then try again"
-        except Exception:  # noqa: BLE001
-            pass
         return "the KVM's picture reads as %s right now, not a desktop with its menu bar; agents type only on a desktop (a full-screen app: show its menu bar first)" % kind
     return None
 
@@ -5615,7 +5622,7 @@ def handle_op(cmd, cfg, kvmd, power, log, now, st, via="ssh", expired=None, dead
         escape = op == "key" and "Escape" in names
         why = hands_refusal(cfg, kvmd, st, via, escape=escape, keys=names if op == "key" else ())
         if why:
-            if escape:
+            if escape and not why.startswith("Mission Control"):
                 why += ". And never Escape there: at a login window it switches to the list of users, where no password field has focus (2026-11-08)"
             return {"ok": False, "code": "action-unavailable", "result": why}
         # Reading the screen can block long enough for a request to expire.
