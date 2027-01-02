@@ -118,7 +118,7 @@ def app_fault(run=subprocess.run):
     except (OSError, ValueError, AttributeError):
         owner = None
     if not owner:
-        return "the app lets nobody write, because %s/config.json names no owner. `housesitter adopt` sets one" % home
+        return "the app lets nobody write, because no owner can be read from %s/config.json. `housesitter adopt`, on a Mac signed in to the owner's Tailscale, sets one" % home
     # The init script that starts this may have a shorter PATH than the sitter's (device/S99housesitter).
     path = dict(os.environ, PATH=os.environ.get("PATH", "") + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 

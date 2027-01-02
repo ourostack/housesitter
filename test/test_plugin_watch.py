@@ -583,7 +583,7 @@ class TheApp(PluginCase):
 
     def test_an_app_that_lets_nobody_write_does_not_work(self):
         os.remove(self.owned)
-        self.assertIn("names no owner", self.told()["why"])
+        self.assertIn("no owner can be read", self.told()["why"])
 
     def test_one_bad_look_is_not_told(self):
         self.assertEqual(self.told(), {"works": True})
