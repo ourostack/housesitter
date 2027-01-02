@@ -7,7 +7,7 @@ on:
     inputs:
       sha: { description: "The commit that went out (default main's newest)", type: string }
 permissions: {}
-concurrency: pages
+concurrency: pages-${{ github.ref }} # so a branch's run never takes the place of a build's that waits
 jobs:
   pages:
     permissions: { contents: read, issues: write, actions: read }
@@ -22,3 +22,8 @@ jobs:
       phones: '["iPhone 17"]'
       prepare: cd app && xcodegen -q
       before-tests: nohup python3 scripts/page-sample.py 4173 > /dev/null 2>&1 &
+      # All that the reader of the pages' words is told, a model that has never seen the app (ouro-ui-apple#744).
+      purpose: an app that shows how your Macs at home are doing, and lets you see and control one from your phone
+      reader: somebody with a few Macs at home, who has this app on their iPhone
+    secrets:
+      COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}

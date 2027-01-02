@@ -3,13 +3,16 @@
 import './setup.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acted, holdDisabled, renderHold, WONT_STOP_MS } from '../src/hold.mjs';
 import { judgeAgent, parseAgent } from '../src/agent-health.mjs';
+import { heldOn } from '../src/memory-box-kvm.mjs';
+import { WATCH } from '../src/memory.mjs';
 
 const UID = 501;
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'housesitter.mjs');
@@ -86,7 +89,8 @@ function cli(args, launchd, { label = timer, labels = [label], stopOnSignal = fa
       assert.equal(pid, 77);
       launchd.jobs[${JSON.stringify(label)}] = ${JSON.stringify(`${stopped}\n${scheduled}`)};
     };
-    childProcess.spawnSync = (${fakeLaunchctl})(launchd).run;
+    const real = childProcess.spawnSync, fake = (${fakeLaunchctl})(launchd).run;
+    childProcess.spawnSync = (file, ...rest) => (file === '/usr/bin/pgrep' ? real : fake)(file, ...rest); // it only reads
     syncBuiltinESMExports();
   `;
   return spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(loader)}`, BIN, 'hold', ...args],
@@ -108,6 +112,42 @@ test('quiet hold reports a verified stopped Apple job and deploy sees a successf
   assert.equal(parsed.rows[0].unloaded, false);
   const health = judgeAgent({ label: 'bot.ouro.housesitter.hold', a: parseAgent(`\tstate = not running\n\truns = 1\n\tlast exit code = ${result.status}\n`) });
   assert.equal(health.state, 'ok');
+});
+
+test("the memory job stays loaded until its press through the KVM is over", () => {
+  const launchd = { disabledList: {}, jobs: { [WATCH]: stopped } }, hold = () => cli(['--quiet'], launchd, { label: WATCH });
+  const press = heldOn().write({ at: 1, downs: 1 });
+  const waits = hold();
+  assert.equal(waits.status, 0, waits.stderr);
+  assert.match(waits.stdout, /memory: left on for now, because its press through the KVM is not over/);
+  assert.doesNotMatch(waits.stdout, /unload it/);
+  heldOn().clear(press);
+  assert.match(hold().stdout, /memory: .*unload it/);
+});
+
+test('an attempt of the memory job that has not pressed yet keeps it loaded too, and one of another process does not', async () => {
+  const program = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hs-hold-')), 'memory-box-kvm.mjs');
+  fs.writeFileSync(program, "console.log('runs'); setTimeout(() => {}, 60000);");
+  const attempt = spawn(process.execPath, [program, 'studio', '7'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await once(attempt.stdout, 'data');
+    const hold = (pid) => cli(['--quiet'], { disabledList: {}, jobs: { [WATCH]: running(pid) } }, { label: WATCH }).stdout;
+    assert.match(hold(process.pid), /left on for now, because its press through the KVM is not over/);
+    assert.match(hold(attempt.pid), /unload it/);
+  } finally { attempt.kill(); }
+});
+
+test('a memory job that is not loaded is disabled at once, whatever press is on file, and one that cannot be looked at is an error', () => {
+  const wait = () => 'it still lets go';
+  const fake = fakeLaunchctl({ disabledList: {}, jobs: {} }), hold = () => holdDisabled([WATCH], { wait, uid: UID, run: fake.run });
+  const [first, second] = [hold(), hold()];
+  assert.deepEqual([first[0].disabled_again, second[0].disabled_again], [true, false]);
+  assert.doesNotMatch(renderHold(first) + renderHold(second), /left on|lets go/);
+  const loaded = fakeLaunchctl({ disabledList: {}, jobs: {}, userJobs: { [WATCH]: running(77) } });
+  assert.equal(holdDisabled([WATCH], { wait, uid: UID, run: loaded.run })[0].waits, 'it still lets go');
+  const unread = fakeLaunchctl({ disabledList: {}, jobs: { [WATCH]: stopped }, printError: { status: 1, stderr: 'no answer' } });
+  assert.match(holdDisabled([WATCH], { wait, uid: UID, run: unread.run })[0].error, /no answer/);
+  assert.ok(!unread.calls.some((c) => c.startsWith('bootout')));
 });
 
 test('a refused Apple job must be seen stopped, and stay disabled', () => {

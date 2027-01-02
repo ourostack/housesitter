@@ -6,7 +6,7 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import { fakeWorld } from '../../src/fake.mjs';
 import { connect as connectKvm } from '../../src/kvmd.mjs';
-export { summarise, httpsRequest, withWarm } from '../../src/kvmd.mjs';
+export * from '../../src/kvmd.mjs';
 
 const world = fakeWorld({ adminPassword: 'fixture' });
 export const connect = (options) => connectKvm({ ...options, password: () => 'fixture', request: world.request });

@@ -1,9 +1,10 @@
 name: Prompts
-# A real keychain prompt on a Mac nobody uses: it stays while its program runs and closes once that has ended. Then paused stand-in apps, and macOS's own memory box.
+# A real keychain prompt on a Mac nobody uses: it stays while its program runs and closes once that has ended. Then made-up boxes, which
+# whoever gets the notice closes or leaves without a KVM. Then paused stand-in apps, and macOS's own memory box.
 on:
   push:
     branches: [main]
-    paths: &paths [src/prompts.mjs, test/prompts.test.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, src/push-line.mjs, src/push_line.py, test/push-line.test.mjs, .github/workflows/prompts.yml]
+    paths: &paths [src/prompts.mjs, src/prompt-delivery.mjs, src/prompt-job.mjs, test/prompts.test.mjs, test/prompt-delivery.test.mjs, test/no-kvm-prompt.test.mjs, test/fixtures/no-kvm-recipient.mjs, src/memory.mjs, test/memory.test.mjs, src/memory-box-kvm.mjs, test/memory-box-kvm.test.mjs, src/memory-marks.mjs, src/root-job.mjs, test/memory-marks.test.mjs, src/push-line.mjs, src/push_line.py, test/push-line.test.mjs, .github/workflows/prompts.yml]
   pull_request:
     paths: *paths
 permissions:
@@ -14,14 +15,23 @@ concurrency:
 jobs:
   mac:
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm install --omit=dev --no-audit --no-fund
+      - name: Observe the disposable runner's real console login
+        run: node --test --test-reporter=spec --test-name-pattern='a disposable hosted Mac' test/prompt-delivery.test.mjs
+        env:
+          HOSTED_PROMPT_LOGIN: '1'
       - run: node --test --test-reporter=spec test/prompts.test.mjs
+        env:
+          REAL_PROMPT: '1'
+      - name: Answer a made-up box from its notice alone, without a KVM
+        if: always()
+        run: node --test --test-reporter=spec test/no-kvm-prompt.test.mjs
         env:
           REAL_PROMPT: '1'
       - if: always()

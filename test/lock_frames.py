@@ -1,4 +1,5 @@
 """Synthetic lock widgets, never recordings or evidence of a real unlock."""
+import functools
 import math
 
 
@@ -25,16 +26,27 @@ FONT = {
 }
 
 
-def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=False, scale=1, placeholder=True, field_width=140,
-            hint_text="Touch ID or Enter Password", name=True):
-    w, h = 1000, 600
-    y = bytearray(w * h)
-    for row in range(h):
-        for col in range(w):
+W, H = 1000, 600
+
+
+@functools.lru_cache(maxsize=None)
+def backdrop(wallpaper):
+    """A wallpaper's pixels. Drawing one takes most of a picture's time, so each is drawn once (#2119)."""
+    y = bytearray(W * H)
+    for row in range(H):
+        for col in range(W):
             # Two unrelated, textured wallpapers. Their absolute luminances differ too.
             v = 65 + 50 * math.sin(col * 2.1) * math.cos(row * 1.7) if wallpaper == "grass" else (65 + 25 * math.sin(col / 55) + 15 * math.cos(row / 19)) if wallpaper == 0 else (
                 175 + 30 * math.sin((col + row) / 37) + 12 * math.cos(col / 9))
-            y[row * w + col] = int(v)
+            y[row * W + col] = int(v)
+    return bytes(y)
+
+
+def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=False, scale=1, placeholder=True, field_width=140,
+            hint_text="Touch ID or Enter Password", name=True, who="Aunt Pat", bar=None, bar_dx=0, bar_luma=240, other=None):
+    """`bar` is the user menu's name in a desktop's menu bar, and `other` the other person in that menu, open."""
+    w, h = W, H
+    y = bytearray(backdrop(wallpaper))
 
     def rect(x0, y0, x1, y1, value):
         for row in range(y0, y1):
@@ -57,13 +69,18 @@ def picture(wallpaper=0, dx=0, dy=0, field=True, hint=True, hint_dy=0, desktop=F
         if placeholder:
             text("Enter Password", 480 + dx, 519 + dy, 130)
     if name:
-        text("Aunt Pat", 500 + dx, 494 + dy)
+        text(who, 500 + dx, 494 + dy)
     if hint:
         text(hint_text, 500 + dx, 546 + dy + hint_dy)
     if desktop:
         for row in range(2, 38, 2):
             for col in range(0, 350, 4):
                 y[row * w + col] = 250 if col % 8 else 0
+    if bar:
+        text(bar, 850 + bar_dx, 14, bar_luma)
+    if other:
+        rect(780 + bar_dx, 44, 930 + bar_dx, 90, 205)
+        text(other, 850 + bar_dx, 62, 30)
     if scale == 1:
         return bytes(y), w, h
     out = bytearray()
