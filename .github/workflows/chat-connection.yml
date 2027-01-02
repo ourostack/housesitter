@@ -5,6 +5,8 @@ on:
     paths:
       - app/HousesitterKit/Sources/HousesitterKit/Talk.swift
       - app/HousesitterKit/Tests/HousesitterKitTests/TalkTests.swift
+      - app/UITests/AppUITests.swift
+      - scripts/page-sample.py
       - .github/workflows/chat-connection.yml
   workflow_dispatch:
 permissions:
@@ -16,4 +18,41 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Reproduce the first late read with fake time and KVMs
-        run: swift test --package-path app/HousesitterKit --filter TalkTests
+        run: swift test --package-path app/HousesitterKit --filter 'TalkTests|StrandsTests.aMessageLeavesASilentOneWhileYouAreGone'
+  screen:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the existing app project generator
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/install-xcodegen.sh" https://raw.githubusercontent.com/ourostack/ouro-ui-apple/c033da3a75dcb42bddb8e678777a69ac922a3212/scripts/install-xcodegen.sh
+          bash "$RUNNER_TEMP/install-xcodegen.sh" --prefix "$RUNNER_TEMP/xcodegen"
+      - name: Walk the real chat on a standard hosted iPhone simulator
+        working-directory: app
+        run: |
+          set -o pipefail
+          python3 ../scripts/page-sample.py 4173 > "$RUNNER_TEMP/sample.log" 2>&1 &
+          sample=$!
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          trap 'kill "$sample" 2>/dev/null || true; wait "$sample" 2>/dev/null || true; xcrun simctl shutdown "$phone" 2>/dev/null || true' EXIT
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:4173/api/macs >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4173/api/macs >/dev/null
+          xcodegen -q
+          xcodebuild test -project Housesitter.xcodeproj -scheme Housesitter -destination "id=$phone" \
+            -only-testing:HousesitterUITests/AppUITests/testAFirstLateFailedReadKeepsConnecting \
+            -resultBundlePath "$RUNNER_TEMP/chat.xcresult" 2>&1 | tee "$RUNNER_TEMP/chat.log"
+      - name: Save the real screen and surrounding context
+        if: always()
+        run: |
+          if test -d "$RUNNER_TEMP/chat.xcresult"; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/chat.xcresult" --output-path "$RUNNER_TEMP/chat-pictures"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat-connection-proof
+          path: |
+            ${{ runner.temp }}/chat.log
+            ${{ runner.temp }}/sample.log
+            ${{ runner.temp }}/chat-pictures

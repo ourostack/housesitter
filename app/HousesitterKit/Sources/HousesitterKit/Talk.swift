@@ -148,6 +148,7 @@ import Observation
     private var records: [URL: Record] = [:]
     /// Since when each KVM has been asked without an answer.
     private var silent: [URL: Date] = [:]
+    private var failedReads: [URL: Int] = [:]
     var now: () -> Date = { .now }
     private var answered: Set<URL> = []
     /// When this phone first saw each message held that it knows nothing of.
@@ -221,12 +222,14 @@ import Observation
 
     private var all: [KVM] { [kvm] + others.filter { $0 != kvm } }
     /// Once its chat has answered, only silence there counts: the list of Macs can be slow by itself.
+    /// Moving a message still uses the first 15 seconds of silence. The initial connection warning separately needs
+    /// two failed reads: one request can spend 25 seconds waiting without proving the connection won't wake.
     private func gone(_ kvm: KVM) -> Bool {
         silent[kvm.url].map { now().timeIntervalSince($0) >= Fleet.patience } ?? false || !answered.contains(kvm.url) && lost.contains(kvm.url)
     }
     /// Silent for good, as far as the phone can tell, and not only slow to read out its chat.
     private func dead(_ kvm: KVM) -> Bool {
-        gone(kvm) && (lost.contains(kvm.url) || silent[kvm.url].map { -$0.timeIntervalSinceNow > 45 } ?? false)
+        gone(kvm) && (lost.contains(kvm.url) || silent[kvm.url].map { now().timeIntervalSince($0) > 45 } ?? false)
     }
     private func answers(_ kvm: KVM) -> Bool { answered.contains(kvm.url) && !gone(kvm) }
     /// The KVM a new message goes to: where it is at work, so the message reaches that, or the first that answers.
@@ -264,7 +267,7 @@ import Observation
 
     private func post(_ text: String, _ about: String?) async {
         takeOver()
-        outgoing = Outgoing(text: text, about: about, id: UUID().uuidString.lowercased(), triedAt: .now, state: .sending, kvm: target.url)
+        outgoing = Outgoing(text: text, about: about, id: UUID().uuidString.lowercased(), triedAt: now(), state: .sending, kvm: target.url)
         posting = true
         // It may have opened a moment ago: the first KVM, which may be at work, gets the time to answer before another is asked instead.
         for _ in 0..<40 where all.count > 1 && !answers(kvm) && !gone(kvm) { try? await Task.sleep(for: .seconds(0.2)) }
@@ -277,7 +280,7 @@ import Observation
         guard owns, let it = outgoing else { return posting = false }
         posting = true
         defer { posting = false }
-        silent[kvm.url] = silent[kvm.url] ?? .now
+        silent[kvm.url] = silent[kvm.url] ?? now()
         var body: [String: any Sendable] = ["text": it.text, "id": it.id]
         body["about"] = it.about
         if all.count > 1, movable.contains(kvm.url.absoluteString) {
@@ -359,6 +362,7 @@ import Observation
             if dated.dates != dates { store.set(dated.dates, forKey: "dated \(url)") }
             if got.said != records[url]?.said { store.set(try? JSONEncoder().encode(Array(got.said.suffix(60))), forKey: "said \(url)") }
             (records[url], silent[url], trouble, read, late) = (got, nil, nil, true, false)
+            failedReads[url] = nil
             answered.insert(url)
             if movable.contains(url.absoluteString) != (got.moves == true) { if got.moves == true { movable.insert(url.absoluteString) } else { movable.remove(url.absoluteString) } }
             let back = owed[url.absoluteString] ?? []
@@ -381,8 +385,11 @@ import Observation
                 await deliver(kvm)
             } else { fail(nil) }
         } catch {
-            if now().timeIntervalSince(asked) > 45 { silent[url] = now() } // the phone slept through it, which says nothing about the KVM
-            guard all.allSatisfy(gone) else { return }
+            if now().timeIntervalSince(asked) > 45 {
+                silent[url] = now() // the phone slept through it, which says nothing about the KVM
+                failedReads[url] = nil
+            } else { failedReads[url, default: 0] += 1 }
+            guard all.allSatisfy({ gone($0) && (answered.contains($0.url) || lost.contains($0.url) || failedReads[$0.url, default: 0] > 1) }) else { return }
             let error = error as? KVMError
             trouble = error?.said ?? (error?.slow == true && down == nil ? "Housesitter isn’t answering right now. Its KVM is busy or restarting. Still trying." : unreachable)
         }
@@ -478,33 +485,33 @@ import Observation
 
     /// Sends what a silent KVM may never have got to one that answers.
     private func move() async {
-        guard owns, !moving, let it = outgoing, it.state != .failed, !posting, moveAgain <= .now, let from = all.first(where: { $0.url == it.kvm ?? kvm.url }) else { return }
+        guard owns, !moving, let it = outgoing, it.state != .failed, !posting, moveAgain <= now(), let from = all.first(where: { $0.url == it.kvm ?? kvm.url }) else { return }
         moving = true
         defer { moving = false }
         if it.tried != nil, it.state == .unsure, answers(from) {
-            moveAgain = .now + 5
+            moveAgain = now() + 5
             return await deliver(from)
         }
         let been = (it.tried ?? []) + [from.url]
         // One that did nothing with it gets as long to recover as one that is silent: it may be at work on what this is about.
-        let quiet = silent[from.url].map { -$0.timeIntervalSinceNow } ?? 0, movable = self.movable.contains(from.url.absoluteString)
-        guard it.untaken == true ? -it.triedAt.timeIntervalSinceNow >= Fleet.patience : gone(from) && (movable || quiet > 45),
+        let quiet = silent[from.url].map { now().timeIntervalSince($0) } ?? 0, movable = self.movable.contains(from.url.absoluteString)
+        guard it.untaken == true ? now().timeIntervalSince(it.triedAt) >= Fleet.patience : gone(from) && (movable || quiet > 45),
               let to = all.first(where: { !been.contains($0.url) && answers($0) }) ?? all.first(where: { $0 != from && answers($0) }) else { return }
         guard movable || it.untaken == true else { // it may have it, and could never give it back
             leave(it, with: from.url)
             return show()
         }
-        moveAgain = .now + 5
-        let began = Date.now
+        moveAgain = now() + 5
+        let began = now()
         if it.untaken != true { outgoing?.taking = true }
         let back = it.untaken == true ? .given : await takeBack(it.id, from, while: to)
         guard owns, outgoing?.id == it.id, outgoing?.kvm == it.kvm, outgoing?.state != .failed, !posting else { return }
         // It goes nowhere else, and you can go on. So you can when nobody says for long.
-        if back == .kept || back == .unsure && silent[from.url].map({ -$0.timeIntervalSinceNow > 45 }) == true {
+        if back == .kept || back == .unsure && silent[from.url].map({ now().timeIntervalSince($0) > 45 }) == true {
             leave(it, with: from.url)
             return show()
         }
-        guard back == .given || back == .silence, !Task.isCancelled, -began.timeIntervalSinceNow < 45 else { return }
+        guard back == .given || back == .silence, !Task.isCancelled, now().timeIntervalSince(began) < 45 else { return }
         if back == .silence { owed[from.url.absoluteString, default: []].append(it.id) }
         if been.contains(to.url) { rename() }
         outgoing?.kvm = to.url
@@ -659,7 +666,7 @@ import Observation
     /// Reads them again and again while someone looks, each by itself: a silent one holds up no other.
     public func follow() async {
         takeOver()
-        (silent, answered) = ([:], [])
+        (silent, answered, failedReads) = ([:], [], [:])
         await withTaskGroup(of: Void.self) { group in
             for kvm in all { group.addTask { await self.follow(kvm) } }
             if all.count > 1 { group.addTask { await self.keepMoving() } }
@@ -671,10 +678,10 @@ import Observation
             let back = !answers(kvm)
             await read(kvm)
             if back, answers(kvm) { Task { await settleOthers(kvm) } } // by itself: another that goes silent now holds up nothing here
-            let soon = working || silent[kvm.url] != nil && trouble == nil && !gone(kvm) || outgoing.map { $0.state != .failed } ?? false
-            let slept = Date.now
+            let soon = working || silent[kvm.url] != nil && trouble == nil && (!gone(kvm) || failedReads[kvm.url, default: 0] < 2) || outgoing.map { $0.state != .failed } ?? false
+            let slept = now()
             try? await Task.sleep(for: .seconds(soon ? 1.5 : 8))
-            if -slept.timeIntervalSinceNow > Fleet.patience { silent[kvm.url] = nil } // so did the phone
+            if now().timeIntervalSince(slept) > Fleet.patience { silent[kvm.url] = nil; failedReads[kvm.url] = nil } // so did the phone
         }
     }
 }
