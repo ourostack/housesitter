@@ -31,8 +31,8 @@ jobs:
         env:
           UI_JOBS: ${{ toJSON(needs) }}
         run: node scripts/app-ci.mjs ui
-  # The Xcode that builds is the one that tests: the runner's own for the app and Feel, and 27.1 for the Duo that folds, as
-  # duo-tour.yml picks it. Each has its own job, so nothing waits for another's build.
+  # The Xcode that builds is the one that tests: the runner's own for the app, 27.1 for the Duo that folds and the newest for
+  # Feel, as duo-tour.yml and feel-phones.yml pick them. Each has its own job, so nothing waits for another's build.
   build-app:
     runs-on: macos-26
     timeout-minutes: 20
@@ -46,6 +46,9 @@ jobs:
       - name: Build the app and its tests
         working-directory: app
         run: |
+          if [ "$XCODE" = newest ]; then
+            XCODE=$(for app in /Applications/Xcode_*.app; do /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"; done | sort -V | tail -1)
+          fi
           for app in /Applications/Xcode_*.app; do
             test -n "$XCODE" || break
             version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
@@ -69,7 +72,7 @@ jobs:
   build-feel:
     runs-on: xcode-27
     timeout-minutes: 20
-    env: { PRODUCTS: products-feel, XCODE: "" }
+    env: { PRODUCTS: products-feel, XCODE: newest }
     steps: *build
   core:
     needs: build-app
