@@ -427,10 +427,11 @@ test('Release starts after CI or ax on main, which run every check main requires
   const job = workflow.split('\n  tag:\n')[1];
   assert.match(job, /^    permissions:\n      contents: write\n      checks: read\n    steps:$/m);
   assert.doesNotMatch(job, /checkout|run:|uses: (?!actions\/github-script@[a-f0-9]{40}\b)/);
+  // A job that a run started by hand renames keeps its own name, the last one, in every other run.
   const checksOf = (file) => {
     const text = read(`.github/workflows/${file}`);
     const jobs = text.split('\njobs:\n')[1];
-    return { name: text.match(/^name: (.+)$/m)[1], checks: [...jobs.matchAll(/^  ([\w-]+):\n(?:    name: (.+)\n)?/gm)].map((m) => m[2] ?? m[1]) };
+    return { name: text.match(/^name: (.+)$/m)[1], checks: [...jobs.matchAll(/^  ([\w-]+):\n(?:    name: (.+)\n)?/gm)].map((m) => m[2]?.match(/^\$\{\{ inputs\.[\w-]+ && .+ \|\| '([\w-]+)' \}\}$/)?.[1] ?? m[2] ?? m[1]) };
   };
   const ci = checksOf('ci.yml'), ax = checksOf('ax.yml');
   assert.deepEqual([ci.name, ax.name], ['CI', 'ax']);

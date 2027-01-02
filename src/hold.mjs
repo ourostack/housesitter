@@ -18,7 +18,8 @@ const STOP_TRIES = 50; // 5 seconds, the exit timeout launchd itself gives an ag
 export const WONT_STOP_MS = 10 * 60000;
 
 // `asked` is what earlier runs left unfinished, { "<domain>/<label>": { pid, since } }, and is updated in place for the next run.
-export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
+// `wait` says why a job that is loaded has to stay so for now, or null: a later run turns it off.
+export function holdDisabled(labels, { wait = () => null, asked = {}, now = Date.now(), uid = process.getuid(), run = spawnSync, kill = (pid) => process.kill(pid, 'SIGTERM'), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), dry = false } = {}) {
   const lc = (op, target) => {
     const { status, stdout, stderr, signal, error } = run('/bin/launchctl', [op, target], { encoding: 'utf8', timeout: 10000 });
     if (!error && !signal && status === 0) return stdout || '';
@@ -115,6 +116,11 @@ export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = proce
 
   return (Array.isArray(labels) ? labels : []).map((label) => {
     if (typeof label !== 'string' || !LABEL.test(label)) return { label, error: 'not a launchd label' };
+    try {
+      const jobs = () => [`gui/${uid}`, `user/${uid}`].map((domain) => inspect(`${domain}/${label}`)).filter(Boolean);
+      const waits = wait(label, () => jobs().flatMap((job) => job.pid ?? []));
+      if (waits && jobs().length) return { label, waits };
+    } catch (e) { return { label, error: `${e.message}. Check with housesitter hold --dry-run` }; }
     // Most agents load into the desktop session's domain, and some of Apple's (com.apple.geod) into the user's.
     const gui = holdIn(`gui/${uid}`, label), user = holdIn(`user/${uid}`, label, true);
     const row = user ? { ...gui, pid: gui.stopping ? gui.pid : user.pid ?? gui.pid } : gui;
@@ -128,12 +134,13 @@ export function holdDisabled(labels, { asked = {}, now = Date.now(), uid = proce
 }
 
 /** What this run did, or couldn't. An Apple job that was already off, and that macOS keeps loaded, is no news each hour. */
-export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.stopping || r.error);
+export const acted = (rows) => rows.filter((r) => r.disabled_again || r.unloaded || r.stopped || r.stopping || r.waits || r.error);
 
 // Failures come last, where the agent check looks for the lines a failed run ended with (agent-health.mjs).
 export function renderHold(rows) {
   return rows.filter((r) => r.still_loaded || acted([r]).length).sort((a, b) => Boolean(a.error) - Boolean(b.error)).map((r) => {
     if (r.error) return `✗ ${r.label}: ${r.error}`;
+    if (r.waits) return `${r.label}: left on for now, because ${r.waits}. The next hourly run turns it off once that is over`;
     const verb = r.dry_run ? 'would ' : '';
     if (r.stopping) return `${r.label}: disabled${r.disabled_again ? ' again (it had come back on)' : ''} and told to stop (pid ${r.pid}), but still running 5 seconds later. A busy Mac can take longer; the next hourly run fails if that process is still there`;
     if (r.still_loaded) return `${r.label}: disabled ${r.disabled_again ? 'again (it had come back on) ' : ''}and ${r.stopped ? `stopped (pid ${r.pid})` : 'not running'}, but still loaded: macOS won't unload its own agents, so it can start again`;

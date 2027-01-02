@@ -63,6 +63,25 @@ test('an unknown command exits 2 with one line on stderr and nothing on stdout',
   assert.match(r.stderr, /there is no command "no-such-command"/);
 });
 
+test('an unknown command does not suggest a strict-prefix false friend', () => {
+  const plain = run(['plugin-updates']);
+  assert.equal(plain.status, 2);
+  assert.match(plain.stderr, /Fix: housesitter restart-copilot --plugin-updates/);
+
+  const json = run(['plugin-updates', '--json']);
+  assert.equal(json.status, 2);
+  assert.match(json.stderr, /Fix: housesitter restart-copilot --plugin-updates/);
+  assert.equal(JSON.parse(json.stdout).error.fix, 'housesitter restart-copilot --plugin-updates');
+
+  const notAFlag = run(['plugin-update']);
+  assert.equal(notAFlag.status, 2);
+  assert.match(notAFlag.stderr, /Fix: housesitter --help/);
+
+  const typo = run(['stat']);
+  assert.equal(typo.status, 2);
+  assert.match(typo.stderr, /Fix: housesitter status/);
+});
+
 test('help and a command\'s own help go to the kit; a command word runs the dispatcher', () => {
   assert.equal(isCommand(['help', 'status']), false);
   assert.equal(isCommand(['status', '--help']), false);
@@ -119,9 +138,11 @@ test('answering a plugin notice cannot request a restart or run another job', ()
 });
 
 test('--install-recovery installs only the jobs named by their own flag', () => {
-  const jobs = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents.map((a) => a.label.split('.').at(-1));
+  const agents = (...flags) => JSON.parse(run(['restart-copilot', '--install-recovery', ...flags, '--dry-run', '--json']).stdout).agents;
+  const jobs = (...flags) => agents(...flags).map((a) => a.label.split('.').at(-1));
   assert.deepEqual(jobs('--calendar-jobs'), ['calendar-jobs']);
   assert.ok(jobs().length > 5);
+  assert.match(agents('--disk-prune')[0].text, /<key>ProcessType<\/key><string>Interactive</, 'a busy Mac gives it no time otherwise');
 });
 
 test('false exemptions and blank reasons never authorize an acting command', () => {
@@ -179,6 +200,12 @@ test('command-first heartbeat keeps adopt URL arity without breaking boolean sch
   const url = 'https://fixture.invalid/heartbeat';
   assert.equal(parseCall(['--heartbeat', url, '--address', '127.0.0.1', 'adopt', 'mock']).input.heartbeat, url);
   assert.equal(parseCall(['--heartbeat', 'restart-copilot']).input.heartbeat, true);
+});
+
+test('close-prompt --dry-run looks at the box and says what would happen to it', () => {
+  const r = spawnSync(process.execPath, [BIN, 'close-prompt', '1', '0123456789ab', '--dry-run', '--json'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(JSON.parse(r.stdout).would_refuse, /not on the screen|lacks the Accessibility permission/);
 });
 
 test('check-in dry-run refuses before doing anything and does not suggest a real install', () => {
@@ -257,6 +284,7 @@ const WHY = ['--why', 'Riley-asked'];
 const VERBS = [
   ['demo night', 'demo', { name: 'night' }],
   ['adopt mini --address 10.0.0.5 --heartbeat https://gist.github.com/x --notify ntfy --dry-run', 'adopt', { mac: 'mini', address: '10.0.0.5', heartbeat: 'https://gist.github.com/x', notify: 'ntfy', 'dry-run': true }],
+  ['strand attic --from mini --dry-run', 'strand', { mac: 'attic', from: 'mini', 'dry-run': true }],
   ['update-kvm mini --dry-run', 'update-kvm', { mac: 'mini', 'dry-run': true }],
   [`set-up mini --full-name Ada --short-name ada --region Canada ${WHY.join(' ')}`, 'set-up', { mac: 'mini', 'full-name': 'Ada', 'short-name': 'ada', region: 'Canada' }],
   ['secret mini kvm-admin', 'secret', { mac: 'mini', kind: 'kvm-admin' }],
@@ -284,6 +312,7 @@ const VERBS = [
   ['watch-kvm mini --install --silent-min 20', 'watch-kvm', { mac: 'mini', install: true, 'silent-min': '20' }],
   [`alert-test mini ${WHY.join(' ')}`, 'alert-test', { mac: 'mini' }],
   ['learn-prompt mini --i-see-the-field --grid 0.48 0.87', 'learn-prompt', { mac: 'mini', 'i-see-the-field': true, grid: true, x: '0.48', y: '0.87' }],
+  ['learn-prompt mini --i-see-the-field --switch-to second 0.9 0.01 0.9 0.08', 'learn-prompt', { mac: 'mini', 'switch-to': 'second', x: '0.9', y: '0.01', 'person-x': '0.9', 'person-y': '0.08' }],
   ['forget mini --yes', 'forget', { mac: 'mini', yes: true }],
   ['ls mini', 'ls', { mac: 'mini' }],
   [`do mini press_key {"key":"a"} ${WHY.join(' ')}`, 'do', { mac: 'mini', action: 'press_key', input: '{"key":"a"}' }],
@@ -302,13 +331,14 @@ const VERBS = [
   ['fleet --stale-min 15 --disk-floor-gb 20 --always-on mini,studio', 'fleet', { 'stale-min': '15', 'disk-floor-gb': '20', 'always-on': 'mini,studio' }],
   ['fleet check-in --install --as Studio --kind personal --agent Slugger', 'fleet check-in', { install: true, as: 'Studio', kind: 'personal', agent: 'Slugger' }],
   [`fleet run laptop runner --wait 60 ${WHY.join(' ')}`, 'fleet run', { host: 'laptop', step: 'runner', wait: '60' }],
+  [`close-prompt 7 0123456789ab ${WHY.join(' ')}`, 'close-prompt', { id: '7', read: '0123456789ab' }],
   ['tailnet-policy', 'tailnet-policy', {}],
   ['version', 'version', {}],
 ];
 
 test('every verb\'s arguments still parse into the words and flags its code reads', async () => {
   const { parseCall, COMMAND_WORDS } = await import('../src/cli-table.mjs');
-  assert.deepEqual(VERBS.map((v) => v[1]).sort(), [...COMMAND_WORDS].sort());
+  assert.deepEqual([...new Set(VERBS.map((v) => v[1]))].sort(), [...COMMAND_WORDS].sort());
   for (const [line, command, want] of VERBS) {
     const call = parseCall(line.split(' '));
     assert.equal(call.command.name, command, line);

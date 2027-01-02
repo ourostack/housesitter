@@ -8,11 +8,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { KEEP_AWAKE } from '../src/recovery.mjs';
 import { TAILNET_UNAVAILABLE_EXIT } from '../src/check-in.mjs';
 import { EVERY_MS, judgeAgent, pass } from '../src/agent-health.mjs';
-import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, shimPath, updaterLabel } from '../src/deploy.mjs';
+import { checkRelease, currentLink, defaultLaunchctl, deploy, liveBin, pickedByHand, programArgs, releasesRoot, renderDeploy, reloadUpdaters, shimPath, updaterLabel } from '../src/deploy.mjs';
 
 const UID = 501;
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -124,6 +124,39 @@ test('a release that runs out of time is told apart from one that cannot start, 
   assert.match(check("throw new Error('no such module');").detail, /--version exited 1: [\s\S]*no such module/);
   assert.match(check("process.kill(process.pid, 'SIGKILL');").detail, /--version was ended by SIGKILL/);
 });
+
+// A git whose `archive` waits first, ahead of the real one on PATH.
+function slowArchive(t, f, seconds) {
+  const real = spawnSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  const bin = path.join(f.base, 'slow-git'), PATH = process.env.PATH;
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ntrap '' TERM\n[ "$3" = archive ] && sleep ${seconds}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; });
+}
+const slowInstall = (f, seconds) => {
+  fs.writeFileSync(path.join(f.remote, 'package.json'), `${JSON.stringify({ name: 'fixture', version: '0.10.0', private: true, type: 'module', scripts: { preinstall: `sleep ${seconds}` } })}\n`);
+  git(f.remote, ['-c', 'commit.gpgsign=false', 'commit', '-qam', 'slow install']);
+  git(f.remote, ['tag', 'v0.10.0']);
+};
+
+for (const [what, failed, slow] of [
+  ['git archive', 'build', slowArchive],
+  ['npm install', 'npm install', (t, f, seconds) => slowInstall(f, seconds)],
+]) {
+  test(`a ${what} that never finishes is ended, and the log names it and how long it had`, async (t) => {
+    const f = fixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true, maxRetries: 5 }));
+    slow(t, f, 100);
+    const started = Date.now();
+    const r = await run(f, { stepMs: 15_000 });
+    assert.ok(Date.now() - started < 90_000, 'it was not waited out');
+    assert.equal(r.failed, failed, JSON.stringify(r));
+    const row = JSON.parse(fs.readFileSync(path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl'), 'utf8').trim());
+    assert.match(row.detail, new RegExp(`^${what} ran out of time: not finished after 0\\.25 minutes`));
+    assert.deepEqual(folders(f), [], 'the unfinished folder is gone');
+  });
+}
 
 test('a failed check leaves current on the old release, and removes only the folder it just made', async () => {
   const f = fixture();
@@ -486,6 +519,7 @@ test('deploy --install needs a live release, and its dry run writes no job', (t)
   const preview = cli('--install');
   assert.equal(preview.status, 0, preview.stderr);
   assert.match(preview.stdout, /would write and load .*bot\.ouro\.housesitter\.deploy-housesitter\.plist/);
+  assert.match(JSON.parse(cli('--install', '--json').stdout).text, /<key>ProcessType<\/key>\s*<string>Interactive</);
   assert.match(cli('--install', '--ref', 'main').stderr, /takes no --ref/);
   assert.match(cli('--uninstall').stdout, /would unload and remove/);
   assert.ok(!fs.existsSync(path.join(home, 'Library', 'LaunchAgents')));
@@ -556,6 +590,291 @@ test('a deploy stopped while it gives keep-awake its new program is finished by 
   assert.ok(!loaded.has(label));
 });
 
+test("an update makes an installed build-sweep's job Interactive once, finishes that after being stopped, and leaves an unloaded one unloaded", async (t) => {
+  const f = fixture(), label = 'bot.ouro.housesitter.build-sweep', other = 'bot.ouro.housesitter.timed', live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const types = () => readPlist(f, label).match(/<key>ProcessType<\/key>\s*<string>\w+</g) || [], old = plist(label, ['/usr/bin/node', live], { interval: 600 });
+  // launchd keeps the class a job was loaded with until it is loaded again.
+  const launchd = (loaded, dies = false) => {
+    const lc = statefulLaunchctl(loaded);
+    return { calls: lc.calls, fn: (a) => {
+      if (dies === a[0]) throw new Error('killed');
+      if (dies === 'lingers' && a[0] === 'bootout') return { code: 0, stdout: '', stderr: '' };
+      if (dies === 'lingers' && a[0] === 'bootstrap') return { code: 5, stdout: '', stderr: 'Bootstrap failed: 5' };
+      const r = lc.fn(a);
+      if (a[0] === 'bootstrap') launchd.type = types().length ? 'interactive (4)' : 'daemon (3)';
+      return a[0] === 'print' && a[1].endsWith(label) ? { ...r, stdout: `${r.stdout.slice(0, -1)}\tspawn type = ${launchd.type}\n}` } : r;
+    } };
+  };
+  launchd.type = 'daemon (3)';
+  const changed = (lc) => lc.calls.filter((c) => /^(bootout|bootstrap|kickstart)/.test(c));
+  writePlist(f, label, old); writePlist(f, other, plist(other, ['/usr/bin/node', live], { interval: 600 }));
+
+  // Nothing new to install, and the deploy is stopped once the file is written.
+  const loaded = new Set([label, other]);
+  await assert.rejects(run(f, { launchctl: launchd(loaded, 'bootout').fn, sleep: () => {} }), /killed/);
+  assert.equal(types().length, 1); assert.equal(launchd.type, 'daemon (3)');
+  assert.ok((await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} })).ok);
+  assert.equal(launchd.type, 'interactive (4)'); assert.ok(loaded.has(label));
+  assert.deepEqual(programArgs(readPlist(f, label)), ['/usr/bin/node', live]); assert.match(readPlist(f, label), /<\/dict>\n<\/plist>\n$/);
+  assert.doesNotMatch(readPlist(f, other), /ProcessType/, 'only the sweep');
+  const again = launchd(loaded);
+  await run(f, { launchctl: again.fn, sleep: () => {} });
+  assert.equal(types().length, 1); assert.deepEqual(changed(again), [], 'the next one has nothing to do');
+
+  // Stopped after it was taken out, or its last run was still ending when it should have gone back: the next deploy puts it back.
+  for (const how of ['bootstrap', 'lingers']) {
+    writePlist(f, label, old); launchd.type = 'daemon (3)'; loaded.add(label);
+    const cut = run(f, { launchctl: launchd(loaded, how).fn, sleep: () => {} });
+    if (how === 'bootstrap') await assert.rejects(cut, /killed/); else assert.equal((await cut).failed, 'reload');
+    loaded.delete(label);
+    assert.ok((await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} })).ok);
+    assert.ok(loaded.has(label), how); assert.equal(launchd.type, 'interactive (4)');
+    assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), [], how);
+  }
+  // One that comes back some other way after a failed reload is done with: nothing starts it again, and unloaded by hand it stays so.
+  writePlist(f, label, old); launchd.type = 'daemon (3)';
+  assert.equal((await run(f, { launchctl: launchd(loaded, 'lingers').fn, sleep: () => {} })).failed, 'reload');
+  launchd.type = 'interactive (4)';
+  await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} });
+  assert.deepEqual(fs.readdirSync(path.join(f.root, '.jobs')), []);
+  const quiet = launchd(loaded); await run(f, { launchctl: quiet.fn, sleep: () => {} }); assert.deepEqual(changed(quiet), []);
+  loaded.delete(label); await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} }); assert.ok(!loaded.has(label));
+  // Taken out by a stopped deploy, then switched off: it goes back only once it is allowed.
+  writePlist(f, label, old); launchd.type = 'daemon (3)'; loaded.add(label);
+  await assert.rejects(run(f, { launchctl: launchd(loaded, 'bootstrap').fn, sleep: () => {} }), /killed/);
+  await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} }); assert.ok(!loaded.has(label));
+  await run(f, { launchctl: launchd(loaded).fn, held: [], sleep: () => {} }); assert.ok(loaded.has(label));
+  // Switched off when its file got the class, and allowed again.
+  writePlist(f, label, old); launchd.type = 'daemon (3)';
+  await run(f, { launchctl: launchd(loaded).fn, held: [label], sleep: () => {} });
+  assert.equal(launchd.type, 'daemon (3)');
+  await run(f, { launchctl: launchd(loaded).fn, held: [], sleep: () => {} });
+  assert.equal(launchd.type, 'interactive (4)');
+
+  // A class somebody chose stays, and a sweep somebody unloaded is not started again.
+  writePlist(f, label, old.replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
+  await run(f, { launchctl: launchd(loaded).fn, sleep: () => {} });
+  assert.match(types().join(), /Background/);
+  writePlist(f, label, old); loaded.delete(label);
+  const off = launchd(loaded);
+  await run(f, { launchctl: off.fn, sleep: () => {} });
+  assert.match(types().join(), /Interactive/); assert.ok(!loaded.has(label)); assert.deepEqual(changed(off).filter((c) => c.includes('build-sweep')), []);
+});
+
+// launchctl for jobs that keep the class they were loaded with until they are loaded again. `running` says which are in a run.
+function classedLaunchctl(f, labels, running = () => false) {
+  const lc = statefulLaunchctl(new Set(labels)), type = Object.fromEntries(labels.map((l) => [l, 'daemon (3)']));
+  return { calls: lc.calls, loaded: lc.loaded, type, changed: () => lc.calls.filter((c) => /^(bootout|bootstrap|kickstart)/.test(c)), fn: (a) => {
+    const r = lc.fn(a), label = labels.find((l) => a.some((x) => x.endsWith(l) || x.endsWith(`${l}.plist`)));
+    if (a[0] === 'bootstrap' && r.code === 0 && label) type[label] = /<string>Interactive</.test(readPlist(f, label)) ? 'interactive (4)' : 'daemon (3)';
+    if (a[0] !== 'print' || !label || r.code !== 0) return r;
+    return { ...r, stdout: `${r.stdout.replace(/state = .*/, `state = ${running(label) ? 'running' : 'not running'}`).slice(0, -1)}\tspawn type = ${type[label]}\n}` };
+  } };
+}
+
+test('an update makes the disk prune and the plugin check Interactive too, and no job that was not slow', async (t) => {
+  const f = fixture(), live = path.join(currentLink('housesitter', f.home), 'bin', 'housesitter.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const slow = ['disk-prune', 'plugin-update-restart'].map((n) => `bot.ouro.housesitter.${n}`), other = 'bot.ouro.housesitter.timed', labels = [...slow, other];
+  for (const l of labels) writePlist(f, l, plist(l, ['/usr/bin/node', live], { interval: 600 }));
+  const lc = classedLaunchctl(f, labels);
+  assert.ok((await run(f, { launchctl: lc.fn, sleep: () => {} })).ok);
+  assert.deepEqual(labels.map((l) => lc.type[l]), ['interactive (4)', 'interactive (4)', 'daemon (3)']);
+  assert.deepEqual([...lc.loaded].sort(), [...labels].sort());
+});
+
+const HOUSE = updaterLabel('housesitter'), SHEP = updaterLabel('shepherd');
+const oldUpdater = (l) => plist(l, ['/usr/bin/node', '/live/housesitter.mjs', 'deploy'], { interval: 3600 });
+
+test('an update makes the hourly job that runs it Interactive once its run has ended, with or without the other one', async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  const asked = [], afterwards = (x) => asked.push(x);
+  for (const labels of [[HOUSE], [HOUSE, SHEP]]) {
+    for (const l of labels) writePlist(f, l, oldUpdater(l));
+    asked.length = 0;
+    let running = true, parent = true, looks = 0;
+    const lc = classedLaunchctl(f, labels, (l) => l === HOUSE && running);
+    const dry = await run(f, { launchctl: lc.fn, dry: true, afterwards });
+    assert.equal(dry.jobs.find((j) => j.label === HOUSE).action, 'would-reload');
+    assert.deepEqual(asked, []); assert.equal(readPlist(f, HOUSE), oldUpdater(HOUSE));
+
+    assert.ok((await run(f, { launchctl: lc.fn, afterwards })).ok);
+    assert.deepEqual(asked.map((x) => x.labels), [[HOUSE]]);
+    assert.deepEqual(lc.changed(), [], 'a deploy that reloads its own job ends itself');
+    reloadUpdaters({ ...asked[0], launchctl: lc.fn, parentAlive: () => parent, sleep: () => {
+      if (parent || running) assert.deepEqual(lc.changed(), []);
+      if (++looks === 3) parent = false;
+      if (looks === 6) running = false;
+    } });
+    assert.equal(lc.type[HOUSE], 'interactive (4)'); assert.ok(lc.loaded.has(HOUSE));
+    assert.equal(lc.changed().filter((c) => c.startsWith('bootout')).length, 1);
+    await run(f, { launchctl: lc.fn, afterwards });
+    assert.equal(asked.length, 1, 'once');
+  }
+
+  // One that never stops is left for the next hour, and a class somebody chose stays.
+  writePlist(f, HOUSE, asReady(HOUSE));
+  const busy = classedLaunchctl(f, [HOUSE], () => true);
+  let slept = 0;
+  reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl: busy.fn, sleep: (ms) => { slept += ms; }, wait: 10000 });
+  assert.equal(slept, 10000);
+  assert.deepEqual(busy.changed(), []);
+  asked.length = 0;
+  writePlist(f, HOUSE, oldUpdater(HOUSE).replace('</dict>', '<key>ProcessType</key><string>Background</string></dict>'));
+  await run(f, { launchctl: classedLaunchctl(f, [HOUSE]).fn, afterwards });
+  assert.deepEqual(asked, []); assert.doesNotMatch(readPlist(f, HOUSE), /Interactive/);
+});
+
+test("what a person did to an hourly updater while its reload waited holds", (t) => {
+  const f = fixture(), config = path.join(f.home, '.config', 'housesitter', 'config.json'), before = process.env.HOUSESITTER_CONFIG;
+  delete process.env.HOUSESITTER_CONFIG;
+  t.after(() => { if (before !== undefined) process.env.HOUSESITTER_CONFIG = before; fs.rmSync(f.base, { recursive: true, force: true }); });
+  fs.mkdirSync(path.dirname(config), { recursive: true }); fs.mkdirSync(releasesRoot(f.home), { recursive: true });
+  const ready = oldUpdater(HOUSE).replace('</dict>', '<key>ProcessType</key><string>Interactive</string></dict>');
+  let off = false;
+  for (const [what, act] of Object.entries({
+    unloaded: (lc) => lc.loaded.delete(HOUSE),
+    removed: (lc) => { lc.loaded.delete(HOUSE); fs.rmSync(path.join(f.agents, `${HOUSE}.plist`)); },
+    disabled: () => { off = true; },
+    listed: () => fs.writeFileSync(config, JSON.stringify({ launchd_disabled: [HOUSE] })),
+  })) {
+    fs.rmSync(config, { force: true }); off = false; writePlist(f, HOUSE, ready);
+    let looks = 0;
+    const lc = classedLaunchctl(f, [HOUSE], () => looks < 3);
+    const launchctl = (a) => (a[0] === 'print-disabled' ? { code: 0, stdout: off ? `\t"${HOUSE}" => disabled\n` : '', stderr: '' } : lc.fn(a));
+    reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], launchctl, sleep: () => { if (++looks === 3) act(lc); } });
+    assert.ok(looks >= 3); assert.deepEqual(lc.changed(), [], what);
+  }
+});
+
+test("the next deploy of either tool puts back an updater that a stopped reload left out", async (t) => {
+  const f = fixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  // Its own job after a stopped deploy by hand, then the other tool's.
+  for (const cut of [HOUSE, SHEP]) {
+    for (const l of [HOUSE, SHEP]) writePlist(f, l, oldUpdater(l).replace('</dict>', '<key>ProcessType</key><string>Interactive</string></dict>'));
+    const lc = classedLaunchctl(f, [HOUSE, SHEP]);
+    lc.type[cut === HOUSE ? SHEP : HOUSE] = 'interactive (4)';
+    const reload = (x, fn = lc.fn) => reloadUpdaters({ home: f.home, uid: UID, launchctl: fn, sleep: () => {}, ...x });
+    assert.throws(() => reload({ labels: [cut] }, (a) => { if (a[0] === 'bootstrap') throw new Error('killed'); return lc.fn(a); }), /killed/);
+    assert.ok(!lc.loaded.has(cut));
+    const go = (more) => run(f, { launchctl: lc.fn, sleep: () => {}, afterwards: reload, ...more });
+    await go({ held: [cut] });
+    assert.ok(!lc.loaded.has(cut), 'switched off meanwhile');
+    await go();
+    assert.ok(lc.loaded.has(cut)); assert.equal(lc.type[cut], 'interactive (4)');
+    lc.loaded.delete(cut);
+    await go();
+    assert.ok(!lc.loaded.has(cut), 'unloaded by hand');
+  }
+});
+
+const asReady = (l) => oldUpdater(l).replace('</dict>', '<key>ProcessType</key><string>Interactive</string></dict>');
+
+test('an updater launchd will not load again is in the deploy log with the command that loads it, unless it loads in the end', (t) => {
+  for (const refusals of [Infinity, 4]) {
+    const f = fixture(), log = path.join(f.home, 'Library', 'Logs', 'housesitter', 'deploys.jsonl');
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    fs.mkdirSync(releasesRoot(f.home), { recursive: true }); writePlist(f, HOUSE, asReady(HOUSE));
+    const lc = classedLaunchctl(f, [HOUSE]);
+    let tries = 0, slept = 0;
+    reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], sleep: (ms) => { slept += ms; }, launchctl: (a) => (a[0] === 'bootstrap' && ++tries <= refusals ? { code: 5, stdout: '', stderr: 'Input/output error' } : lc.fn(a)) });
+    assert.ok(slept <= 62 * 60_000, `${slept}`);
+    assert.equal(lc.loaded.has(HOUSE), refusals === 4); assert.equal(fs.existsSync(log), refusals === Infinity);
+    if (refusals === 4) continue;
+    const row = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.match(row.error, /Input\/output error/); assert.match(row.unloaded[0].command, /^launchctl bootstrap gui\/\d+ .*deploy-housesitter\.plist$/);
+  }
+});
+
+test('two reloads at once take an updater out once', (t) => {
+  const f = fixture(), note = path.join(releasesRoot(f.home), `.reloading-${HOUSE}`);
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  fs.mkdirSync(releasesRoot(f.home), { recursive: true }); writePlist(f, HOUSE, asReady(HOUSE));
+  const lc = classedLaunchctl(f, [HOUSE]), go = (o) => reloadUpdaters({ home: f.home, uid: UID, labels: [HOUSE], sleep: () => {}, launchctl: lc.fn, ...o });
+  // The other one's note, by a process that is alive.
+  fs.writeFileSync(note, String(process.ppid));
+  go({ wait: 10000 });
+  assert.deepEqual(lc.changed(), []); assert.ok(fs.existsSync(note));
+  // It finishes between this one's look and its own note.
+  fs.rmSync(note);
+  let looks = 0;
+  go({ launchctl: (a) => { if (a[0] === 'print' && fs.existsSync(note) && !looks++) lc.type[HOUSE] = 'interactive (4)'; return lc.fn(a); } });
+  assert.ok(looks); assert.deepEqual(lc.changed(), []); assert.ok(!fs.existsSync(note));
+  // It takes its note while this one looks: this one leaves both alone until it is done.
+  lc.type[HOUSE] = 'daemon (3)'; looks = 0;
+  go({ launchctl: (a) => { const seen = lc.fn(a); if (a[0] === 'print' && !looks++) fs.writeFileSync(note, String(process.ppid)); return seen; },
+    sleep: () => { assert.equal(fs.readFileSync(note, 'utf8'), String(process.ppid)); lc.type[HOUSE] = 'interactive (4)'; fs.rmSync(note); } });
+  assert.deepEqual(lc.changed(), []);
+  // The same, but it is stopped after its bootout: this one puts the updater back.
+  lc.type[HOUSE] = 'daemon (3)'; looks = 0;
+  go({ launchctl: (a) => {
+    const seen = lc.fn(a);
+    if (a[0] === 'print' && !looks++) assert.throws(() => go({ pid: 2 ** 30, launchctl: (x) => { if (x[0] === 'bootstrap') throw new Error('killed'); return lc.fn(x); } }), /killed/);
+    return seen;
+  } });
+  assert.ok(lc.loaded.has(HOUSE)); assert.equal(lc.type[HOUSE], 'interactive (4)'); assert.ok(!fs.existsSync(note));
+  // It was stopped long ago, and its pid is somebody else's now.
+  lc.loaded.delete(HOUSE); fs.writeFileSync(note, String(process.ppid)); fs.utimesSync(note, 1, 1);
+  go();
+  assert.ok(lc.loaded.has(HOUSE)); assert.ok(!fs.existsSync(note));
+});
+
+test('a deploy keeps the note of a reload that was stopped while the deploy looked', async (t) => {
+  const f = fixture(), note = path.join(releasesRoot(f.home), `.reloading-${HOUSE}`), pid = 2 ** 30;
+  let alive = true;
+  const kill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (p, sig) => { if (p !== pid) return kill(p, sig); if (!alive) throw Object.assign(new Error('gone'), { code: 'ESRCH' }); return true; });
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  writePlist(f, HOUSE, asReady(HOUSE)); fs.writeFileSync(note, String(pid));
+  const lc = classedLaunchctl(f, [HOUSE]);
+  let looks = 0;
+  await run(f, { launchctl: (a) => {
+    const seen = lc.fn(a);
+    if (a[0] === 'print' && a[1].endsWith(HOUSE) && !looks++) { lc.loaded.delete(HOUSE); alive = false; }
+    return seen;
+  } });
+  assert.ok(looks); assert.ok(fs.existsSync(note));
+  await run(f, { launchctl: lc.fn, afterwards: (x) => reloadUpdaters({ ...x, launchctl: lc.fn, sleep: () => {} }) });
+  assert.ok(lc.loaded.has(HOUSE)); assert.ok(!fs.existsSync(note));
+});
+
+test('the reload a deploy starts is a process of its own that waits for that deploy to end', async (t) => {
+  const f = fixture(), calls = path.join(f.base, 'calls'), stand = path.join(f.base, 'launchctl.mjs'), parent = path.join(f.base, 'parent.mjs');
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  assert.ok((await run(f)).ok);
+  writePlist(f, HOUSE, oldUpdater(HOUSE)); fs.writeFileSync(calls, '');
+  fs.writeFileSync(stand, `import cp from 'node:child_process'; import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (cmd, args, o) => {
+  if (cmd !== '/bin/launchctl') return real(cmd, args, o);
+  const last = fs.readFileSync(${JSON.stringify(calls)}, 'utf8').trim().split('\\n').at(-1);
+  if (/^boot/.test(args[0])) fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');
+  if (args[0] === 'print' && last.startsWith('bootout')) return { status: 113, stdout: '', stderr: '' };
+  return { status: 0, stderr: '', stdout: args[0] === 'print' ? args[1] + ' = {\\n\\tstate = not running\\n\\tspawn type = ' + (last ? 'interactive (4)' : 'daemon (3)') + '\\n}' : '' };
+};
+syncBuiltinESMExports();`);
+  fs.writeFileSync(parent, `import { deploy } from ${JSON.stringify(new URL('../src/deploy.mjs', import.meta.url).href)};
+const r = await deploy({ name: 'housesitter', why: 'test', home: ${JSON.stringify(f.home)}, uid: ${UID} });
+console.log(JSON.stringify(r.jobs)); setInterval(() => {}, 1000);`);
+  const p = spawn(process.execPath, [parent], { env: { ...process.env, NODE_OPTIONS: `--import=${pathToFileURL(stand).href}` }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => p.kill('SIGKILL'));
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), said = () => fs.readFileSync(calls, 'utf8');
+  assert.match(await new Promise((ok) => p.stdout.once('data', (d) => ok(String(d)))), /reload-later/);
+  await wait(4000);
+  assert.equal(said(), '', 'the deploy is still running');
+  p.kill('SIGKILL');
+  for (let i = 0; i < 300 && !said().includes('bootstrap'); i++) await wait(100);
+  assert.deepEqual(said().trim().split('\n'), [`bootout gui/${UID}/${HOUSE}`, `bootstrap gui/${UID} ${path.join(f.agents, `${HOUSE}.plist`)}`]);
+});
+
 test('no deploy loads a disk cleaner that is not loaded, even one whose last run on a release failed', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
@@ -620,17 +939,17 @@ test('a moved tag is followed, and a lost source file is noticed though the bin 
   assert.ok(fs.existsSync(path.join(liveTarget(f), 'bin', 'shepherd.mjs')));
 });
 
-test('a half-written release is built again, and what a stopped deploy left behind goes after an hour', async (t) => {
+test('a half-written release is built again, and what a stopped deploy left behind goes after a day', async (t) => {
   const f = fixture();
   t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
   const dir = path.join(f.root, f.publish('0.10.0'));
   fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'half');
-  for (const [n, at] of [['.build-old', 1], ['.build-now', Date.now() / 1000]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
+  for (const [n, at] of [['.build-old', Date.now() / 1000 - 25 * 3600], ['.build-slow', Date.now() / 1000 - 9 * 3600]]) { fs.mkdirSync(path.join(f.root, n)); fs.utimesSync(path.join(f.root, n), at, at); }
   const r = await run(f);
   assert.ok(r.ok, JSON.stringify(r));
   assert.notEqual(fs.readFileSync(path.join(dir, 'bin', 'housesitter.mjs'), 'utf8'), 'half');
-  assert.deepEqual(folders(f), ['.build-now', path.basename(dir)]);
+  assert.deepEqual(folders(f), ['.build-slow', path.basename(dir)]);
   // The live release lost a file after it was checked: deploying it again puts it back.
   fs.writeFileSync(path.join(dir, 'bin', 'housesitter.mjs'), "import './gone.mjs';\n");
   const again = await run(f);
