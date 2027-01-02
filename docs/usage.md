@@ -132,7 +132,7 @@ housesitter peer flush <mac> [--now]   send the queued messages if due (--now: a
 housesitter peer watch <mac> [--agent ouroboros] [--every 30] [--once] [--ouro <path>]
                                          wake the agent when Housesitter writes (marks nothing read),
                                          and send its queued messages when due; logs to peer-watch.log beside the config
-housesitter peer drill <label> [--minutes 60] | --end   mark a planned drill: the link labels everything sent meanwhile
+housesitter peer drill <label> [--minutes 60] [--mac <mac>] | --end   mark planned work, here and on the KVM: the link labels everything sent meanwhile, and the sitter holds "has not replied"
 housesitter restart-copilot [--resume] [--dry-run|--detach]   restart the GitHub Copilot app on this Mac and lose no session's work:
                                          ask working sessions to reach a safe point, quit through the app's Quit menu
                                          (hackamore), relaunch, then send each session that was working a resume message

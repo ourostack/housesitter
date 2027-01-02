@@ -8,6 +8,7 @@ import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1057,6 +1058,43 @@ test('peer watch runs `ouro up` once for a do: ouro-up message, reports back, th
   await w.tick();
   assert.equal(calls.filter((c) => c[1] === 'up').length, 1, 'once per request');
   await gh.close();
+});
+
+test('`peer drill` marks the KVM of this Mac, or of --mac, and --end ends it there', () => {
+  const home = fs.mkdtempSync(path.join(scratchRoot, 'drill-')), config = path.join(home, 'config.json'), log = path.join(home, 'ssh.jsonl'), fake = path.join(home, 'fake-ssh.mjs'), answer = path.join(home, 'answer');
+  const kvm = (n, by) => ({ watch: { by }, kvm: { endpoints: [{ label: 'lan', url: `https://192.0.2.${n}` }] } });
+  fs.writeFileSync(config, JSON.stringify({ macs: { mini: kvm(7, 'not-here'), studio: kvm(8, os.hostname()) } }));
+  fs.writeFileSync(fake, `import cp from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (cmd, args, o) => {
+  if (cmd !== '/usr/bin/ssh') return real(cmd, args, o);
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([args.at(-2), JSON.parse(o.input)]) + '\\n');
+  return { status: fs.existsSync(${JSON.stringify(answer)}) ? Number(fs.readFileSync(${JSON.stringify(answer)}, 'utf8')) : 0, stdout: '', stderr: '' };
+};
+syncBuiltinESMExports();
+`);
+  const run = (...args) => { const r = spawnSync(process.execPath, ['--import', fake, BIN, 'peer', 'drill', ...args, '--json', '--why', 'a synthetic test'], { encoding: 'utf8', env: { ...process.env, HOME: home, HOUSESITTER_CONFIG: config } }); return [r.status, JSON.parse(r.stdout.trim().split('\n').at(-1))]; };
+  const calls = () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+
+  let [status, said] = run('no', 'key');
+  assert.deepEqual([status, said.ok, said.kvm.mac, calls().length], [0, true, 'studio', 0]);
+  assert.match(said.kvm.why, /no root key/);
+  fs.mkdirSync(path.join(home, '.ssh'));
+  for (const n of ['mini', 'studio']) fs.writeFileSync(path.join(home, '.ssh', `housesitter-${n}-ecdsa`), '');
+  run('own');
+  run('other', '--mac', 'mini');
+  run('--end');
+  assert.deepEqual(calls().map(([to, d]) => [to, d.label]), [['root@192.0.2.8', 'own'], ['root@192.0.2.7', 'other'], ['root@192.0.2.7', 'other']]);
+  assert.ok(Date.parse(calls()[1][1].until) > Date.now() && Date.parse(calls()[2][1].until) <= Date.now());
+  run('again', '--mac', 'mini');
+  fs.writeFileSync(answer, '255');
+  [status, said] = run('--end');
+  assert.deepEqual([status, said.ok, said.kvm.mac], [1, false, 'mini'], 'it says that the KVM goes on with it');
+  fs.writeFileSync(answer, '3');
+  [status, said] = run('he', 'lives', 'elsewhere');
+  assert.deepEqual([status, said.kvm], [0, undefined]);
 });
 
 test('a planned drill: `peer drill` labels everything sent until it ends, and the watch says so when it wakes the agent', async () => {

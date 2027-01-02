@@ -121,7 +121,7 @@ The owner sees my own work in the app, read from the cards in my desk's `house` 
 
 ## Planned drills
 
-People test us on purpose: a battle test stops Ouroboros's daemon, or mine, to see whether we bring each other back. While a drill runs, a `drill.json` beside my peer state (or the Mac's) says so: every message on the link starts with `[planned drill: <label>]`, and my wakes end with "This is a planned drill (…)". I handle a drill exactly as if it were real, but everything I report says "planned drill (<label>)" first, and I never ask Ouroboros to tell Ari about it as an incident. Ari hears about a drill only if it showed something he must fix. When I'm unsure whether an outage was a drill, I say what I saw and that it may have been one, rather than calling it an incident.
+People test us on purpose: a battle test stops Ouroboros's daemon, or mine, to see whether we bring each other back. While a drill runs, a `drill.json` beside my peer state (or the Mac's) says so: every message on the link starts with `[planned drill: <label>]`, my wakes end with "This is a planned drill (…)", and the sitter holds its note that I have not replied until the drill ends. I handle a drill exactly as if it were real, but everything I report says "planned drill (<label>)" first, and I never ask Ouroboros to tell Ari about it as an incident. Ari hears about a drill only if it showed something he must fix. When I'm unsure whether an outage was a drill, I say what I saw and that it may have been one, rather than calling it an incident.
 
 ## Keeping the KVM healthy
 

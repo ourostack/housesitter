@@ -324,6 +324,18 @@ async function addShepherd() {
   } catch (e) { console.error(`housesitter: Shepherd was not added: ${e.message}`); }
 }
 
+// The drill on the KVM as well, where the sitter reads it: { mac } once it's there, { mac, why } when it isn't, or null when
+// this Mac has no KVM of its own or Housesitter doesn't live on it.
+async function markDrill(d, on) {
+  const cfg = loadConfig(), asked = on || ownKvm(cfg);
+  if (!asked) return null;
+  const mac = macConfig(asked, cfg);
+  if (!fs.existsSync(sshKeyPath(mac.name))) return { mac: mac.name, why: 'this Mac has no root key for it' };
+  const r = await sshRunner(mac.name, kvmHost(mac), { check: true })('cd /userdata/ouro/housesitter 2>/dev/null || exit 3; cat >drill.json.new && mv drill.json.new drill.json', `${JSON.stringify(d)}\n`);
+  if (r.status === 3) return on ? { mac: mac.name, why: "Housesitter doesn't live on it" } : null;
+  return { mac: mac.name, ...(r.status === 0 ? {} : { why: r.stderr.trim().split('\n').at(-1) || 'it did not answer over SSH' }) };
+}
+
 // `strand <mac> [--from <mac>]`: Housesitter lives on this Mac's KVM too, or moves there to ouro-v2 (src/strand.mjs).
 async function addStrand() {
   need(name, 'housesitter strand <mac>');
@@ -1480,21 +1492,31 @@ async function peerCmd() {
     return 0;
   }
   if (name === 'drill') {
-    const file = path.join(path.dirname(configPath()), 'drill.json');
+    const file = path.join(path.dirname(configPath()), 'drill.json'), write = (d) => fs.writeFileSync(file, `${JSON.stringify(d, null, 2)}\n`);
     if (opt.end) {
       const d = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } })();
-      if (d) fs.writeFileSync(file, `${JSON.stringify({ ...d, until: new Date().toISOString() }, null, 2)}\n`);
-      json ? emit({ ok: true, ended: d?.label || null }) : say(d ? `drill "${d.label}" ended` : 'no drill');
-      return 0;
+      const over = d && { ...d, until: new Date().toISOString() };
+      if (over) write(over);
+      const kvm = d?.mac ? await markDrill(over, d.mac) : null;
+      if (json) emit({ ok: !kvm?.why, ended: d?.label || null, ...(kvm ? { kvm } : {}) });
+      else say(!d ? 'no drill' : `drill "${d.label}" ended${kvm?.why ? ` here. ✗ ${kvm.mac}'s KVM goes on with it until ${d.until}: ${kvm.why}` : ''}`);
+      return kvm?.why ? 1 : 0;
     }
     const label = rest.join(' ');
-    need(label, 'housesitter peer drill <label> [--minutes 60] | housesitter peer drill --end');
+    need(label, 'housesitter peer drill <label> [--minutes 60] [--mac <mac>] | housesitter peer drill --end');
+    const on = opt.mac && macConfig(opt.mac).name;
     const minutes = Math.max(1, Number.parseInt(opt.minutes || '60', 10) || 60);
     const d = { label, from: new Date().toISOString(), until: new Date(Date.now() + minutes * 60e3).toISOString() };
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(d, null, 2)}\n`);
-    json ? emit({ ok: true, ...d }) : say(`drill "${label}" until ${d.until}: everything sent on the peer link says "[planned drill: ${label}]"`);
-    return 0;
+    write(d);
+    const kvm = await markDrill(d, on), failed = !!(kvm?.why && on);
+    if (kvm && !kvm.why) write({ ...d, mac: kvm.mac }); // where --end has to end it too
+    if (json) emit({ ok: !failed, ...d, ...(kvm ? { kvm } : {}) });
+    else {
+      say(`drill "${label}" until ${d.until}: everything sent on the peer link says "[planned drill: ${label}]"`);
+      if (kvm) say(kvm.why ? `✗ not marked on ${kvm.mac}'s KVM, so its sitter still tells you when Housesitter has not replied: ${kvm.why}` : `✓ on ${kvm.mac}'s KVM too: its sitter holds "has not replied" until then`);
+    }
+    return failed ? 1 : 0;
   }
   if (name === 'watch') {
     const every = Math.max(5, Number.parseInt(opt.every || '30', 10) || 30);

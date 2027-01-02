@@ -99,11 +99,21 @@ step "his memory, at $(git -C "$B" rev-parse --short HEAD)"
 ouro-v2 models --test --bundle "$B" --json >"$D/samples/models-test.json" 2>/dev/null || stop "his model doesn't answer with the sign-in in his vault: $(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["error"]["problem"][:300])' "$D/samples/models-test.json" 2>/dev/null). Nothing that runs was stopped"
 step "his model answers"
 
+# From here on he can be silent because of this, so the sitter is told. If this is cut off, the mark ends by itself.
+WATCH= # whether his watcher has to be started again
+over() {
+  rc=$?
+  [ -z "$WATCH" ] || "$INIT/S99housesitter-watch" start >/dev/null 2>&1 || :
+  python3 "$KIT/drill.py" "$D/housesitter" end $rc || :
+}
+trap over EXIT
+python3 "$KIT/drill.py" "$D/housesitter" start "putting Housesitter on ouro-v2" 20 || step "the sitter couldn't be told of this work, so it may say he has not replied"
+
 # 8. Off the old engine, if he is on it here. It stays installed.
 if [ -x "$INIT/S99ouro" ] && { [ ! -f "$CAME" ] || pgrep -f daemon-entry.js >/dev/null; }; then
   if pgrep -f daemon-entry.js >/dev/null; then python3 "$KIT/keep-talk.py" "$B" || step "what was said in the app stays on the old engine"; fi
   # His watcher would start the old engine again to hand it a message. However this ends, the watcher goes on.
-  trap '"$INIT/S99housesitter-watch" start >/dev/null 2>&1' EXIT
+  WATCH=1
   "$INIT/S99housesitter-watch" stop >/dev/null 2>&1 || :
   "$INIT/S99ouro" stop >/dev/null 2>&1 || :
   n=0; while pgrep -f daemon-entry.js >/dev/null && [ $n -lt 60 ]; do sleep 1; n=$((n + 1)); done

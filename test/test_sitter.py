@@ -836,6 +836,62 @@ class AgentReplies(unittest.TestCase):
             for private in ("private-id", "dummy message"):
                 self.assertNotIn(private, json.dumps([posts, alerts]))
 
+    def drill_look(self, drill):
+        """A sitter's looks, minutes after a message came, with this drill.json beside the agent's records."""
+        root, t, alerts = scratch(), 1_800_000_000_000, []
+        cfg = {"name": "studio", "notify": {"url": "https://example.invalid"}}
+        iso = lambda minute: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t / 1000 + minute * 60))
+        W.save(os.path.join(root, "drill.json"), drill(iso))
+
+        def look(minute, pending=1, obs=None):
+            now = t + minute * 60000
+            W.save(os.path.join(root, "watch-state.json"), {"agent": {"checked_at": now, "pending": pending, "oldest_at": t if pending else None}})
+            with patch.object(W, "observe", return_value=dict(obs or {"answers": True})):
+                W.once(cfg, None, None, lambda line: None, now=now, resident=True)
+            return list(alerts)
+
+        for p in (patch.object(W, "HOME", root), patch.dict(os.environ, HOUSESITTER_STATE_DIR=root),
+                  patch.object(W, "TAILSCALE_CONFIG", os.path.join(root, "tailscale.json")), patch.object(W, "check_oom", return_value=None),
+                  patch.object(W, "notify", side_effect=lambda _, subject, body, **kw: alerts.append(subject) or "posted 200")):
+            p.start()
+            self.addCleanup(p.stop)
+        return look
+
+    def test_a_drill_holds_the_note_until_it_ends_and_then_it_goes_out_once(self):
+        look = self.drill_look(lambda iso: {"label": "an engine move", "until": iso(30)})
+        self.assertEqual(look(11), [])
+        self.assertEqual(look(29), [])
+        self.assertEqual(look(30), ["studio's KVM agent has not replied"])
+        self.assertEqual(len(look(31)), 1)
+
+    def test_a_message_answered_during_a_drill_is_never_mentioned(self):
+        look = self.drill_look(lambda iso: {"label": "an engine move", "until": iso(30)})
+        look(11)
+        look(20, pending=0)
+        self.assertEqual(look(31, pending=0), [])
+
+    def test_a_note_sent_before_a_drill_is_followed_by_its_good_news_during_it(self):
+        look = self.drill_look(lambda iso: None)
+        look(11)
+        W.save(os.path.join(W.HOME, "drill.json"), {"label": "a fix", "until": "2099-01-01T00:00:00Z"})
+        self.assertEqual(look(12), ["studio's KVM agent has not replied"])
+        self.assertEqual(look(13, pending=0)[1:], ["studio's KVM agent is replying again"])
+
+    def test_a_drill_without_a_readable_end_holds_nothing(self):
+        for drill in ({"label": "x"}, {"label": "x", "until": None}, {"label": "x", "until": "later"}, {"label": "x", "until": 1e18}, {"until": "2099-01-01T00:00:00Z"}, ["x"]):
+            with self.subTest(drill):
+                self.assertEqual(self.drill_look(lambda iso: drill)(11), ["studio's KVM agent has not replied"])
+
+    def test_a_mac_that_goes_down_during_a_drill_is_reported_as_usual(self):
+        down = {"answers": False, "video": False, "screen": "blank"}
+        told = []
+        for drill in (lambda iso: None, lambda iso: {"label": "x", "until": iso(60)}):
+            look = self.drill_look(drill)
+            look(0, pending=0)
+            told.append([look(minute, pending=0, obs=down) for minute in range(1, 16)])
+        self.assertTrue(told[0][-1])
+        self.assertEqual(told[0], told[1])
+
     def test_a_failed_notice_is_retried_and_a_dry_run_sends_nothing(self):
         cfg = {"name": "studio", "notify": {"url": "https://example.invalid"}}
         sample = {"state": "stalled", "pending": 2}

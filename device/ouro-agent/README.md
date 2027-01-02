@@ -17,6 +17,7 @@ These are the files [docs/agent-setup.md](../../docs/agent-setup.md) puts on the
 | `get-ouro-v2.py` | `/userdata/ouro/kit/` | The newest ouro-v2 for this KVM, checked against GitHub's own digest |
 | `agent-json-v2.py` | `/userdata/ouro/kit/` | What ouro-v2 needs in his agent.json, and the engine's own heartbeat and review left off |
 | `keep-talk.py` | `/userdata/ouro/kit/` | Brings along what was said in the app |
+| `drill.py` | `/userdata/ouro/kit/` | Marks the move or the way back as planned work while it runs, so the sitter holds "has not replied", and says what already waits for his answer |
 | `boot-start.sh` | `/userdata/ouro/bin/`, root crontab `* * * * *` | When `/userdata` has under 64 MB free, clears logs over 1 MB, largest first, until 128 MB is free (never the sitter's or the watcher's logs, or an agent's session history); keeps `watch.log` to 4 MB plus one older copy; once a day, deletes compile cache nothing has read for 20 days; starts the sitter if it's down; once per boot, starts the agent's daemon, watcher and sampler |
 | `publish-agent-status.py` | `/userdata/ouro/bin/`, root crontab `7 * * * *` | Reports process presence, Telegram state and the sitter's reply check in `housesitter.agent.json` once an hour. The sitter reads process presence from `agent-processes.json` for up to 75 minutes. |
 | `show-pool.sh` | `/userdata/ouro/bin/` | Shows the discovered Copilot account pool and the latest account switches |

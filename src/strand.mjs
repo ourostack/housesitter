@@ -3,6 +3,7 @@
 // lives on, and from then on the copies share the work by themselves (ouro-v2, "One agent on several machines").
 // device/ouro-agent/set-up.sh does the work on the KVM. Run again, it finishes what an earlier run began.
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -33,7 +34,10 @@ export async function strand({ name, host, ssh, from = null, dryRun = false, pac
   const lives = /\.ouro$/m.test(here.stdout), engine = /^v2$/m.test(here.stdout) ? 'v2' : /^old$/m.test(here.stdout) ? 'old' : null;
   if (!lives && !from) return { ok: false, text: `Housesitter doesn't live on ${name}'s KVM yet, and he is one agent, so he comes from a KVM he already lives on: housesitter strand ${name} --from <that Mac>` };
   const what = lives ? (engine === 'v2' ? 'look over his strand there' : 'move him from the old engine to ouro-v2 there, keeping the old one installed') : `bring him there from ${from.name}'s KVM`;
-  if (dryRun) return { ok: true, engine, text: `would ${what}. The sitter is not touched` };
+  const waits = lives ? (await ssh(`python3 - ${HOME}/housesitter waiting`, fs.readFileSync(path.join(ROOT, 'device/ouro-agent/drill.py'), 'utf8'))).stdout.trim() : '';
+  if (waits) say(`· ${waits}`);
+  const waiting = waits ? { waiting: waits } : {};
+  if (dryRun) return { ok: true, engine, ...waiting, text: `would ${what}. The sitter is not touched` };
   if (!lives) {
     const facts = await from.ssh(`${FACTS} && cd ${HOME} && { tar cf - strand.env ${OWN.join(' ')}; echo $? > strand.rc; } | base64; rc=$(cat ${HOME}/strand.rc); rm -f ${HOME}/strand.env ${HOME}/strand.rc; [ "$rc" = 0 ]`);
     if (facts.status !== 0 || !facts.stdout.trim()) return { ok: false, text: `${from.name}'s KVM: ${said(facts)}. Nothing was changed on ${name}'s` };
@@ -49,5 +53,5 @@ export async function strand({ name, host, ssh, from = null, dryRun = false, pac
   const r = await ssh(`sh ${HOME}/kit/set-up.sh '${host.replaceAll("'", '')}' 2>&1`);
   for (const l of r.stdout.split('\n').filter((l) => l.startsWith('·'))) say(l);
   const last = r.stdout.trim().split('\n').at(-1) || said(r);
-  return { ok: r.status === 0, engine: r.status === 0 ? 'v2' : engine, text: r.status === 0 ? last.replace(/^✓ /, '') : `${name}'s KVM: ${last.replace(/^✗ /, '')}` };
+  return { ok: r.status === 0, engine: r.status === 0 ? 'v2' : engine, ...waiting, text: r.status === 0 ? last.replace(/^✓ /, '') : `${name}'s KVM: ${last.replace(/^✗ /, '')}` };
 }
