@@ -32,6 +32,12 @@ test("only the owner's own asks are sent, by a name that nobody else the agent k
   assert.deepEqual(words(OWNER, { ...other, trustLevel: 'stranger' }), ['mine'], 'a passing stranger of that name asks for nothing');
 });
 
+test('who asked is found also when the card says where they did, and a promise to them is not theirs', () => {
+  const by = (head) => asksOn(card(`- **${head}:** "x"`)).asks[0].by;
+  assert.deepEqual(['1 January 2027, 4:48pm Seattle, Ada, iMessage', '1 January 2027, 4:48pm, Ada', '1 January 2027, Ada, by mail', '1 January 2027, 5pm Seattle, Ada', '1 January 2027, about 17:40, Ada', '1 January 2027, evening, Ada', 'nobody knows when, Ada'].map(by), Array(7).fill('Ada'));
+  assert.equal(by('1 January 2027, 4:48pm Seattle, Birch promised Ada, by mail'), 'Birch promised Ada');
+});
+
 test('a card says what was asked, when, and each part without the notes agents keep behind it', () => {
   const said = ['- **28 December 2026, 10:05am Seattle, Ada:** "say "hi" (twice)" (m1, step 2; more on garden/pond)', '  - [ ] Ring the bell (soon) (`ring-it`) (checked 2026-12-29: no)', '    - [X] Find the bell', '  - Done: buy a bell', 'Other text', '  - [ ] not its part', '- **nobody knows when, Ada:** no quotes', '  on two lines'].join('\n');
   const { status, asks } = asksOn(card(said));
