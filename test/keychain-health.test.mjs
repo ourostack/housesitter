@@ -7,7 +7,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { advance, bounded, BUDGET_MS, EVERY_MS, fileOf, observe, pass, readHealth, renderHealth, securityProcess, STATUS_SCRIPT } from '../src/keychain-health.mjs';
-import { readIncidents } from '../src/recovery.mjs';
+import { readIncidents, realTell, startTurn } from '../src/recovery.mjs';
+import { promptDelivery, readPromptCauses } from '../src/prompt-delivery.mjs';
+import { tellOfPrompts } from '../src/prompts.mjs';
+import { EventEmitter } from 'node:events';
 
 const start = Date.parse('2026-12-28T22:40:00Z');
 const sample = (status, process = '1:before') => ({ status, process, ...(status === 'unknown' ? { why: 'status check timed out' } : {}) });
@@ -358,4 +361,114 @@ test('a notice held for another recipient goes when that recipient is back, and 
     assert.equal(told.length, 2);
     assert.equal(told[1], back ? first.replace(/incident$/, 'recovery') : `${next.episode.id}:incident`);
   }
+});
+
+function joinedFixture(t) {
+  const state = fixture(t), admitted = new Set(), requests = [];
+  const protocol = 'housesitter-prompt/1';
+  const tell = realTell({ state, agent: 'synthetic-agent', recipient: { protocol, program: [process.execPath] },
+    promptExecute: async (_, request) => {
+      if (request.kind === 'capabilities') return { protocol, authorized: true, can_act: true, idempotent: true };
+      requests.push(request);
+      admitted.add(request.inbound_key);
+      return { protocol, inbound_key: request.inbound_key, accepted: true };
+    } });
+  const run = (status, minute, send = tell) => pass({ state, now: start + minute * 60000, check: async () => sample(status), tell: send });
+  const window = { key: 'SecurityAgent 7', owner: 'SecurityAgent', at: new Date(start).toISOString() };
+  const causes = () => readPromptCauses(state).map((c) => ({ ...c, windows: [{ owner: 'SecurityAgent', id: 7 }] }));
+  const show = (up, minute, send = tell, membership = causes()) => tellOfPrompts(up ? [window] : [], send, {
+    state, name: 'Synthetic Mac', now: start + minute * 60000, causes: membership,
+    deps: { loginSession: () => 'synthetic-login', words: async () => null, log: async () => '', ps: async () => '', jobs: async () => new Map() },
+  });
+  return { state, tell, run, show, admitted, requests };
+}
+
+test('joined keychain and prompt producers share admission in either order, but actual empty membership stays separate', async (t) => {
+  for (const producerFirst of [true, false]) {
+    const r = joinedFixture(t);
+    const first = await pass({ state: r.state, now: start, check: async () => sample('locked') });
+    assert.deepEqual(readPromptCauses(r.state)[0].windows, [], 'membership below is synthetic, not a detector observation');
+    const key = `${first.episode.id}:incident`;
+    if (producerFirst) await r.run('locked', 5);
+    await r.show(true, 6);
+    if (!producerFirst) await r.run('locked', 6);
+    assert.deepEqual([...r.admitted], [key]);
+    await r.show(true, 12);
+    await r.run('unknown', 15);
+    await r.run('unlocked', 20);
+    assert.deepEqual([...r.admitted], [key, `${first.episode.id}:recovery`]);
+    assert.match(r.requests.find((request) => request.inbound_key.endsWith(':recovery')).message, /recovered/);
+    assert.deepEqual(readHealth(r.state).pending, []);
+  }
+  const r = joinedFixture(t);
+  await r.run('locked', 0);
+  await r.show(true, 6, r.tell, readPromptCauses(r.state));
+  assert.equal(r.admitted.size, 2, 'a concurrent prompt is not evidence it belongs to the lock');
+});
+
+for (const [outcome, end] of [
+  ['sent', () => ({ ok: true })],
+  ['never sent', () => ({ ok: false, notSent: true })],
+  ['failed ambiguously', () => ({ ok: false })],
+  ['timed out', () => ({ ok: false, timedOut: true })],
+  ['interrupted', () => { throw new Error('synthetic interruption'); }],
+]) for (const closed of [false, true]) test(`joined unheard incident: information ${outcome}, prompt ${closed ? 'closed' : 'open'}`, async (t) => {
+  const r = joinedFixture(t);
+  const first = await pass({ state: r.state, now: start, check: async () => sample('locked') });
+  const key = `${first.episode.id}:incident`;
+  let information = 0;
+  const missing = async (_, options) => {
+    if (options.actionable) return { ok: false, blocked: true, missingRecipient: true };
+    information++;
+    return end();
+  };
+  if (outcome === 'interrupted') await assert.rejects(r.show(true, 6, missing), /synthetic interruption/);
+  else await r.show(true, 6, missing);
+  assert.equal(information, 1);
+  if (closed) await r.show(false, 8);
+  const ledger = () => JSON.parse(fs.readFileSync(path.join(r.state, 'prompt-delivery.json')));
+  assert.equal(ledger().episodes[0].status, 'pending', 'closing a named prompt cannot recover the keychain');
+  if (outcome === 'sent' || outcome === 'never sent') await r.run('locked', 10);
+  else await assert.rejects(r.run('locked', 10), /not accepted/);
+  assert.deepEqual([...r.admitted], outcome === 'never sent' ? [key] : []);
+  assert.deepEqual(readHealth(r.state).pending.map((p) => p.phase), ['sent', 'never sent'].includes(outcome) ? [] : ['incident']);
+  if (!closed) await r.show(true, 90, async (text, options) => {
+    if (options.actionable) return r.tell(text, options);
+    information++;
+    return { ok: false, notSent: true };
+  });
+  assert.ok((outcome === 'sent' ? 1 : 0) + r.admitted.size <= 1, 'one notice at most before recovery');
+  if (outcome === 'never sent') assert.equal(information, 1, 'the admitted incident never also retries its information notice');
+  await r.run('unlocked', 95);
+  await r.run('locked', 100);
+  await r.run('unlocked', 105);
+  assert.deepEqual([...r.admitted].map((k) => k.split(':').at(-1)), outcome === 'never sent'
+    ? ['incident', 'recovery', 'incident', 'recovery'] : ['recovery', 'incident', 'recovery']);
+  assert.equal(r.admitted.size, new Set(r.requests.map((request) => request.inbound_key)).size);
+  assert.deepEqual(readHealth(r.state).pending, []);
+});
+
+test('the real information sender distinguishes no program from uncertain delivery or an unreadable receipt', async (t) => {
+  for (const [notSent, unreadable] of [[true, false], [false, false], [true, true]]) {
+    const state = fixture(t), home = path.join(state, 'synthetic-home');
+    const bin = path.join(home, '.local', 'bin', 'ouro-v2');
+    const bundle = path.join(home, 'AgentBundles', 'synthetic-agent.ouro', 'state');
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.mkdirSync(bundle, { recursive: true });
+    fs.writeFileSync(bin, '');
+    fs.writeFileSync(path.join(bundle, 'ouro.db'), '');
+    const tell = realTell({ state, home, agent: 'synthetic-agent', recipient: undefined,
+      has: () => { if (unreadable) throw new Error('synthetic unreadable receipt'); return false; },
+      turn: async () => ({ code: 1, notSent }), messageRun: async () => { throw new Error('unexpected ordinary sender'); } });
+    const result = await tell('Synthetic information', { informational: true, inboundKey: 'synthetic-incident', logged: 'synthetic information' });
+    assert.equal(result.ok, false);
+    assert.equal(result.notSent === true, notSent && !unreadable);
+  }
+  const state = fixture(t), child = new EventEmitter();
+  child.unref = () => {};
+  const result = await startTurn({ state, home: state, quiet: true, spawn: () => {
+    process.nextTick(() => child.emit('error', new Error('synthetic missing executable')));
+    return child;
+  } });
+  assert.equal(result.notSent, true);
 });

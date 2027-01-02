@@ -168,6 +168,23 @@ import Testing
         #expect(fleet.macs.map(\.word) == ["Up"], "what was last seen stays")
     }
 
+    /// On a slow first open the first round alone can outlast ``Fleet/patience`` (a CI run took 15.1 s, #2135): still connecting. Asked
+    /// again and silent still, it can't be reached.
+    @Test func aFirstTryLongerThanPatienceIsStillConnecting() async throws {
+        actor Slow { var first = true; func once() -> Bool { defer { first = false }; return first } }
+        let store = try #require(UserDefaults(suiteName: UUID().uuidString)), slow = Slow()
+        store.set(["http://127.0.0.1:9"], forKey: "kvms")
+        store.set(Data(#"[{"name":"Studio","word":"Up","tone":"good","kvm":"http://127.0.0.1:9"}]"#.utf8), forKey: "macs")
+        let fleet = Fleet(store: store) {
+            if await slow.once() { try? await Task.sleep(for: .seconds(Fleet.patience + 1)) }
+            return []
+        }
+        await fleet.refresh()
+        #expect(fleet.reachedAny == nil && fleet.macs.map(\.lost) == [false], "one try")
+        await fleet.refresh()
+        #expect(fleet.reachedAny == false && fleet.macs.map(\.lost) == [true], "two")
+    }
+
     @Test func readsHousesittersOwnWorkAndNeverLosesTheMacsOverIt() throws {
         let read = { (own: String) in try JSONDecoder().decode(Fleet.Answer.self, from: Data(#"{"macs":[{"name":"A","word":"Up","tone":"good"}],"own_work":\#(own)}"#.utf8)) }
         let desk = try read(#"{"now":{"text":"Tidying the attic","why":null,"since":1000},"past":[{"text":"Fixed the gate","why":"It squeaked.","at":1000}]}"#).desk
@@ -221,6 +238,18 @@ import Testing
         #expect(Fleet.gable(gone, reachedAny: true).words == "Connecting…", "what one said before is not how it is now")
         gone[0].lost = true
         #expect(Fleet.gable(gone, reachedAny: true) == Fleet.Gable(words: "Can’t reach A", lines: "Can’t reach\nA", short: "Can’t reach one Mac"), "a long name gets a line of its own before it goes")
+    }
+
+    @Test func anEmptyHousesitterDoesNotCountAsAMacNeedingALook() {
+        let empty = Self.macs(#"[{"name":"kvm-new","word":"No Mac yet","tone":"warn"}]"#)[0]
+        let trouble = Self.macs(#"[{"name":"A","word":"Frozen","tone":"bad"},{"name":"B","word":"Off","tone":"bad"},{"name":"C","word":"Needs a look","tone":"bad"}]"#)
+        #expect(Fleet.gable(trouble + [empty], reachedAny: true).words == "3 Macs need a look")
+        #expect(Fleet.gable([empty], reachedAny: true).words == "New Housesitter: no Mac yet")
+
+        var unreachable = empty
+        unreachable.lost = true
+        #expect(Fleet.gable([unreachable], reachedAny: true).words == "Can’t reach New Housesitter")
+        #expect(Fleet.gable([unreachable, trouble[0]], reachedAny: true).words == "A: frozen")
     }
 
     /// A Mac that says only what kind it is gets its agent's name, and no window says a name twice.
@@ -374,8 +403,8 @@ import Testing
         try JSONDecoder().decode(Wanted.Report.self, from: Data(#"{"agent": "Agent \#(mac)", "mac": "\#(mac)", "at": \#(at), "quiet": \#(quiet), "id": "\#(mac)", "asks": [\#(asks)], "leave": [\#(leave)]}"#.utf8))
     }
 
-    private func ask(_ id: String, changed: Double = 1000, waits: Bool = false, _ parts: String...) -> String {
-        #"{"id": "\#(id)", "words": "\#(id)", "asked": 1000, "changed": \#(changed), "waits": \#(waits), "parts": [\#(parts.joined(separator: ","))]}"#
+    private func ask(_ id: String, changed: Double = 1000, waits: Bool = false, working: String? = nil, _ parts: String...) -> String {
+        #"{"id": "\#(id)", "words": "\#(id)", "asked": 1000, "changed": \#(changed), "waits": \#(waits), "working": \#(working.map { "\"\($0)\"" } ?? "null"), "parts": [\#(parts.joined(separator: ","))]}"#
     }
 
     private let open = #"{"text": "a", "done": false}"#, now = #"{"text": "a", "done": false, "who": {"now": true}}"#, later = #"{"text": "a", "done": false, "who": {"now": false, "next": 5000}}"#
@@ -384,6 +413,66 @@ import Testing
         let wanted = Wanted([try report("one", ask("waits", waits: true, now) + "," + ask("now", now) + "," + ask("later", later) + "," + ask("nobody", open))])
         for (group, id) in [(Wanted.Group.needsYou, "waits"), (.now, "now"), (.later, "later"), (.nobody, "nobody")] { #expect(wanted.things(group).map(\.id) == [id]) }
         #expect(wanted.needsYou == 1 && wanted.quiet.isEmpty)
+    }
+
+    /// A session has the whole of it, so no part gets a name, and it counts only while its Mac still reports.
+    @Test func aSessionOnTheWholeOfAThingIsWorkOnItNow() throws {
+        let all = [ask("open", working: "this", open), ask("later", working: "this", later), ask("waits", waits: true, working: "this", open), ask("shared", working: "several", open), ask("newer word", working: "x", open)].joined(separator: ",")
+        let wanted = Wanted([try report("one", all)])
+        #expect(Set(wanted.things(.now).map(\.id)) == ["open", "later"] && wanted.things(.needsYou).map(\.id) == ["waits"] && Set(wanted.things(.nobody).map(\.id)) == ["shared", "newer word"])
+        #expect(wanted.things.first { $0.id == "shared" }?.session == .several && wanted.things.first { $0.id == "newer word" }?.session == nil)
+        #expect(wanted.things.first { $0.id == "open" }?.parts[0].who.isEmpty == true)
+        let quiet = try report("one", quiet: true, ask("open", working: "this", open)), other = try report("two", ask("open", open))
+        #expect(Wanted([quiet]).things[0].group == .old && Wanted([quiet, other]).things[0].group == .nobody)
+    }
+
+    @Test func recordedWaitsNeverAssignAnyoneOrTickAPart() throws {
+        let waiting = #"{"text":"a","done":false,"wait":{"state":"waiting","reason":"a review","since":1000}}"#
+        let ready = #"{"text":"b","done":false,"who":{"now":false,"next":5000},"wait":{"state":"ready","reason":"the review finished","since":2000}}"#
+        let unknown = #"{"text":"c","done":false,"wait":{"state":"future-state","reason":"not checked","since":null}}"#
+        let done = #"{"text":"d","done":true,"wait":{"state":"waiting","reason":"obsolete","since":1000}}"#
+        let thing = try #require(Wanted([try report("one", ask("x", waiting, ready, unknown, done, open))]).things.first)
+        #expect(thing.parts[0].who.isEmpty && thing.parts[0].wait?.summary == "Waiting: a review")
+        #expect(thing.parts[0].wait?.since == Date(timeIntervalSince1970: 1))
+        #expect(!thing.parts[1].done && thing.parts[1].wait?.summary == "Wait ended: the review finished")
+        #expect(thing.parts[2].wait?.summary == "Wait state unknown: not checked" && thing.parts[2].wait?.since == nil)
+        #expect(thing.parts[3].wait == nil && thing.parts[4].wait == nil)
+        #expect(thing.group == .later && thing.waiting.isEmpty)
+    }
+
+    @Test func waitChangesUseTheNewestFreshWordNotAnOlderMacOrKVM() throws {
+        let waiting = #"{"text":"a","done":false,"wait":{"state":"waiting","reason":"a review","since":1000}}"#
+        let ready = #"{"text":"a","done":false,"wait":{"state":"ready","reason":"review finished","since":2000}}"#
+        let fresh = try report("one", at: 4000, ask("x", changed: 3000, ready))
+        for reports in [
+            [fresh, try report("one", at: 1000, ask("x", changed: 3000, waiting))],
+            [fresh, try report("two", at: 2000, ask("x", changed: 3000, waiting))],
+            [fresh, try report("two", at: 9000, quiet: true, ask("x", changed: 9000, waiting))]
+        ] {
+            #expect(Wanted(reports).things[0].parts[0].wait?.state == "ready")
+            #expect(Wanted(reports.reversed()).things[0].parts[0].wait?.state == "ready")
+        }
+        let legacy = try report("one", at: 5000, ask("x", changed: 4000, open))
+        #expect(Wanted([legacy, fresh]).things[0].parts[0].wait == nil, "no old wait is borrowed into newer unknown data")
+        #expect(try Wanted([report("one", quiet: true, ask("x", waiting))]).things[0].group == .old)
+        for other in ["one", "z"] {
+            let conflict = try report(other, at: 4000, ask("x", changed: 3000, waiting))
+            for reports in [[fresh, conflict], [conflict, fresh]] {
+                #expect(Wanted(reports).things[0].parts[0].wait?.summary == "Wait state unknown: reports disagree about this wait")
+            }
+        }
+        let older = #"{"text":"a","done":false}"#, over = #"{"text":"a","done":false,"wait":null}"#
+        for (mac, at) in [("one", 4001.0), ("one", 4000), ("two", 4001)] {
+            #expect(Wanted([fresh, try report(mac, at: at, ask("x", changed: 3000, older))]).things[0].parts[0].wait?.state == "ready", "an older Mac or KVM can't say, which takes nothing back")
+        }
+        #expect(Wanted([fresh, try report("one", at: 4001, ask("x", changed: 3000, over))]).things[0].parts[0].wait == nil, "one that can say has said it is over")
+        for at in [4000.0, 4001] {
+            #expect(Wanted([fresh, try report("two", at: at, ask("x", changed: 3000, over))]).things[0].parts[0].wait?.state == "ready", "one Mac with none recorded takes nothing back from another")
+        }
+        let staleDuplicate = try report("one", at: 4000, quiet: true, ask("x", changed: 9000, waiting))
+        for reports in [[staleDuplicate, fresh], [fresh, staleDuplicate]] {
+            #expect(Wanted(reports).things[0].parts[0].wait?.state == "ready")
+        }
     }
 
     /// Two Macs keep the same thing: the newest word on its parts, and whichever has one.

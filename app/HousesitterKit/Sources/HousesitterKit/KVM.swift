@@ -8,8 +8,12 @@ public struct KVMError: Error, Equatable {
     public var refused = false
     /// It could be reached and took too long.
     public var slow = false
+    /// It did nothing with what it was asked, and won't later.
+    var untaken = false
     /// The HTTP status, when the KVM answered.
     public var status: Int?
+    /// The KVM's own page answered, and not what stands in front of it while that is down.
+    var there: Bool { status.map { $0 != 502 && $0 != 504 } ?? false }
 }
 
 /// One KVM on the tailnet, asked over HTTPS. Tailscale says who is asking; the app holds no password.
@@ -65,7 +69,7 @@ public struct KVM: Sendable, Hashable {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
             let no = try? JSONDecoder().decode(Refusal.self, from: data)
-            throw KVMError(said: no?.error, refused: 400..<500 ~= status, status: status)
+            throw KVMError(said: no?.error, refused: 400..<500 ~= status, untaken: no?.untaken == true, status: status)
         }
         do { return try JSONDecoder().decode(Answer.self, from: data) } catch { throw KVMError() }
     }
@@ -73,4 +77,4 @@ public struct KVM: Sendable, Hashable {
 
 public struct Nothing: Decodable, Sendable {}
 
-private struct Refusal: Decodable { var error: String? }
+private struct Refusal: Decodable { var error: String?, untaken: Bool? }

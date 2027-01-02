@@ -2,6 +2,8 @@
 
 The sitter (`device/sitter.py`) is deterministic: it watches, unlocks and power-cycles by rule. This guide puts an agent with judgment beside it, on the same KVM. **Housesitter** is a real [Ouro](https://github.com/ourostack/ouroboros) agent, hatched through Ouro's serpent guide. It uses the sitter's operations as its hands ([plugins/housesitter](../plugins/housesitter/)), talks with Ari's other agent Ouroboros over GitHub gists, and depends on no Mac.
 
+**He runs on [ouro-v2](https://github.com/ourostack/ouroboros/blob/main/engine/README.md) now, and `housesitter strand` puts him there**: see [A second Mac](#a-second-mac-one-housesitter-with-a-strand-on-each-kvm) next. Sections 1 to 4 are how he was first hatched, on the engine before it, and are kept for that and for the [way back](#the-way-back).
+
 It was first done on 2026-11-10 on a GL.iNet Comet RM1 (RM1PE firmware V1.7.1, Buildroot, BusyBox init, 987 MB RAM, no swap), next to a Mac mini. Every screenshot below is from that run. Times are UTC.
 
 ## What you need
@@ -13,7 +15,36 @@ It was first done on 2026-11-10 on a GL.iNet Comet RM1 (RM1PE firmware V1.7.1, B
 
 ## A second Mac: one Housesitter, with a strand on each KVM
 
-There is one Housesitter, however many Macs it looks after. Each KVM runs a strand of it, so Housesitter can still see and help a Mac when another KVM is down. Ari chose this on 2026-12-23; before that, this guide gave each KVM an agent of its own. **The steps for adding a strand are not written yet**: don't hatch a second agent.
+There is one Housesitter, however many Macs it looks after. Each KVM runs a strand of it, so Housesitter can still see and help a Mac when another KVM is down. Ari chose this on 2026-12-23; before that, this guide gave each KVM an agent of its own. Don't hatch a second agent. From a controller that has both KVMs' keys, once `housesitter adopt attic` is done:
+
+```sh
+housesitter strand mini                  # first move him from the old engine to ouro-v2 where he already lives
+housesitter strand attic --from mini     # then bring him to attic's KVM from mini's
+```
+
+The config on the controller has to say each Mac's hostname (`macs.attic.watch.by`), because he knows a Mac's messages and heartbeat by it. Run it again after a stop, and it finishes. `--dry-run` says what it would do. It never touches the sitter, and stops before changing anything when the KVM is short of memory or room, or his model doesn't answer.
+
+**One memory.** Every strand works from the same private repository, and the copies tell each other what they did in small encrypted notes there ([One agent on several machines](https://github.com/ourostack/ouroboros/blob/main/engine/README.md#one-agent-on-several-machines-ouro-v2)). The KVMs never talk to each other directly, so a tailnet policy that keeps them apart can stay.
+
+**One answer.** All strands read the same peer gist. A message goes to the strand on the KVM of the Mac it came from, whose hands reach that Mac. When that KVM has been silent for three minutes, the first of the others takes it, and the strand that was away leaves what was answered meanwhile alone. An answer that comes after another strand's is not sent. What the sitter or a Mac's heartbeat says is only ever that KVM's own strand's to see to.
+
+**What it needs**, measured on a GL-RM1PE on 2026-12-31 with v2-2.0.344 and Opus 5.5: 22 to 27 MB while idle and 35 MB at most during a turn, plus 25 MB for the plugin's tools once they are used, against about 200 MB for the engine before it. On disk, 60 MB for each of two versions, and 20 MB for git. No Node: Desk's own server would take 187 MB, so the cards the app shows come from the plugin's `house_card`.
+
+**What he sees and what it costs.** ouro-v2 hides most tools behind a search, so the move puts all of his in `frontTools` in `agent.json`. The engine would also give him a heartbeat (48 model turns a day) and a weekly review of his tools. He had neither before, so both are in his `habits` as `status: paused`; change that to `active` to have one.
+
+**What keeps it going.** This firmware has no systemd, so `boot-start.sh`, from root's crontab every minute, starts the agent when it isn't running, has `ouro-v2 mind` restart one that has frozen, and once a day installs the newest release. It restarts him between turns, and goes back a version if the new one won't start; that version isn't tried again. `/etc/init.d/S99ouro-v2 stop` keeps him off until `start`.
+
+### The way back
+
+`sh /userdata/ouro/kit/way-back.sh` on the KVM. Where he was on the old engine, that starts again with the settings it had; it stays installed until somebody removes it. On a KVM he was new on, he is taken off. His memory is kept either way, and the app goes on showing what was said.
+
+The old engine doesn't know about other strands, so it would answer what they answer. The script therefore asks for him to be taken off the other KVMs first; `--anyway` goes back at once. For the same reason, move the KVM he lives on before you bring him to a second one.
+
+### Setting up the pair
+
+The iPhone app talks to Housesitter wherever it answers. A strand counts as the same Housesitter only if its agent has the same name on both KVMs. The app writes to a KVM that is already working on something of yours, or else to the first one you added that answers. If that KVM then stays silent for about 15 seconds, the app sends your message to the other, along with what was said on the first. It doesn't if the first KVM's agent may already have begun on the message, or if that KVM has an older page, which can't give a message back. The message then stays there, and within a minute you can go on with the other KVM. When the first is back, it shows what became of the message, or the app offers to send it again if it never arrived. The KVMs can't reach each other, so the phone carries the conversation between them and shows it as one.
+
+A KVM that was off, or that Tailscale says is offline, holds the messages the app may have sent elsewhere. Once your phone has seen its message waiting on a KVM, it leaves it there, and that KVM answers it without asking anyone. A message he was already working on when the KVM lost power ends there, because the other KVM may have done it since, and the app says so unless the other answered. With one KVM, he goes on with it. This needs an ouro-v2 release with `boot_id`, which the KVM installs by itself. Any other message waits until a phone with the chat open has found that no other KVM answered it, which takes a minute and needs every KVM to be reachable. If one of them is dead, the chat says the message is waiting and you can ask again. Two cases can still make both KVMs act on one message: a KVM that began on it and then lost only its network, which Tailscale can take two minutes to notice, and one so slow that it answers nothing for as long as one that is off. The app then shows one answer. If both KVMs go silent in turn, a message can go back to the first as a new one, and may then show twice on a phone that didn't send it. The page in a browser talks to the one KVM it came from. When that KVM's Housesitter is unavailable, it links to another KVM's page and moves no messages.
 
 Adopt each pair separately. Confirm its HDMI, HID USB and optional Mac power plug are on the same target before running `housesitter adopt <mac> --address <its-kvm> --fingerprint <its-certificate>`. Store the target's own permanent password with `housesitter secret <mac> mac-password` before adopting. Use separate Mac entries, per-Mac Keychain items and SSH keys; do not copy a configured filesystem or restore another Mac's sealed credentials. On a controller that already knows another Mac, adoption does not scan for the second KVM.
 
@@ -134,7 +165,7 @@ Doctor reads the KVM's `env.sh` without executing it. Literal exported `OURO_OPE
 
 ## 5. Talking with Ouroboros
 
-Free text, both ways, over two secret gists: one immutable file per message (`<UTC>-<id>.json`). The writer prunes files over 24 hours old in the same write. Housesitter uses the plugin's `peer_send`/`peer_inbox`; Ouroboros, on any Mac, runs `housesitter peer send "<text>"` and `housesitter peer inbox`. GitHub limits gist writes to about 100 an hour per user, across all of that user's tokens, so keep anything periodic to reads.
+Free text, both ways, over two secret gists: one immutable file per message (`<UTC>-<id>.json`). The writer prunes files over 24 hours old in the same write. Housesitter uses the plugin's `peer_send`/`peer_inbox`; on a Mac, use `housesitter peer inbox` to read or `housesitter peer send "<text>" --why "<who asked and what they asked>"` to send manually. GitHub limits gist writes to about 100 an hour per user, across all of that user's tokens, so keep anything periodic to reads.
 
 First round trip, 2026-11-10 04:17. Ouroboros's side asked what the sitter and Housesitter's own eyes said about the mini. About 30 seconds later the answer came back:
 
@@ -146,7 +177,7 @@ What keeps the link cheap and alive:
 
 - **No caps of our own.** Both ends queue each send on disk and write it at once, everything queued in one PATCH. Only GitHub's rate limit makes a message wait: its Retry-After is honoured and logged, and the message goes then. (Until 19 November there was a cap of 10 an hour each way; it stalled a Mac's setup for 20 minutes.)
 - **A watcher on each end.** On the KVM, `watch.py` wakes Housesitter. On the Mac, the LaunchAgent `bot.ouro.housesitter-peer-watch` runs `housesitter peer watch --agent ouroboros --every 60`: it polls Housesitter's gist with an ETag, wakes Ouroboros when there's something new, and flushes anything still queued. Don't rely on an Ouro habit for this before 0.1.0-alpha.1023: until then the private runtime denied every habit wake.
-- **A wake is not a reply.** On ouro-v2, `peer watch` records the message IDs as soon as the agent's journal shows it took the wake. Until then it retries with the same `run-turn --inbound-key`, even after a restart, until the message is read or leaves the gist. A turn that fails after that isn't tried again: the message stays unread in the inbox. New messages get a separate turn. On older agents `ouro msg` has no such key: the watch retries a refusal, but if the command was interrupted it logs `wake unconfirmed` rather than risk sending twice. Use `housesitter peer inbox --peek` to see the messages without marking them read.
+- **Answer in the turn that heard the message.** On ouro-v2, the watch sends that turn's final answer on the peer link, in one reply tied to the newest included message. If no answer is needed, the turn finishes with `NO_REPLY`. It does not need to run `peer send`. If the turn pauses for an approval, its answer goes out after that; if this Mac restarts during the turn, the watch sends the answer Ouro saved. Ouro shows only 2,000 characters of each saved message, and a cut answer says so. The watch still records acceptance before the turn finishes and retries unaccepted wakes with the same `run-turn --inbound-key`. It does not replay a failed accepted turn or mark its messages read. New messages get a separate turn. On older agents, reply manually with `peer send` and `--why`. Their unkeyed `ouro msg` wake is retried on refusal, but an interrupted wake is logged as `wake unconfirmed` rather than risk sending it twice. Use `housesitter peer inbox --peek` to see the messages without marking them read.
 - **Label drills.** Before stopping either agent on purpose, mark the drill on both ends (`housesitter peer drill "<label>" --minutes 30` on the Mac; the same `drill.json` in `/userdata/ouro/housesitter/` on the KVM). Everything on the link is then labelled `[planned drill: <label>]`. Without the label, 2026-11-10's heal test reached Ari as an overnight outage.
 - **The right token.** GitHub limits gist reads per token, too. Without `GH_TOKEN`, the Mac end reads with gh's token for the gists' owner (`peer.user`, default `arimendelow`), not gh's active account. On the night, the active account's token was spent and every read returned 403.
 

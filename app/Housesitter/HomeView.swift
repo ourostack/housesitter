@@ -73,7 +73,7 @@ struct HomeView: View {
         .onChange(of: alerts.tapped, initial: true) { follow() }
         .onChange(of: fleet.sitter == nil) { follow() }
         .onChange(of: asking == nil) { if $1 { Task { await fleet.refreshAsks() } } } // you may just have given it leave
-        .onChange(of: fleet.sitter?.kvm, initial: true) { if let kvm = $1 { Told.keep(kvm) } }
+        .onChange(of: fleet.strands, initial: true) { if !$1.isEmpty { Told.keep($1) } }
     }
 
     private static var phoneIsDark: Bool {
@@ -96,8 +96,9 @@ struct HomeView: View {
                             front(beside: true) { path = [$0] }.frame(width: book.first.width)
                             ZStack {
                                 Wall()
-                                if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id) }
+                                if let id = path.last ?? facing { MacView(id: id, asking: $asking, controlling: $controlling, full: $full).id(id).transition(.opacity) }
                             }
+                            .ouroAnimation(.slow, value: path.last ?? facing) // the house stays, so the Mac beside it fades into the next
                         }
                         .modifier(Sky())
                         .background { Unspoken(hidden: covered).allowsHitTesting(false) }
@@ -159,7 +160,7 @@ struct HomeView: View {
                     // Not before the first look: one thing to read at a time. Once you have said no to notifications, its work comes first.
                     if needs == 0, looked || fleet.hasOffNetworkReports || fleet.wantedTrouble != nil { asked }
                     if alerts.allowed == false { desk }
-                    if !fleet.macs.isEmpty, looked || !fleet.macs.contains(where: { $0.mayControl || $0.unheard }) {
+                    if !fleet.macs.isEmpty, looked || alerts.answerShown || !fleet.macs.contains(where: { $0.mayControl || $0.unheard }) {
                         offer.font(.subheadline).foregroundStyle(Paint(scheme).soft).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if alerts.allowed != false { desk }
@@ -171,7 +172,7 @@ struct HomeView: View {
         }
         .refreshable { await fleet.refresh() }
         .modifier(Grounds())
-        .safeAreaBar(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if let sitter = fleet.sitter {
                 AskField("Ask Housesitter") { asking = Asking(sitter: sitter) }.frame(maxWidth: 412).padding(.horizontal, 24).padding(.bottom, 4)
             }
@@ -212,9 +213,13 @@ struct HomeView: View {
 
     /// Notifications, until they are on. After a no, iOS leaves only its Settings to turn them on.
     @ViewBuilder private var offer: some View {
-        if let trouble = alerts.trouble { Text(trouble) } else if alerts.allowed == nil {
-            Button { Task { await alerts.ask() } } label: { Label("Get told when a Mac needs you", systemImage: "bell").multilineTextAlignment(.leading) }
-                .fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+        if let trouble = alerts.trouble { Text(trouble) } else if alerts.allowed == nil, alerts.answerShown {
+            VStack(alignment: .leading, spacing: 4) {
+                Button { Task { await alerts.ask() } } label: { Label("Get told when a Mac needs you", systemImage: "bell").multilineTextAlignment(.leading) }
+                    .fontWeight(.semibold).foregroundStyle(.tint).frame(minHeight: 44)
+                Text("Mac alerts, answers, and requests for your OK, even when you leave the app.")
+                    .font(.footnote).foregroundStyle(Paint(scheme).soft)
+            }
         } else if alerts.allowed == false {
             ViewThatFits(in: .horizontal) { HStack { off }; VStack(alignment: .leading, spacing: 0) { off } }
         }
@@ -520,14 +525,14 @@ private struct Arrival: View {
     }
 
     private var what: String {
-        if fleet.tailscaleOff { return "Tailscale is off on this phone." }
+        if fleet.tailscaleOff { return "Tailscale isn’t on this phone." }
         if !fleet.identityTrouble.isEmpty { return "Your KVM answers, but can’t check who you are." }
         guard long else { return "Looking for your Macs…" }
         return fleet.unnamed ? "Can’t tell where to look yet." : "No Mac has answered yet."
     }
 
     private var more: String {
-        if fleet.tailscaleOff { return "Turn it on and your Macs show up here by themselves." }
+        if fleet.tailscaleOff { return "Install Tailscale, sign in to the same network as your Mac’s KVM, and turn it on. Housesitter must be running on that KVM." }
         if !fleet.identityTrouble.isEmpty { return "Tailscale on the KVM isn’t saying who’s asking. This keeps trying." }
         guard long else { return "They’re found through Tailscale." }
         return fleet.unnamed ? "Tailscale is on, but this phone hasn’t said which Tailscale network it’s on. This keeps trying."
