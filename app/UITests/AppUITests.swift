@@ -880,6 +880,39 @@ private extension XCUIElementQuery {
         let waiting = see("Waiting for your conversation to load", 12)
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 30))
     }
+
+    func testAFirstLateFailedReadKeepsConnecting() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/late-read")!)
+        defer { _ = try? Data(contentsOf: URL(string: "\(sample)/sample/chat/read-again")!) }
+        see("Ask Housesitter").tap()
+        _ = see("Getting your conversation", 5)
+        picture("chat first frame connecting")
+        _ = see("Waiting for your conversation to load", 12)
+        sleep(17)
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/reads")!)
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Int]])
+        let reads = try XCTUnwrap(state["reads"])
+        XCTAssertFalse(reads.isEmpty)
+        XCTAssertTrue(reads.values.allSatisfy { $0 == 2 }, "each KVM failed its first read after 16 seconds and the real chat is trying again")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting for your conversation to load'")).firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'reach Housesitter'")).firstMatch.exists)
+        picture("chat after one late failed read")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/read-again")!)
+        _ = see("Housesitter looks after your Macs", 15)
+        picture("chat connected after retry")
+    }
+
+    func testALateRefusalKeepsItsExplanation() async throws {
+        launch()
+        _ = see("Studio")
+        _ = try await URLSession.shared.data(from: URL(string: "\(sample)/sample/chat/refused")!)
+        defer { _ = try? Data(contentsOf: URL(string: "\(sample)/sample/chat/read-again")!) }
+        see("Ask Housesitter").tap()
+        _ = see("The KVM refused this read", 35)
+        picture("chat explicit refusal after first late read")
+    }
 }
 
 extension XCUIApplication {
