@@ -15,11 +15,12 @@ const SCRIPTS = fileURLToPath(new URL('../device/ouro-agent/', import.meta.url))
 const pack = () => ({ scripts: 'U0NSSVBUUw==', plugin: 'UExVR0lO' });
 
 // A KVM: what its first look says, and how set-up.sh ends.
-function kvm(looks, { ends = '· settings\n✓ Housesitter lives on attic\'s KVM: ouro-v2 v2-2.0.344', status = 0 } = {}) {
+function kvm(looks, { waits = '', ends = '· settings\n✓ Housesitter lives on attic\'s KVM: ouro-v2 v2-2.0.344', status = 0 } = {}) {
   const asked = [];
   const ssh = async (cmd, input = '') => {
     asked.push([cmd, input]);
     if (cmd.includes('S99ouro-v2 ] && echo')) return { status: 0, stdout: looks, stderr: '' };
+    if (cmd.startsWith('python3 -')) return { status: 0, stdout: waits, stderr: '' };
     if (cmd.includes('strand.env')) return { status: 0, stdout: 'T1dO', stderr: '' };
     return cmd.includes('set-up.sh') ? { status, stdout: ends, stderr: '' } : { status: 0, stdout: '', stderr: '' };
   };
@@ -47,18 +48,61 @@ test('on the old engine he is moved, a dry run only says so, and a set-up that s
   const old = 'old\n/userdata/ouro/home/AgentBundles/Housesitter.ouro\n';
   const dry = kvm(old);
   assert.match((await strand({ name: 'mini', host: 'mini', ssh: dry.ssh, dryRun: true, pack })).text, /^would move him from the old engine/);
-  assert.equal(dry.asked.length, 1);
+  assert.equal(dry.asked.some(([cmd]) => cmd.includes('kit')), false);
   const stuck = kvm(old, { status: 1, ends: "· settings\n✗ his model doesn't answer. Nothing that runs was stopped" });
   const r = await strand({ name: 'mini', host: 'mini', ssh: stuck.ssh, pack });
   assert.deepEqual([r.ok, r.engine], [false, 'old']);
   assert.match(r.text, /his model doesn't answer/);
 });
 
+test('a message that already waits is said before he is touched, in a dry run too', async () => {
+  const lives = 'v2\n/userdata/ouro/home/AgentBundles/Housesitter.ouro\n', waits = 'already waiting for his answer: 1 message\n';
+  const dry = await strand({ name: 'mini', host: 'mini', ssh: kvm(lives, { waits }).ssh, dryRun: true, pack });
+  assert.equal(dry.waiting, waits.trim());
+  const mini = kvm(lives, { waits }), before = [];
+  await strand({ name: 'mini', host: 'mini', ssh: mini.ssh, pack, say: (l) => { if (l.includes('already waiting')) before.push(mini.asked.length); } });
+  assert.deepEqual(before, [2], 'only the two looks came first');
+  assert.match(mini.asked[2][0], /kit/);
+});
+
+test('the mark on planned work: what waits is said, a longer drill goes on, and what waited gets five minutes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-drill-')), file = path.join(dir, 'drill.json');
+  const run = (...args) => { const r = spawnSync('python3', [path.join(SCRIPTS, 'drill.py'), dir, ...args], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const put = (f, v) => fs.writeFileSync(path.join(dir, f), JSON.stringify(v)), read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const left = () => Math.round((Date.parse(read().until) - Date.now()) / 60e3), inbox = (pending, age = 0) => put('watch-state.json', { agent: { checked_at: Date.now() - age * 60e3, pending, oldest_at: Date.now() - 7.5 * 60e3 } });
+  assert.equal(run('waiting'), '');
+  inbox(0);
+  assert.equal(run('waiting'), '');
+  inbox(2);
+  assert.match(run('waiting'), /2 messages, the oldest for 7 min/);
+  inbox(0, 4);
+  assert.match(run('waiting'), /can't be told/);
+
+  inbox(1);
+  run('start', 'a move', '20');
+  assert.deepEqual([read().label, left()], ['a move', 20]);
+  run('end', '0');
+  assert.equal(left(), 5);
+  run('start', 'a move', '20');
+  run('end', '1');
+  assert.ok(left() <= 0, 'work that failed leaves nobody to answer');
+
+  const longer = { label: 'a battle test', until: new Date(Date.now() + 60 * 60e3).toISOString() };
+  put('drill.json', longer);
+  run('start', 'a move', '20');
+  run('start', 'a move', '20'); // the first was cut off
+  assert.equal(left(), 60);
+  run('end', '0');
+  assert.deepEqual(read(), longer);
+  run('end', '0');
+  assert.deepEqual(read(), longer, "somebody else's drill is not ended");
+});
+
 test('the kit has everything set-up.sh installs', () => {
   const list = spawnSync('tar', ['tf', '-'], { input: Buffer.from(kit().scripts, 'base64'), encoding: 'utf8' }).stdout;
   const wants = [...fs.readFileSync(path.join(SCRIPTS, 'set-up.sh'), 'utf8').matchAll(/for f in ([^;]+);/g)].flatMap((m) => m[1].split(' '));
   assert.ok(wants.length >= 6);
-  for (const f of [...wants, 'set-up.sh', 'way-back.sh', 'get-ouro-v2.py', 'agent-json-v2.py', 'keep-talk.py']) assert.match(list, new RegExp(`\\./${f.replaceAll('.', '\\.')}$`, 'm'));
+  for (const f of [...wants, 'set-up.sh', 'way-back.sh', 'get-ouro-v2.py', 'agent-json-v2.py', 'keep-talk.py', 'drill.py']) assert.match(list, new RegExp(`\\./${f.replaceAll('.', '\\.')}$`, 'm'));
 });
 
 // A KVM's folders, with an `ouro-v2` that notes what it is asked and starts a pretend daemon.
@@ -176,8 +220,16 @@ test('the way back puts the old engine on again, and the new one can no longer s
   assert.match(m.sh('way-back.sh').stdout, /can't say whether he also lives on another KVM/);
   assert.equal(m.engine('status').status, 0);
   m.put('copies', '{"data": {"copies": [{"name": "here-kvm", "here": true, "alive": true, "stopped": false}]}}');
+  const drill = () => JSON.parse(fs.readFileSync(path.join(m.ouro, 'housesitter/drill.json'), 'utf8'));
+  assert.throws(drill, /ENOENT/, 'nothing has begun');
+  fs.mkdirSync(path.join(m.ouro, 'housesitter'));
+  fs.writeFileSync(path.join(m.ouro, 'housesitter/watch-state.json'), JSON.stringify({ agent: { checked_at: Date.now(), pending: 1, oldest_at: Date.now() - 60e3 } }));
+  fs.writeFileSync(path.join(m.init, 'S99ouro'), `#!/bin/sh\necho "S99ouro $1" >>${m.data}/asked\ncp ${m.ouro}/housesitter/drill.json ${m.data}/meanwhile\necho "ouro running"\n`);
   const r = m.sh('way-back.sh');
+  assert.match(r.stdout, /^· already waiting for his answer: 1 message/);
   assert.match(r.stdout, /back on the old engine: ouro running/, r.stderr);
+  const minutes = (d) => Math.round((Date.parse(d.until) - Date.now()) / 60e3);
+  assert.deepEqual([minutes(JSON.parse(fs.readFileSync(path.join(m.data, 'meanwhile'), 'utf8'))), minutes(drill())], [20, 5]);
   assert.equal(fs.readFileSync(path.join(m.bundle, 'agent.json'), 'utf8'), 'old');
   assert.deepEqual([fs.existsSync(path.join(m.init, 'S99ouro-v2')), fs.existsSync(path.join(m.bundle, 'state/ouro.db'))], [false, false]);
   assert.equal(fs.readdirSync(path.join(m.bundle, 'state')).filter((f) => f.startsWith('ouro.db.v2-')).length, 1, 'what he did meanwhile is kept');
@@ -197,7 +249,7 @@ test('a move that was cut off is finished by running it again, and keeps the set
   put(path.join(bin, 'git'), '#!/bin/sh\necho git\n');
   put(path.join(bin, 'crontab'), '#!/bin/sh\n[ "$1" = - ] && cat >/dev/null || echo boot-start.sh\n');
   put(path.join(bin, 'pgrep'), `#!/bin/sh\n[ -f ${old} ]\n`);
-  put(path.join(m.init, 'S99ouro'), `#!/bin/sh\n[ "$1" != stop ] || rm -f ${old}\necho "old $1" >>${m.data}/asked\n`);
+  put(path.join(m.init, 'S99ouro'), `#!/bin/sh\n[ "$1" != stop ] || { rm -f ${old}; sed 's/.*"until": "\\([^"]*\\)".*/\\1/' ${m.ouro}/housesitter/drill.json >${m.data}/held; }\necho "old $1" >>${m.data}/asked\n`);
   const kitDir = path.join(m.data, 'kit'), watch = `#!/bin/sh\necho "watch $1" >>${m.data}/asked\n`;
   fs.cpSync(SCRIPTS, kitDir, { recursive: true });
   put(path.join(kitDir, 'S99housesitter-samples'), '#!/bin/sh\n'); // the real two would start real programs here
@@ -211,6 +263,9 @@ test('a move that was cut off is finished by running it again, and keeps the set
   m.put('stuck', '');
   assert.match(setUp().stdout, /his records didn't come over/);
   assert.deepEqual([fs.existsSync(old), m.asked().at(-1)], [false, 'watch start']);
+  const drill = () => JSON.parse(fs.readFileSync(path.join(m.ouro, 'housesitter/drill.json'), 'utf8'));
+  assert.ok(Date.parse(fs.readFileSync(path.join(m.data, 'held'), 'utf8')) > Date.now(), 'the sitter knew while he was stopped');
+  assert.ok(Date.parse(drill().until) <= Date.now(), 'a move that failed is not planned silence');
   fs.rmSync(path.join(m.data, 'stuck'));
   const r = setUp();
   assert.match(r.stdout, /✓ Housesitter lives on aris-mac-mini's KVM/, r.stdout + r.stderr);

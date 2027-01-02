@@ -13,6 +13,11 @@ print(", ".join(c["name"] for c in json.load(sys.stdin)["data"]["copies"] if not
     { echo "✗ he can't say whether he also lives on another KVM. If he doesn't, or it can't wait: $0 --anyway. Nothing was changed"; exit 1; }
   [ -z "$others" ] || { echo "✗ he also lives on $others. Run way-back.sh there first, or here with --anyway. Nothing was changed"; exit 1; }
 fi
+# The sitter is told that he is silent because of this. If this is cut off, the mark ends by itself.
+drill() { python3 "$(dirname "$0")/drill.py" "$D/housesitter" "$@"; }
+waits=$(drill waiting); [ -z "$waits" ] || echo "· $waits"
+trap 'drill end $? || :' EXIT
+drill start "taking Housesitter off ouro-v2" 20 || echo "· the sitter couldn't be told of this work, so it may say he has not replied"
 if [ -x "$INIT/S99ouro-v2" ]; then "$INIT/S99ouro-v2" stop; fi
 rm -f "$D/records-on-v2" # first, so that a move after this brings his records again wherever this is cut off
 # Which engine he is on is told by this file: page.py and watch.py look for it.

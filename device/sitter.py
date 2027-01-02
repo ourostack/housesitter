@@ -6066,12 +6066,27 @@ def stops_idle(script="/etc/init.d/S99ouro"):
         return None
 
 
+def drill_running(now):
+    """Whether work somebody planned on the agent is going on: drill.json beside its records, which its peer link reads
+    by the same rule (plugins/housesitter/peer.py, drill_label). Without an end that can be read there is none."""
+    d = load(os.path.join(os.environ.get("HOUSESITTER_STATE_DIR", "/userdata/ouro/housesitter"), "drill.json"), None)
+    if not isinstance(d, dict) or not d.get("label"):
+        return False
+    try:
+        until = datetime.datetime.fromisoformat(str(d.get("until")).replace("Z", "+00:00"))
+        return (until if until.tzinfo else until.replace(tzinfo=datetime.timezone.utc)).timestamp() * 1000 > now
+    except (ValueError, OverflowError):
+        return False
+
+
 def report_replies(cfg, st, agent, now, log):
     if not agent or cfg.get("dry_run") or not (cfg.get("notify") or {}).get("url"):
         return
     stalled = agent["state"] == "stalled"
     if agent["state"] in ("unknown", "stale") or stalled == bool(st.get("agent_stalled")):
         return
+    if stalled and drill_running(now):
+        return  # only held: the first look after the drill tells you, if the message still waits then
     name = cfg.get("name", "mac")
     if stalled:
         subject = "%s's KVM agent has not replied" % name

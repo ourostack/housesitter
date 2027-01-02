@@ -241,6 +241,15 @@ class WatchTest(PluginCase):
         sample = self.w.tick()["agent"]
         self.assertEqual((sample["pending"], sample["oldest_at"]), (1, int(self.now * 1000)))
 
+    def test_a_question_asked_during_a_drill_this_kvm_knows_of_is_still_owed_an_answer_after_it(self):
+        with open(os.path.join(self.w.dir, "drill.json"), "w") as f:
+            json.dump({"label": "test", "until": iso(self.now + 900)}, f)
+        self.put_message(IN, "20261109T100000Z-0000cc01.json", {"id": "cc01", "at": iso(self.now), "text": "[planned drill: test] a question"})
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+        self.now += 1000
+        self.put_message(IN, "20261109T101640Z-0000cc02.json", {"id": "cc02", "at": iso(self.now), "text": "[planned drill: test] after its end"})
+        self.assertEqual(self.w.tick()["agent"]["pending"], 1)
+
     def test_only_a_settled_turn_updates_the_last_success(self):
         d = os.path.join(os.environ["HOUSESITTER_AGENT_STATE"], "daemon", "logs")
         os.makedirs(d)

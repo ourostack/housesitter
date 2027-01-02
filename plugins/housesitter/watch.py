@@ -329,11 +329,12 @@ class Watcher:
             return
         messages = peer.messages(gist)
         # Keep answered IDs while the message is still in the inbox. Reading or waking isn't an answer.
-        current = {m["id"] for m in messages if not m.get("re") and isinstance(m["id"], str)
-                   and not m["text"].startswith("[planned drill: ")}
+        current = {m["id"]: m["text"].startswith("[planned drill: ") for m in messages if not m.get("re") and isinstance(m["id"], str)}
         st["peer_requests"] = {mid: at for mid, at in requests.items() if at is not None or mid in current}
-        for mid in current:
-            st["peer_requests"].setdefault(mid, checked)
+        # The sitter holds "has not replied" only for a drill marked on this KVM. One it doesn't know of is owed no answer.
+        held = peer.drill_label(self.clock())
+        for mid, drill in current.items():
+            st["peer_requests"].setdefault(mid, None if drill and not held else checked)
         read = set(peer.read_json(os.path.join(self.dir, "peer-seen.json"), []) or [])
         woken = peer.read_json(self.woken_path, [])
         woken = woken if isinstance(woken, list) else []

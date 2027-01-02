@@ -324,6 +324,15 @@ async function addShepherd() {
   } catch (e) { console.error(`housesitter: Shepherd was not added: ${e.message}`); }
 }
 
+// The drill on a KVM, where the sitter reads it: { mac }, with why when it isn't known to be there, and never when it can't be.
+async function markDrill(d, on) {
+  const mac = macConfig(on);
+  if (!fs.existsSync(sshKeyPath(mac.name))) return { mac: mac.name, never: true, why: 'this Mac has no root key for it' };
+  const r = await sshRunner(mac.name, kvmHost(mac), { check: true })('cd /userdata/ouro/housesitter 2>/dev/null || exit 3; cat >drill.json.new && mv drill.json.new drill.json', `${JSON.stringify(d)}\n`);
+  if (r.status === 3) return { mac: mac.name, never: true, why: "Housesitter doesn't live on it" };
+  return { mac: mac.name, ...(r.status === 0 ? {} : { why: r.stderr.trim().split('\n').at(-1) || 'it did not answer over SSH' }) };
+}
+
 // `strand <mac> [--from <mac>]`: Housesitter lives on this Mac's KVM too, or moves there to ouro-v2 (src/strand.mjs).
 async function addStrand() {
   need(name, 'housesitter strand <mac>');
@@ -1480,21 +1489,45 @@ async function peerCmd() {
     return 0;
   }
   if (name === 'drill') {
-    const file = path.join(path.dirname(configPath()), 'drill.json');
+    const file = path.join(path.dirname(configPath()), 'drill.json'), write = (d) => fs.writeFileSync(file, `${JSON.stringify(d, null, 2)}\n`);
+    const was = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } })();
+    const macs = Object.fromEntries(Object.entries(was?.macs || {}).filter(([, until]) => Date.parse(until) > Date.now())); // the KVMs --end has to reach, and until when
     if (opt.end) {
-      const d = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } })();
-      if (d) fs.writeFileSync(file, `${JSON.stringify({ ...d, until: new Date().toISOString() }, null, 2)}\n`);
-      json ? emit({ ok: true, ended: d?.label || null }) : say(d ? `drill "${d.label}" ended` : 'no drill');
-      return 0;
+      const { macs: _, ...d } = was || {}, over = { ...d, until: new Date().toISOString() }, kvms = [];
+      if (was) write({ ...over, macs });
+      for (const on of Object.keys(macs)) {
+        const { never, why } = await markDrill(over, on);
+        kvms.push({ mac: on, ...(why && !never ? { why, until: macs[on] } : {}) });
+        if (!why || never) delete macs[on];
+        write({ ...over, macs });
+      }
+      const left = kvms.filter((k) => k.why);
+      if (json) emit({ ok: !left.length, ended: was?.label || null, ...(kvms.length ? { kvms } : {}) });
+      else {
+        say(was ? `drill "${was.label}" ended` : 'no drill');
+        for (const k of left) say(`✗ ${k.mac}'s KVM may go on with it until ${k.until}: ${k.why}. Run this again once it answers`);
+      }
+      return left.length ? 1 : 0;
     }
     const label = rest.join(' ');
-    need(label, 'housesitter peer drill <label> [--minutes 60] | housesitter peer drill --end');
+    need(label, 'housesitter peer drill <label> [--minutes 60] [--mac <mac>] | housesitter peer drill --end');
+    const on = opt.mac ? macConfig(opt.mac).name : ownKvm(loadConfig());
     const minutes = Math.max(1, Number.parseInt(opt.minutes || '60', 10) || 60);
     const d = { label, from: new Date().toISOString(), until: new Date(Date.now() + minutes * 60e3).toISOString() };
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${JSON.stringify(d, null, 2)}\n`);
-    json ? emit({ ok: true, ...d }) : say(`drill "${label}" until ${d.until}: everything sent on the peer link says "[planned drill: ${label}]"`);
-    return 0;
+    // Written before the KVM is asked: a connection that drops late may have left the mark there.
+    const before = on && macs[on];
+    write({ ...d, macs: on ? { ...macs, [on]: before > d.until ? before : d.until } : macs });
+    const { never, ...kvm } = on ? await markDrill(d, on) : {};
+    if (never) write({ ...d, macs });
+    else if (on && !kvm.why) write({ ...d, macs: { ...macs, [on]: d.until } });
+    const said = on && (opt.mac || !never), failed = !!(kvm.why && opt.mac);
+    if (json) emit({ ok: !failed, ...d, ...(said ? { kvm } : {}) });
+    else {
+      say(`drill "${label}" until ${d.until}: everything sent on the peer link says "[planned drill: ${label}]"`);
+      if (said) say(kvm.why ? `✗ ${on}'s KVM was not marked as far as this Mac knows, so its sitter may still tell you when Housesitter has not replied: ${kvm.why}` : `✓ on ${on}'s KVM too: its sitter holds "has not replied" until then`);
+    }
+    return failed ? 1 : 0;
   }
   if (name === 'watch') {
     const every = Math.max(5, Number.parseInt(opt.every || '30', 10) || 30);
