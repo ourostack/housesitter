@@ -11,8 +11,12 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v5
       - name: Read standard hosted toolchains without installing or changing them
         run: |
+          receipts="$RUNNER_TEMP/mac-mini-work-machine-setup-44a6682b-step-2146-attempt-1"
+          mkdir -p "$receipts"
+          exec > >(tee "$receipts/toolchain.log") 2>&1
           matching=false
           while IFS= read -r app; do
             version=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version)
@@ -21,3 +25,15 @@ jobs:
           done < <(find /Applications -maxdepth 1 -type d -name 'Xcode*.app' | sort)
           echo "Shipping Xcode 27.1 available: $matching"
           echo 'Toolchain inventory only; this job does not prove released app behavior.'
+      - name: Preserve the proof sources before disposable branches are removed
+        run: |
+          tar -czf "$RUNNER_TEMP/mac-mini-work-machine-setup-44a6682b-step-2146-attempt-1/release-probe-sources.tar.gz" \
+            .github/workflows/probe-release-2146.yml \
+            .github/workflows/probe-release-2146-timing.yml \
+            .github/workflows/probe-release-2146-sdk.yml \
+            tools/mac-mini-work-machine-setup-44a6682b-step-2146-attempt-1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-proof-sources-and-toolchain
+          retention-days: 90
+          path: ${{ runner.temp }}/mac-mini-work-machine-setup-44a6682b-step-2146-attempt-1
