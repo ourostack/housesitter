@@ -35,6 +35,7 @@ test('claims are read from the repository of the issue, seldom, and its last ans
   const look = async (now) => [...await boxesOn(['example/garden#7', 'example/garden#8', 'example/away#1'], file, { now, base: `${dir}/` })];
   const held = (at) => [['example/garden#7', [{ host: 'a Dev Box', at }]]];
   claim(`Claimed by ${BOX}: on it.`, NOW - 30 * MIN);
+  fs.mkdirSync(path.join(dir, 'asked-claims.git')); // as a cut-off start leaves it
   assert.deepEqual(await look(NOW), held(NOW), 'a repository that can not be read hides no other');
   claim(`Released by ${BOX}: done.`, NOW);
   assert.deepEqual(await look(NOW + MIN), held(NOW), 'not asked again yet');

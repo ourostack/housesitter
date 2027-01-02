@@ -50,7 +50,7 @@ export async function boxesOn(refs, file, { now = Date.now(), base = 'https://gi
   for (const r of wanted.filter((r) => !known[r] || now - known[r].looked >= LOOK_MS)) due.set(r.split('#')[0], [...due.get(r.split('#')[0]) ?? [], r]);
   if (due.size) {
     const store = file.replace(/(\.json)?$/, '.git');
-    if (!fs.existsSync(store)) await run('git', ['init', '-q', '--bare', store], { timeout: TRY_MS, killSignal: 'SIGKILL' });
+    await run('git', ['init', '-q', '--bare', store], { timeout: TRY_MS, killSignal: 'SIGKILL' }); // each time: one cut off half-way is mended
     await Promise.all([...due].map(async ([repo, some]) => {
       try { Object.assign(known, await look(repo, some, store, known, now, base)); }
       catch (e) { console.error(`Could not ask ${repo} who has its issues: ${String(e.stderr || e.message).trim().split('\n')[0]}`); }
