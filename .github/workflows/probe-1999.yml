@@ -1,0 +1,110 @@
+name: Independent release observations 1999
+on:
+  push:
+    branches: [probe/release-1999-01020127]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [v0.6.294, v0.6.295]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install one published release in its own home
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-1999-${{ matrix.tag }}/home" "$RUNNER_TEMP/evidence"
+          echo "HOME=$RUNNER_TEMP/release-1999-${{ matrix.tag }}/home" >> "$GITHUB_ENV"
+          echo "CREATED $RUNNER_TEMP/release-1999-${{ matrix.tag }}/home"
+          git clone -q --depth 1 --branch "${{ matrix.tag }}" https://github.com/ourostack/housesitter "$RUNNER_TEMP/released"
+          git -C "$RUNNER_TEMP/released" rev-parse HEAD | tee "$RUNNER_TEMP/evidence/release-commit.txt"
+          npm install --prefix "$RUNNER_TEMP/installed" "git+file://$RUNNER_TEMP/released#${{ matrix.tag }}" --no-audit --no-fund --loglevel=error
+      - name: Observe two bounded sweeps in both orderings
+        id: observe
+        run: |
+          package="$RUNNER_TEMP/installed/node_modules/@ouro.bot/housesitter"
+          node "$package/bin/housesitter.mjs" --version | tee "$RUNNER_TEMP/evidence/installed-version.txt"
+          node tools/probe-1999.mjs sweep "$package" "$RUNNER_TEMP/evidence" > "$RUNNER_TEMP/evidence/sweep-run.log" 2>&1
+      - name: Record the outcome separately from run colour
+        if: always()
+        run: |
+          echo "${{ matrix.tag }} observation step: ${{ steps.observe.outcome }}. Read sweep-observations.json; green is not acceptance." >> "$GITHUB_STEP_SUMMARY"
+          test ! -f "$RUNNER_TEMP/evidence/sweep-observations.json" || cat "$RUNNER_TEMP/evidence/sweep-observations.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sweep-${{ matrix.tag }}
+          path: ${{ runner.temp }}/evidence
+  phone:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: 36
+            sha: b9fca9ef3e925255302f22d939e61a3fb43c0e09
+          - build: 37
+            sha: b47365d5474c78ba59539ebcacddcef34dd5a3fd
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: probe
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          path: released
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Record release and standard-hosted capabilities
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-1999-build-${{ matrix.build }}/home" "$RUNNER_TEMP/evidence"
+          echo "CREATED $RUNNER_TEMP/release-1999-build-${{ matrix.build }}/home"
+          echo "HOME=$RUNNER_TEMP/release-1999-build-${{ matrix.build }}/home" >> "$GITHUB_ENV"
+          {
+            echo "TestFlight source build ${{ matrix.build }}: ${{ matrix.sha }}"
+            git -C released rev-parse HEAD
+            xcodebuild -version
+            swift --version
+            sw_vers
+            node --version
+            cat released/app/project.yml
+          } > "$RUNNER_TEMP/evidence/identity.txt"
+          xcrun simctl list runtimes -j > "$RUNNER_TEMP/evidence/runtimes.json"
+          xcrun simctl list devicetypes -j > "$RUNNER_TEMP/evidence/device-types.json"
+          xcodebuild -showsdks > "$RUNNER_TEMP/evidence/sdks.txt"
+      - name: Supply identical fictional message cases
+        run: node probe/tools/probe-1999.mjs message "$GITHUB_WORKSPACE/released" "$RUNNER_TEMP/evidence"
+      - name: Observe message ordering and exactly-once recovery three times
+        id: messages
+        run: |
+          for repeat in 1 2 3; do
+            code=0
+            swift test --package-path released/app/HousesitterKit --configuration release --filter Release1999Tests > "$RUNNER_TEMP/evidence/messages-$repeat.log" 2>&1 || code=$?
+            echo "build ${{ matrix.build }}, repeat $repeat, message cases exit $code" | tee -a "$RUNNER_TEMP/evidence/message-verdict.txt"
+          done
+      - name: Record folded Duo gate without substituting a normal phone
+        if: always()
+        run: |
+          echo "UNVERIFIED: no folded-Duo app walk was executed. Read stock SDK/runtime inventory. A Release build cannot show the DEBUG-only XCTest animation-count guard; its natural intermittent close case needs an actual compatible Duo simulator." > "$RUNNER_TEMP/evidence/duo-verdict.txt"
+          cat "$RUNNER_TEMP/evidence/duo-verdict.txt" >> "$GITHUB_STEP_SUMMARY"
+          test ! -f "$RUNNER_TEMP/evidence/message-verdict.txt" || cat "$RUNNER_TEMP/evidence/message-verdict.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "Message results are released-engine observations on macOS, not launched simulator apps, TestFlight installation or real-phone evidence." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phone-build-${{ matrix.build }}
+          path: ${{ runner.temp }}/evidence
