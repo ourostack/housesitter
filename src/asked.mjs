@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads';
 import { ouroDb, PAGE_PORT, printable } from './check-in.mjs';
 import { asksOn, liveCards } from './card-asks.mjs';
 import { cardSessions } from './card-sessions.mjs';
+import { boxesOn } from './issue-claims.mjs';
 import { readJson } from './recovery.mjs';
 
 const WATCHED_MS = 10 * 60000; // looks further apart than this can't say when a part was finished, only by when
@@ -54,8 +55,9 @@ export async function records(agent, { home = os.homedir(), run = reads } = {}) 
 /** What to tell the KVMs, and what to remember for the next look. A part's finish has no time of its own on a card, only
  *  the card's last change. So `at` is that change for a part seen to finish between two close looks, and `by`, the latest it
  *  can have been, for any other. `working` says that a session has the card that keeps the ask: for `this` one, or for one of
- *  the `several` open ones that card keeps. Which part it is on, Desk doesn't say. So only the one open part of a card is said
- *  to be held, by the machine of its session: this one as `who`, any other in `others`, so that one outside Tailscale is told of too. */
+ *  the `several` open ones that card keeps. Which part it is on, Desk doesn't say. So a part is said to be held only when it is the
+ *  one open part of its card, or when its step is done in an issue that somebody has. It is held by the machine of that session or
+ *  claim: this one as `who`, any other in `others`, so that one outside Tailscale is told of too. */
 export function asked({ cards, leave, friends, host }, { was = null, now = Date.now(), working = new Map() } = {}) {
   const owner = ownerOf(friends);
   if (!owner) return { report: null, memory: was };
@@ -67,7 +69,7 @@ export function asked({ cards, leave, friends, host }, { was = null, now = Date.
     if (!id || id === machine) return;
     const other = others.get(id) ?? { id, name: hostOf(name), ago: Infinity, parts: [] };
     other.ago = Math.min(other.ago, Math.max(0, now - at));
-    if (!other.parts.some((p) => p.ask === part.ask)) other.parts.push({ ...part, now: true, next: null });
+    if (!other.parts.some((p) => p.ask === part.ask && p.part === part.part)) other.parts.push({ ...part, now: true, next: null });
     others.set(id, other);
   };
   for (const one of cards) {
@@ -76,11 +78,13 @@ export function asked({ cards, leave, friends, host }, { was = null, now = Date.
       if (!names.has(a.by.toLowerCase()) || !a.words || memory.asks[a.id]) continue;
       const known = was?.asks?.[a.id], done = {};
       const only = open.length === 1 && left(a) === 1 ? a.parts.findIndex((p) => !p.done) : -1; // the one open part of the whole card
-      if (only >= 0) for (const s of sessions) heldBy(s, { ask: a.id, part: only + 1 });
-      const here = only >= 0 && sessions.some((s) => machine && machineOf(s.host) === machine);
       const parts = a.parts.map((p, i) => {
         const text = short(p.text) || 'A part with no words';
-        if (!p.done) return { text, done: false, ...(here && i === only ? { who: { now: true, next: null } } : {}) };
+        if (!p.done) {
+          const on = [...i === only ? sessions : [], ...(p.on ?? []).flatMap((issue) => working.get(issue) ?? [])];
+          for (const s of on) heldBy(s, { ask: a.id, part: i + 1 });
+          return { text, done: false, ...(on.some((s) => machine && machineOf(s.host) === machine) ? { who: { now: true, next: null } } : {}) };
+        }
         done[text] = known?.[text] ?? (known && close ? { at: changed } : { by: changed });
         return { text, done: true, ...done[text] };
       });
@@ -101,11 +105,19 @@ export async function askedOf(agent, file, { home = os.homedir(), host = os.host
   const kept = Object.values(readJson(path.join(bundle, 'agent.json'))?.desks ?? {}).filter((d) => typeof d === 'string').map((d) => d.replace(/^~(?=\/|$)/, home));
   if (!allowed()) return null;
   const desks = [path.join(bundle, 'desk'), ...kept];
-  const sessions = cardSessions(desks, file.replace(/(\.json)?$/, '-sessions.json'), { now }).catch((e) => {
+  const beside = (what) => file.replace(/(\.json)?$/, `-${what}.json`);
+  const sessions = cardSessions(desks, beside('sessions'), { now }).catch((e) => {
     console.error(`Could not tell which cards have a session: ${e.message}`); // the list is worth more than this
     return new Map();
   });
-  const [read, working] = await Promise.all([records(agent, { home, run }), sessions]);
+  // From its own look at the cards, so that it needn't wait for the records, and the list still gets the cards as they are after them.
+  const issues = async () => liveCards(desks).flatMap((c) => asksOn(c).asks.flatMap((a) => a.parts.flatMap((p) => p.on ?? [])));
+  const boxes = issues().then((on) => boxesOn(on, beside('claims'), { now })).catch((e) => {
+    console.error(`Could not tell which issues a Dev Box has: ${e.message}`);
+    return new Map();
+  });
+  const [read, working, claims] = await Promise.all([records(agent, { home, run }), sessions, boxes]);
+  for (const [issue, has] of claims) working.set(issue, [...working.get(issue) ?? [], ...has]);
   const { report, memory } = asked({ ...read, cards: liveCards(desks), host }, { was: readJson(file), now, working });
   if (memory) fs.writeFileSync(file, JSON.stringify(memory), { mode: 0o600 });
   return report;

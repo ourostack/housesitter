@@ -9,7 +9,7 @@ const inputs = new Set([
   'test/screen.h264', 'test/screen-garage.h264', 'test/fixtures/existing-macs.mjs',
   'src/check-in.mjs', 'src/fleet.mjs', 'src/recovery.mjs', 'src/peer-watch.mjs',
   'src/config.mjs', 'src/outbox.mjs', 'src/peer.mjs', 'src/peer-sign.mjs', 'src/watch.mjs',
-  'src/asked.mjs', 'src/card-asks.mjs', 'src/card-sessions.mjs', 'src/sealed-asked.mjs',
+  'src/asked.mjs', 'src/card-asks.mjs', 'src/card-sessions.mjs', 'src/issue-claims.mjs', 'src/sealed-asked.mjs',
 ]);
 
 export const affectsApp = (paths) => paths.some((path) => path.startsWith('app/') || inputs.has(path));
